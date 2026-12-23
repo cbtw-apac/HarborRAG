@@ -328,7 +328,7 @@ def _tool_handler(server: McpServer, tool_name: str) -> ToolHandler:
                 context.access.principal_id if context is not None else _request_principal_id()
             )
         except PermissionError as exc:
-            _audit_refusal(server, tool_name, arguments, exc)
+            server.audit.refuse(tool_name, arguments, principal_id=_token_subject())
             raise _caller_error(exc) from exc
         try:
             result = await server.call_tool(
@@ -350,25 +350,6 @@ def _tool_handler(server: McpServer, tool_name: str) -> ToolHandler:
 
     invoke.__name__ = tool_name
     return invoke
-
-
-def _audit_refusal(
-    server: McpServer, tool_name: str, arguments: dict[str, object], error: PermissionError
-) -> None:
-    """Record a call refused before it reached ``call_tool``.
-
-    A token probing another tenant or holding the wrong role is refused here,
-    and the audit trail exists to show exactly that event.
-    """
-    subject = _token_subject()
-    invocation_id = server.audit.start(tool_name, arguments, principal_id=subject)
-    server.audit.finish(
-        invocation_id,
-        tool_name,
-        principal_id=subject,
-        outcome="error",
-        error_type=type(error).__name__,
-    )
 
 
 def _reported_failure_message(result: dict[str, object]) -> str:
