@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from confluence_test_helpers import (
     CLOUD_BASE,
+    CloudPageOptions,
     FakeConfluenceClient,
     add_cloud_page,
     cloud_config,
@@ -104,13 +105,25 @@ def test_dc_requests_contributor_expansion_and_never_infers_ownership() -> None:
     assert page.owner is None
 
 
-def test_cloud_v2_page_has_no_ownership_or_contributor_data() -> None:
-    """Cloud's v2 page endpoint carries no history at all, so ownership/contributors
-    degrade to unset rather than being inferred from authorship."""
+def test_cloud_v2_page_has_no_contributor_data() -> None:
+    """Cloud's v2 page endpoint carries no equivalent of v1's
+    history.contributors, so contributors degrade to unset."""
     client = FakeConfluenceClient()
     add_cloud_page(client, "1", "Runbook")
     api = ConfluenceContentAPI(client, cloud_config())
     page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
 
-    assert page.owner is None
     assert page.contributors == ()
+
+
+def test_cloud_v2_page_resolves_current_owner_display_name() -> None:
+    """Confirmed against a live Cloud response: v2 carries the current
+    owner's account ID as ``ownerId`` (separate from ``authorId``, the
+    creator) -- resolved to a display name the same way author names are."""
+    client = FakeConfluenceClient()
+    client.add_user("owner-1", "Ada Lovelace")
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(owner_id="owner-1"))
+    api = ConfluenceContentAPI(client, cloud_config())
+    page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
+
+    assert page.owner == "Ada Lovelace"

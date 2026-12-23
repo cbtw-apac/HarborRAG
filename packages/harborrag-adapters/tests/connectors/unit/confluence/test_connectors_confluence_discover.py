@@ -8,6 +8,7 @@ import pytest
 from confluence_test_helpers import (
     CloudPageOptions,
     FakeConfluenceClient,
+    add_cloud_blogpost,
     add_cloud_page,
     cloud_config,
     cloud_hit,
@@ -95,6 +96,21 @@ def test_discover_supports_direct_content_ids_without_search():
     assert [record.locator for record in records] == ["1"]
     assert records[0].id == "confluence://ENG/1"
     assert records[0].metadata["space_key"] == "ENG"
+
+
+def test_discover_direct_id_blog_post_has_no_children_to_traverse():
+    # Explicit-ID discovery defaults include_children to True; a blog post
+    # has no v2 children resource at all, so traversal must recognize its
+    # kind and skip it rather than requesting pages/{blogpost-id}/children
+    # (which doesn't exist) after already yielding the blog post itself.
+    client = FakeConfluenceClient()
+    add_cloud_blogpost(client, "1", "Weekly Update")
+    connector = ConfluenceConnector(cloud_config(), client=client)
+
+    records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
+
+    assert [record.locator for record in records] == ["1"]
+    assert all("pages/1/children" not in endpoint for endpoint, _ in client.calls)
 
 
 def test_discover_carries_exact_attachment_selection_to_admission() -> None:

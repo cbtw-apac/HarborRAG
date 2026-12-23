@@ -20,6 +20,7 @@ class FakeConfluenceClient:
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
         self.not_found_v2: set[str] = set()
         self.users: dict[str, str] = {}
+        self.user_errors: dict[str, list[Exception]] = {}
         self.responses["user/current"] = [{"accountId": "fake-user"}]
 
     def add(self, endpoint: str, *responses: dict[str, Any]) -> None:
@@ -32,6 +33,10 @@ class FakeConfluenceClient:
     def add_user(self, account_id: str, display_name: str) -> None:
         """Register an account ID's display name for ``get_json("user", ...)`` lookups."""
         self.users[account_id] = display_name
+
+    def add_user_error(self, account_id: str, error: Exception) -> None:
+        """Queue one exception to raise on the next ``user`` lookup of this account ID."""
+        self.user_errors.setdefault(account_id, []).append(error)
 
     def get_json(
         self,
@@ -48,6 +53,9 @@ class FakeConfluenceClient:
         return values.pop(0)
 
     def _lookup_user(self, account_id: str) -> dict[str, Any]:
+        queued_errors = self.user_errors.get(account_id)
+        if queued_errors:
+            raise queued_errors.pop(0)
         if account_id not in self.users:
             raise AssertionError(f"Unexpected Confluence user lookup: {account_id}")
         return {"accountId": account_id, "displayName": self.users[account_id]}
@@ -156,6 +164,7 @@ class CloudItemOptions:
     body: str = ""
     subtype: str | None = None
     author_id: str | None = None
+    owner_id: str | None = None
 
 
 @dataclass
@@ -186,6 +195,8 @@ def _cloud_item(content_id: str, title: str | None, options: CloudItemOptions) -
         item["subtype"] = options.subtype
     if options.author_id is not None:
         item["authorId"] = options.author_id
+    if options.owner_id is not None:
+        item["ownerId"] = options.owner_id
     return item
 
 

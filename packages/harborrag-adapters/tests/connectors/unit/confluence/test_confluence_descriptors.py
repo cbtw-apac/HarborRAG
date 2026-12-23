@@ -25,6 +25,10 @@ def test_describe_dispatches_attachment_without_downloading_it() -> None:
         "v2:pages/1/footer-comments",
         {"results": [{"id": "c1", "version": {"number": 2}}], "_links": {}},
     )
+    client.add(
+        "v2:footer-comments/c1/versions",
+        {"results": [{"number": 1}], "_links": {}},
+    )
     client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
     client.add(

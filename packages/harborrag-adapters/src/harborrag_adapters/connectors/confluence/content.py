@@ -288,8 +288,15 @@ class ConfluenceContentAPI:
             return self._cloud_display_names[resolved_id]
         try:
             response = self.client.get_json("user", params={"accountId": resolved_id})
-        except FetchError:
+        except ItemNotFoundError:
+            # A confirmed answer (no such account) -- caching it is correct.
             self._cloud_display_names[resolved_id] = None
+            return None
+        except FetchError:
+            # A transient failure (429, 5xx after retries, ...) is not a
+            # completed lookup -- caching it would pin this account as
+            # nameless for the connector's lifetime instead of retrying it
+            # on the next page/comment that references it.
             return None
         name = response.get("displayName")
         resolved_name = name.strip() or None if isinstance(name, str) else None
@@ -333,28 +340,43 @@ class ConfluenceContentAPI:
         return collected
 
     def _fetch_cloud_ancestors(self, kind_endpoint: str, content_id: str) -> list[dict[str, Any]]:
-        """Fetch a page's full ancestor chain in one call, root-first.
+        """Fetch a page's full ancestor chain, root-first, nearest-parent last.
 
         Unlike every other v2 list endpoint, ancestors has no cursor
-        continuation -- only a ``limit`` cap -- so ``_paginate_v2`` can't
-        detect truncation here. Requesting Atlassian's documented maximum in
-        one shot avoids silently dropping the chain's tail (the immediate
-        parent) at the configured ``page_size`` instead of this endpoint's
-        real cap.
+        continuation -- per Atlassian's spec, a batch is capped at ``limit``
+        and holds the ancestors nearest to the requested ID; when a batch
+        comes back exactly at ``limit``, further (more-root-ward) ancestors
+        are fetched by re-calling this same endpoint with that batch's own
+        first (highest) ancestor's ID, then prepending the new batch in
+        front. A batch shorter than ``limit`` means the true root was
+        reached. Ancestors are always pages, so every continuation call
+        reuses the same ``pages`` prefix.
         """
-        response = self.client.get_json_v2(
-            f"{kind_endpoint}/{content_id}/ancestors",
-            params={"limit": _CLOUD_ANCESTORS_LIMIT},
-        )
-        results = list(response.get("results", []))
-        if len(results) >= _CLOUD_ANCESTORS_LIMIT:
-            logger.warning(
-                "Confluence ancestor chain hit the v2 API limit, possible truncation "
-                "content_id=%s limit=%d",
-                content_id,
-                _CLOUD_ANCESTORS_LIMIT,
+        ancestors: list[dict[str, Any]] = []
+        current_id = content_id
+        seen_ids = {content_id}
+        while True:
+            response = self.client.get_json_v2(
+                f"{kind_endpoint}/{current_id}/ancestors",
+                params={"limit": _CLOUD_ANCESTORS_LIMIT},
             )
-        return self._hydrate_ancestor_titles(results)
+            batch = list(response.get("results", []))
+            if not batch:
+                break
+            ancestors = batch + ancestors
+            if len(batch) < _CLOUD_ANCESTORS_LIMIT:
+                break
+            first_id = str(batch[0].get("id") or "")
+            if not first_id or first_id in seen_ids:
+                logger.warning(
+                    "Confluence ancestor chain continuation stalled, possible "
+                    "truncation content_id=%s",
+                    content_id,
+                )
+                break
+            seen_ids.add(first_id)
+            current_id = first_id
+        return self._hydrate_ancestor_titles(ancestors)
 
     def _hydrate_ancestor_titles(self, ancestors: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Fill in each ancestor's title with one ``pages/{id}`` request per ancestor.
@@ -433,12 +455,12 @@ class ConfluenceContentAPI:
         used to be one expanded response into separate page/ancestors/
         children/labels calls, and pages from blog posts entirely -- blog
         posts have no ancestors or children. ``history.createdDate`` survives
-        (v2's ``createdAt``), and the creator/latest-editor display names are
-        resolved from v2's ``authorId``/``version.authorId`` account IDs via
-        ``_resolve_display_name`` -- but owner/contributor display names
-        don't survive, since v2 carries no equivalent of v1's
-        ``history.ownedBy``/``history.contributors``, and callers already
-        tolerate a page with no owner or contributors.
+        (v2's ``createdAt``), and the creator/latest-editor/current-owner
+        display names are resolved from v2's ``authorId``/``version.authorId``/
+        ``ownerId`` account IDs via ``_resolve_display_name`` -- but
+        contributor display names don't survive, since v2 carries no
+        equivalent of v1's ``history.contributors``, and callers already
+        tolerate a page with no contributors.
         """
         params = {"body-format": "storage"} if with_body else None
         kind, item = self._resolve_cloud_content(content_id, params=params)
@@ -482,6 +504,7 @@ class ConfluenceContentAPI:
             "history": {
                 "createdDate": item.get("createdAt"),
                 "createdBy": self._author_block(item.get("authorId")),
+                "ownedBy": self._author_block(item.get("ownerId")),
             },
             "ancestors": [_v1_page_ref(ancestor) for ancestor in ancestors],
             "children": {"page": {"results": [_v1_page_ref(child) for child in children]}},
@@ -501,16 +524,61 @@ class ConfluenceContentAPI:
             ("INLINE_COMMENT", f"{kind_endpoint}/{content_id}/inline-comments", "inline-comments"),
         ):
             mapped = (
-                _v1_comment_from_v2(
-                    item,
-                    comment_kind=comment_kind,
-                    author=self._author_block(item.get("authorId")),
-                )
+                self._map_comment(item, comment_kind=comment_kind, reply_prefix=reply_prefix)
                 for item in self._walk_comment_tree(root_endpoint, reply_prefix)
             )
             if truncate_with_limit(comments, mapped, limit=self.config.max_comments):
                 return comments
         return comments
+
+    def _map_comment(
+        self,
+        comment: dict[str, Any],
+        *,
+        comment_kind: str,
+        reply_prefix: str,
+    ) -> dict[str, Any]:
+        creator_id, created_at = self._resolve_comment_creation(comment, reply_prefix)
+        return _v1_comment_from_v2(
+            comment,
+            comment_kind=comment_kind,
+            author=self._author_block(creator_id),
+            created_at=created_at,
+        )
+
+    def _resolve_comment_creation(
+        self,
+        comment: dict[str, Any],
+        reply_prefix: str,
+    ) -> tuple[str | None, str | None]:
+        """Return a v2 comment's (creator account ID, creation time), not its latest edit.
+
+        Confirmed against Atlassian's v2 schema: a comment carries neither a
+        top-level ``authorId`` nor a top-level ``createdAt`` -- only
+        ``version.authorId``/``version.createdAt``, the account and time of
+        the *returned* version. For an unedited comment (version 1) that's
+        already the creator and creation time, at no extra cost. For an
+        edited one, both come from the comment's first version instead,
+        fetched separately via ``.../versions`` -- sorted oldest first by
+        default, so ``limit=1`` gets it without walking the whole edit
+        history.
+        """
+        version = comment.get("version") or {}
+        version_number = version.get("number")
+        if not isinstance(version_number, int) or version_number <= 1:
+            return version.get("authorId"), version.get("createdAt")
+        comment_id = str(comment.get("id") or "")
+        if not comment_id:
+            return version.get("authorId"), version.get("createdAt")
+        response = self.client.get_json_v2(
+            f"{reply_prefix}/{comment_id}/versions",
+            params={"limit": 1},
+        )
+        results = response.get("results") or []
+        if results:
+            first_version = results[0]
+            return first_version.get("authorId"), first_version.get("createdAt")
+        return version.get("authorId"), version.get("createdAt")
 
     def _walk_comment_tree(
         self,
@@ -620,9 +688,19 @@ class ConfluenceContentAPI:
         return {**content, "children": {**content["children"], "page": {"results": results}}}
 
     def _child_pages(self, parent_id: str, *, start: int = 0) -> Iterator[dict[str, Any]]:
-        """Yield one parent's direct child pages, following pagination lazily."""
+        """Yield one parent's direct child pages, following pagination lazily.
+
+        Blog posts have no v2 children resource at all (confirmed against
+        the v2 OpenAPI spec -- only ``pages/{id}/children`` exists), so a
+        blog post parent yields nothing instead of requesting an endpoint
+        that doesn't exist for it. Resolving the kind here is a cache hit in
+        the real discovery path: every ID this walks was already recorded
+        (and so already kind-resolved) before being handed back for its own
+        children.
+        """
         if self._is_cloud():
-            yield from self._paginate_v2(f"pages/{parent_id}/children")
+            if self._cloud_kind_endpoint(parent_id) == _CLOUD_KIND_ENDPOINTS["page"]:
+                yield from self._paginate_v2(f"pages/{parent_id}/children")
             return
         while True:
             response = self.client.get_json(
@@ -708,24 +786,18 @@ def _v1_comment_from_v2(
     *,
     comment_kind: str,
     author: dict[str, str],
+    created_at: str | None,
 ) -> dict[str, Any]:
     """Shim a v2 comment into the v1 shape ``mappers._comment_metadata`` already reads.
 
     v2 splits comments by kind across two endpoints instead of v1's single
-    ``extensions.location`` flag, and carries only ``authorId`` (an account
-    ID, not a display name) -- ``author`` is the already-resolved display
-    name for the comment's creator (``comment["authorId"]``, resolved by the
-    caller via ``_resolve_display_name``), kept separate from whoever last
-    edited it (``version.authorId``, not surfaced here -- consumers only
-    read the creator).
-
-    ``version.createdAt`` is when the *returned version* was created -- for
-    an edited comment, that's the edit time, not the original creation time.
-    Inferred from v2's page schema, where a top-level ``createdAt`` (original
-    creation) sits alongside ``version.createdAt`` (latest edit) -- the same
-    split is applied here on the (unconfirmed for comments) assumption v2's
-    comment schema follows the same convention; falls back to the version
-    time only when a top-level one isn't present.
+    ``extensions.location`` flag. Confirmed against Atlassian's v2 schema: a
+    comment carries no top-level ``authorId``/``createdAt`` at all -- only
+    ``version.authorId``/``version.createdAt``, the account and time of the
+    *returned* version, which is the latest edit once the comment has been
+    edited. ``author``/``created_at`` are the caller's already-resolved
+    values (``_resolve_comment_creation``), from the comment's first version
+    when it has more than one.
     """
     version = comment.get("version") or {}
     body = comment.get("body") or {}
@@ -733,10 +805,7 @@ def _v1_comment_from_v2(
         "id": str(comment.get("id") or ""),
         "status": comment.get("status"),
         "body": {"storage": {"value": body.get("storage", {}).get("value", "")}},
-        "history": {
-            "createdBy": author,
-            "createdDate": comment.get("createdAt") or version.get("createdAt"),
-        },
+        "history": {"createdBy": author, "createdDate": created_at},
         "version": {"number": version.get("number"), "when": version.get("createdAt")},
         "extensions": {"location": "inline" if comment_kind == "INLINE_COMMENT" else "page"},
         "parentId": comment.get("parentCommentId"),
