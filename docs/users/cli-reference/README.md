@@ -609,7 +609,8 @@ What to expect from a checkout:
 - A `wildcard tenant` line appears, as a warning, while the control database holds a
   project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
   gives to no tenant; see
-  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
+  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant). The line also says when that
+  could not be checked.
 
 ## Read and change runtime settings
 

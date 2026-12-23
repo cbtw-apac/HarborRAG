@@ -110,9 +110,11 @@ def removed_settings_check() -> Check | None:
     problems: list[str] = []
     for override, relative, names in _STACK_ENV_FILES:
         path = checkout_env_file(Path.cwd(), override, relative)
-        if path is None or not path.is_file():
+        if path is None:
             continue
         try:
+            if not path.is_file():
+                continue
             found = variables_with_a_value(names, read_compose_env_file(path))
         except (ValueError, OSError):
             logger.debug("Stack environment file %s could not be read", path)

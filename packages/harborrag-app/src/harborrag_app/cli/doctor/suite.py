@@ -407,27 +407,32 @@ async def _tenants(service: BaseAppService | None) -> tuple[tuple[str, ...], Che
     """List the tenants holding data, with a check when there is something to report.
 
     The check warns about rows in tenant ``*``, which the list leaves out, or fails when the
-    control plane cannot be read.
+    tenants cannot be read.
     """
     if service is None:
         return (), None
     try:
         tenants = tuple(await service.tenants_with_data())
-        wildcard = await service.wildcard_tenant_has_rows()
     except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
         logger.debug("Tenants could not be listed", exc_info=True)
         return (), Check("tenants", SERVICES_GROUP, "fail", check_error_detail(exc))
-    return tenants, _wildcard_check() if wildcard else None
+    return tenants, await _wildcard_check(service)
 
 
-def _wildcard_check() -> Check:
-    """Warn that the control database holds rows no tenant can reach."""
+async def _wildcard_check(service: BaseAppService) -> Check | None:
+    """Warn when the control database holds rows no tenant can reach, or could not say."""
+    try:
+        if not await service.wildcard_tenant_has_rows():
+            return None
+        detail = "rows are stored in tenant *, which no tenant can read"
+    except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
+        logger.debug("The wildcard tenant could not be checked", exc_info=True)
+        detail = f"rows in tenant * could not be checked: {check_error_detail(exc)}"
     return Check(
         "wildcard tenant",
         SERVICES_GROUP,
         "warn",
-        "rows are stored in tenant *, which no tenant can read; see 'Remove rows in the "
-        "wildcard tenant' in the 2.1.0 upgrade guide",
+        f"{detail}; see 'Remove rows in the wildcard tenant' in the 2.1.0 upgrade guide",
         hint="Run the guide's query to list the tables that hold such rows, then remove them.",
         required=False,
     )

@@ -131,6 +131,47 @@ def test_doctor_says_when_it_cannot_read_a_stack_env_file(
     assert LEAKED_VALUE not in output
 
 
+def test_doctor_says_when_it_may_not_look_into_the_folder_of_a_stack_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file in a folder the operator may not search is named as unread.
+
+    Kills: the search for the file placed outside the error handling, so doctor ends with
+    a traceback instead of its report.
+    """
+    monkeypatch.setenv("API_ENV_FILE", str(tmp_path / "closed/api.env"))
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0o000)
+    try:
+        code, checks, _ = _doctor(capsys)
+    finally:
+        closed.chmod(0o700)
+
+    assert code == 0
+    assert "closed/api.env could not be read" in checks["removed settings"]["detail"]
+
+
+def test_doctor_finds_a_relative_override_from_below_the_checkout_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A relative ``API_ENV_FILE`` counts from the checkout root, as dev.sh reads it.
+
+    The CLI moves to that root before doctor runs.
+
+    Kills: a doctor that stays in the directory it was started in, where it finds no file
+    and says nothing about the one the stack starts with.
+    """
+    (tmp_path / "env/moved.env").write_text(f"{ACCESS_MODE}={LEAKED_VALUE}\n", encoding="utf-8")
+    below = tmp_path / "docs/users"
+    below.mkdir(parents=True)
+    monkeypatch.setenv("API_ENV_FILE", "env/moved.env")
+    monkeypatch.chdir(below)
+
+    _, checks, _ = _doctor(capsys)
+
+    assert "env/moved.env" in checks["removed settings"]["detail"]
+
+
 def test_doctor_has_no_removed_settings_row_for_clean_env_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -172,6 +213,33 @@ def test_doctor_warns_about_rows_in_the_wildcard_tenant(
     assert wildcard["required"] is False
     assert WILDCARD_SECTION in wildcard["detail"]
     assert json.loads(output)["tenants"] == ["acme"]
+
+
+def test_doctor_keeps_the_tenants_it_read_when_the_wildcard_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed lookup of tenant ``*`` is a warning of its own beside the tenant list.
+
+    Kills: one error handler for both reads, which drops the list and fails the report over
+    an optional check; a failed lookup passed over, which reads as no such rows.
+    """
+
+    class _LostLookup(MockAppService):
+        async def tenants_with_data(self) -> list[str]:
+            return ["acme"]
+
+        async def wildcard_tenant_has_rows(self) -> bool:
+            raise ConnectionError(LEAKED_VALUE)
+
+    monkeypatch.setattr(cli_runner, "runtime_app_service", _LostLookup)
+
+    code, checks, output = _doctor(capsys)
+
+    assert code == 0
+    assert checks["wildcard tenant"]["status"] == "warn"
+    assert "could not be checked" in checks["wildcard tenant"]["detail"]
+    assert json.loads(output)["tenants"] == ["acme"]
+    assert LEAKED_VALUE not in output
 
 
 def test_doctor_has_no_wildcard_row_without_such_rows(capsys: pytest.CaptureFixture[str]) -> None:
