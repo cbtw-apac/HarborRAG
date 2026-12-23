@@ -31,32 +31,50 @@ parser 'pdf' engine (liteparse) has an invalid setting: LiteParse num_workers mu
 
 ## Formats HarborRAG reads
 
-`HarborParser` routes each file by suffix and media type. Its default stack reads
-PPTX/PPTM, legacy PPT, DOCX, legacy DOC, ODT, Excel (including legacy XLS), CSV/TSV,
-images, HTML/XHTML, EPUB, JSON/JSONL/NDJSON, Markdown/MDX, PDFs, and plain text, source
-and config formats. An enabled definition in `parsers.yaml` replaces only the engine
-for its own formats: a `docx` definition replaces the DOCX engine while DOC, ODT and
-EPUB keep theirs; a `pdf` definition replaces the whole PDF parser.
+`HarborParser` routes each file by suffix and media type to one parser family:
 
-### Legacy Microsoft Office binary formats
+| Family | Formats |
+| --- | --- |
+| Word processing and ebooks | `.docx`, `.docm`, `.doc`, `.odt`, `.rtf`, `.epub` |
+| Spreadsheets | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.xltx`, `.xltm`, `.ods`, `.csv`, `.tsv` |
+| Presentations | `.pptx`, `.pptm`, `.ppsx`, `.ppsm`, `.ppt`, `.pps`, `.odp` |
+| Markup | HTML, XHTML, Markdown, MDX |
+| Structured data | `.json`, `.jsonl`, `.ndjson` |
+| Pages | PDF and images |
+| Text | Plain text, source code and configuration files |
 
-Pre-2007 binary (OLE) files are read without LibreOffice or another converter. The
-`.doc` and `.ppt` engines need `olefile`, installed by the `parsers`, `document` and
-`presentation` extras of `harborrag-adapters`.
+A connection without `allowed_extensions` reads the common ones of these; list the others,
+such as `rtf` or `ods`, in its [file type filter](../connections.md#file-type-filters).
 
-| Format | Suffixes / MIME type | Engine | What is extracted |
-| --- | --- | --- | --- |
-| Word 97-2003 | `.doc` / `application/msword` | `doc` (olefile) | Body paragraphs and tables, headers/footers, text boxes, footnotes, endnotes, comments; field codes are replaced by their displayed result |
-| PowerPoint 97-2003 | `.ppt`, `.pps` / `application/vnd.ms-powerpoint` | `ppt` (olefile) | One element per slide, plus speaker notes; master-slide placeholder prompts are skipped |
-| Excel 97-2003 | `.xls` / `application/vnd.ms-excel` | `excel` (xlrd) | One table per sheet |
+An enabled definition in `parsers.yaml` replaces only the engine for its own formats: a
+`docx` definition replaces the engine for Word, OpenDocument and RTF files while EPUB keeps
+its own; a `pdf` definition replaces the whole PDF parser.
 
-Limits: Word 6.0/95 files are rejected (re-save as `.docx`), as are password-protected
-or obfuscated files. Legacy 8-bit Vietnamese font text (TCVN3/ABC, VNI) is extracted as
-stored (Latin-1 look-alikes), not converted to Unicode. Content decides the parser: a
-`.doc`/`.ppt` that is really DOCX/PPTX goes to that engine; one that is really RTF,
-HTML or MHTML is rejected. `.doc` table cells ignore table formatting, so empty cells
-can shift a column. Templates (`.dot`, `.pot`) route here only by media type; those
-suffixes otherwise reach the plain-text parser (Graphviz, gettext).
+### Office files
+
+[AnyDoc](https://pypi.org/project/firecrawl-anydoc/) reads Word, Excel, PowerPoint,
+OpenDocument and RTF files on the worker itself. It needs no LibreOffice and sends nothing
+over the network. Headings, lists, tables, footnotes and speaker notes stay apart, and a
+workbook with several sheets names each one above its table.
+
+What to expect:
+
+- The content decides how a file is read, not its name. A `.doc` that is really a `.docx` or
+  an RTF file is read; one that is really HTML or a PDF is refused.
+- Page headers and footers and text inside embedded pictures are left out. So are the
+  comments of a Word file, and the text boxes of a `.doc` or RTF file.
+- A formula cell holds the result the workbook was saved with.
+- Headings of an RTF file, and the title of a `.doc` or `.odt` file, are plain text. Tables of
+  a `.ppt` file are read cell by cell. Save such a file as `.docx` or `.pptx` for better
+  results.
+- Password-protected files are refused, and so are Word 6.0 and Word 95 files. Save them again
+  without a password or in a current format.
+- Word and PowerPoint templates (`.dot`, `.pot`) are read only when the source reports an
+  Office media type, because Graphviz and gettext files share those suffixes.
+
+Each file is read in a process of its own that may use 2 GB of memory and two minutes. A file
+that needs more is refused, and the worker carries on. The other limits are in
+[Document limits](../connections.md#document-limits).
 
 ## PDFs
 

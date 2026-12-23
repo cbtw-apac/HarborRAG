@@ -1,4 +1,4 @@
-"""White-box unit tests for the docx/pptx/excel/epub/odt parsers."""
+"""White-box unit tests for the EPUB engine and the binary fixture builders."""
 
 from __future__ import annotations
 
@@ -7,84 +7,14 @@ import logging
 import pytest
 from harbor_test_builders import (
     build_epub_bytes,
-    build_odt_bytes,
-    build_pptx_bytes,
     build_xlsx_bytes,
 )
 
-from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
-from harborrag_adapters.parsers.document.engines.odt.engine import OdtDocumentEngine
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
-    PythonPptxPresentationEngine,
-)
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
-
-
-def test_docx_parser_extracts_text(docx_bytes):
-    document = DocxDocumentEngine().parse(ParseInput(content=docx_bytes, filename="report.docx"))
-    assert document.parser_name == "docx"
-    assert "Hello Harbor" in document.content
-    assert document.metadata["filename"] == "report.docx"
-
-
-def test_odt_parser_extracts_text(odt_bytes):
-    document = OdtDocumentEngine().parse(ParseInput(content=odt_bytes, filename="report.odt"))
-    assert document.parser_name == "odt"
-    assert "Hello Harbor" in document.content
-    assert document.metadata["filename"] == "report.odt"
-
-
-def test_odt_parser_preserves_heading_and_paragraph_order():
-    odt = build_odt_bytes(["First paragraph.", "Second paragraph."], heading="Title Heading")
-    document = OdtDocumentEngine().parse(ParseInput(content=odt, filename="ordered.odt"))
-    assert document.content == "Title Heading\nFirst paragraph.\nSecond paragraph."
-    assert document.elements[0].type == "paragraph"
-
-
-def test_odt_parser_returns_empty_content_for_a_blank_document():
-    odt = build_odt_bytes([])
-    document = OdtDocumentEngine().parse(ParseInput(content=odt, filename="empty.odt"))
-    assert document.content == ""
-    assert document.elements == []
-
-
-def test_odt_parser_advertises_its_route():
-    assert OdtDocumentEngine().can_parse(ParseInput(content=b"x", filename="report.odt"))
-    assert OdtDocumentEngine().can_parse(
-        ParseInput(content=b"x", content_type="application/vnd.oasis.opendocument.text")
-    )
-
-
-def test_pptx_parser_extracts_slide_text_and_count():
-    document = PythonPptxPresentationEngine().parse(
-        ParseInput(content=build_pptx_bytes("Kickoff slide"), filename="deck.pptx")
-    )
-    assert "Kickoff slide" in document.content
-    assert document.metadata["slide_count"] == 1
-    assert document.elements[0].metadata["slide"] == 1
-
-
-def test_excel_parser_extracts_sheet_text_and_names():
-    xlsx = build_xlsx_bytes([["header"], ["value-one"], ["value-two"]])
-    document = ExcelSpreadsheetEngine().parse(ParseInput(content=xlsx, filename="book.xlsx"))
-    assert document.parser_name == "excel"
-    assert "value-one" in document.content
-    assert "value-two" in document.content
-    assert document.metadata["sheets"] == ["Sheet1"]
-    assert document.elements[0].metadata["sheet"] == "Sheet1"
-
-
-def test_excel_parser_treats_zero_byte_file_as_empty_workbook():
-    document = ExcelSpreadsheetEngine().parse(ParseInput(content=b"", filename="empty.xlsx"))
-
-    assert document.content == ""
-    assert document.elements == []
-    assert document.metadata["sheets"] == []
 
 
 def test_fixture_builders_preserve_explicit_empty_collections():
@@ -111,10 +41,6 @@ def test_epub_fixture_builder_escapes_xhtml_section_text():
         chapter = archive.read("OEBPS/ch1.xhtml").decode("utf-8")
 
     assert "A &amp; &lt;B&gt;" in chapter
-
-
-def test_excel_parser_advertises_legacy_xls_route():
-    assert ExcelSpreadsheetEngine().can_parse(ParseInput(content=b"x", filename="legacy.xls"))
 
 
 def test_epub_parser_preserves_spine_section_order(caplog):

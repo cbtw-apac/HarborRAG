@@ -45,6 +45,7 @@ server, and give each deployment its own Temporal namespace.
 - The upgrade labels each existing document with the project and source of its connection, in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. Every document then names both its project and its source, or neither, and its labels must name a source of its own tenant. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
 - Chat model telemetry records the ID of the HarborRAG key behind each call. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 - The `ocr-server` engine reads PDFs and images with a page reader, a web service that answers in Markdown, so headings, lists and tables reach search. A page reader built on Myna-OCR is in `deploy/page-reader`. When the reader is down, the run waits and tries again.
+- RTF, OpenDocument spreadsheets and presentations, `.docm`, `.xlsb`, `.ppsx` and `.ppsm` files can be read, also as attachments. List them in a connection's `allowed_extensions`.
 
 #### harborrag-runtime
 
@@ -132,6 +133,7 @@ server, and give each deployment its own Temporal namespace.
 - The upgrade stops and says what to run when the read-only access role can log in, because only the search login may. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
 - Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
+- Word, Excel, PowerPoint and OpenDocument files keep their headings, lists, footnotes and speaker notes apart, so search names the right section. AnyDoc reads all of them. Page headers and footers, and the comments and text boxes of a `.doc` file, are no longer read.
 
 #### harborrag-runtime
 
@@ -182,6 +184,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
 - **Breaking.** Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles and engine lists: one engine reads PDFs and one reads images. Installing the parsers no longer downloads PyTorch.
+- **Breaking.** The engines built on openpyxl, xlrd, python-pptx, odfpy and olefile are gone, with their classes; the `parsers` extra installs `firecrawl-anydoc` instead.
 
 #### harborrag-runtime
 

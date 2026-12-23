@@ -1038,6 +1038,21 @@ wheels = [
 ]
 
 [[package]]
+name = "firecrawl-anydoc"
+version = "0.2.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1a/f3/50b6c33b1b90a8e838848e45939d157456f08695554c58fd25b01ed27a68/firecrawl_anydoc-0.2.5.tar.gz", hash = "sha256:7d8ea818c8c781b08fb47695ca5a7956fc666b28b1b0352d2e3d669991afde5a", size = 272523, upload-time = "2026-11-18T19:50:33.567Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/29/d7/ecb1c5f9188341f8bbc92a29e5b7f12da3ac150e7300aacb0b93fc5b41bb/firecrawl_anydoc-0.2.5-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:736d0191e3a9aee4994876781e10993976364ea45776a4c66188423e34ac3e59", size = 3454821, upload-time = "2026-11-18T19:50:21.861Z" },
+    { url = "https://files.pythonhosted.org/packages/90/5d/9abb122a360f1cda580605ffdeb9ccf13cd321a1a418ead3e20c82fdc726/firecrawl_anydoc-0.2.5-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:ae64ddc76da8a715949fd0bac229a5b72b5ffcf4ff171f1ee2e79b6dfeb98b55", size = 3273171, upload-time = "2026-11-18T19:50:23.699Z" },
+    { url = "https://files.pythonhosted.org/packages/40/60/6e57a1d5109acfacca0144de7fe33fdf01c32f0e9fb5df3d299ad34711e5/firecrawl_anydoc-0.2.5-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2c08f107d45887f6c0fb011261219c6084f874cd8abbb51b4994e5e0f275a4f2", size = 3297470, upload-time = "2026-11-18T19:50:25.217Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/32/9f375976759b61f4d7a3682e3fa65f2da87c94e605c86e1aae3648a01cd6/firecrawl_anydoc-0.2.5-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:30e1c466f81851e0807c6e87b1e0e17d5e53ec8f4c4c6f166ef2e619f601bfe7", size = 3530452, upload-time = "2026-11-18T19:50:27.268Z" },
+    { url = "https://files.pythonhosted.org/packages/04/03/befca830120e8e976e8b5372898625c51ee42dab0891382e1edc6f31cc6a/firecrawl_anydoc-0.2.5-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:2abf1ed7fcf0e6172a02c48b9d10c95e9c305a866b06dae722748763b071d70e", size = 3476923, upload-time = "2026-11-18T19:50:28.743Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/e0/fd52c3d4edcfd04f2b59ab28d297793fc56c00d4aa61f722c9c00fd17356/firecrawl_anydoc-0.2.5-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:97550c91815530f481b5867465b1a86387711ae0c85fc822d77e9f5879f2421f", size = 3766302, upload-time = "2026-11-18T19:50:30.377Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/0a/076843657e46c8f4039ea397ea7b8907a04af41f3d0668bb437f9056c119/firecrawl_anydoc-0.2.5-cp310-abi3-win_amd64.whl", hash = "sha256:1b4db5b51ffc7e9d115841c421107ba51039379b12e69c1b66572cb6213aced1", size = 3493410, upload-time = "2026-11-18T19:50:32.166Z" },
+]
+
+[[package]]
 name = "frozenlist"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1468,14 +1483,11 @@ dev = [
     { name = "mypy" },
     { name = "ruff" },
     { name = "types-defusedxml" },
-    { name = "types-openpyxl" },
     { name = "types-pyyaml" },
-    { name = "types-xlrd" },
 ]
 document = [
     { name = "defusedxml" },
-    { name = "odfpy" },
-    { name = "olefile" },
+    { name = "firecrawl-anydoc" },
 ]
 falkordb = [
     { name = "falkordb" },
@@ -1504,14 +1516,10 @@ opentelemetry = [
 parsers = [
     { name = "beautifulsoup4" },
     { name = "defusedxml" },
+    { name = "firecrawl-anydoc" },
     { name = "liteparse" },
-    { name = "odfpy" },
-    { name = "olefile" },
-    { name = "openpyxl" },
     { name = "pillow" },
     { name = "pypdfium2" },
-    { name = "python-pptx" },
-    { name = "xlrd" },
 ]
 pdf = [
     { name = "liteparse" },
@@ -1521,8 +1529,7 @@ postgres = [
     { name = "asyncpg" },
 ]
 presentation = [
-    { name = "olefile" },
-    { name = "python-pptx" },
+    { name = "firecrawl-anydoc" },
 ]
 qdrant = [
     { name = "qdrant-client" },
@@ -1534,8 +1541,7 @@ s3 = [
     { name = "aiobotocore" },
 ]
 spreadsheet = [
-    { name = "openpyxl" },
-    { name = "xlrd" },
+    { name = "firecrawl-anydoc" },
 ]
 tables = [
     { name = "pyarrow" },
@@ -1568,6 +1574,10 @@ requires-dist = [
     { name = "defusedxml", marker = "extra == 'markup'", specifier = ">=0.7.1" },
     { name = "defusedxml", marker = "extra == 'parsers'", specifier = ">=0.7.1" },
     { name = "falkordb", marker = "extra == 'falkordb'", specifier = ">=1.0,<2" },
+    { name = "firecrawl-anydoc", marker = "extra == 'document'", specifier = ">=0.2.5,<0.3" },
+    { name = "firecrawl-anydoc", marker = "extra == 'parsers'", specifier = ">=0.2.5,<0.3" },
+    { name = "firecrawl-anydoc", marker = "extra == 'presentation'", specifier = ">=0.2.5,<0.3" },
+    { name = "firecrawl-anydoc", marker = "extra == 'spreadsheet'", specifier = ">=0.2.5,<0.3" },
     { name = "greenlet", marker = "extra == 'control-plane'", specifier = ">=3" },
     { name = "harborrag-core", editable = "packages/harborrag-core" },
     { name = "langchain-text-splitters", marker = "extra == 'chunking'", specifier = ">=1.1,<2" },
@@ -1578,13 +1588,6 @@ requires-dist = [
     { name = "liteparse", marker = "extra == 'parsers'", specifier = ">=2.5.0" },
     { name = "liteparse", marker = "extra == 'pdf'", specifier = ">=2.5.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.16,<2" },
-    { name = "odfpy", marker = "extra == 'document'", specifier = ">=1.4.1" },
-    { name = "odfpy", marker = "extra == 'parsers'", specifier = ">=1.4.1" },
-    { name = "olefile", marker = "extra == 'document'", specifier = ">=0.47" },
-    { name = "olefile", marker = "extra == 'parsers'", specifier = ">=0.47" },
-    { name = "olefile", marker = "extra == 'presentation'", specifier = ">=0.47" },
-    { name = "openpyxl", marker = "extra == 'parsers'", specifier = ">=3.1.0" },
-    { name = "openpyxl", marker = "extra == 'spreadsheet'", specifier = ">=3.1.0" },
     { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.45.2,<2" },
     { name = "opentelemetry-api", marker = "extra == 'test'", specifier = ">=1.45.2,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'opentelemetry'", specifier = ">=1.45.1,<2" },
@@ -1603,8 +1606,6 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=7.1,<8" },
     { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "python-dotenv", marker = "extra == 'test'", specifier = ">=1,<2" },
-    { name = "python-pptx", marker = "extra == 'parsers'", specifier = ">=1.0.0" },
-    { name = "python-pptx", marker = "extra == 'presentation'", specifier = ">=1.0.0" },
     { name = "pyyaml", marker = "extra == 'llm'", specifier = ">=6.0,<7" },
     { name = "qdrant-client", marker = "extra == 'qdrant'", specifier = ">=1.17,<1.20" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5,<6" },
@@ -1628,11 +1629,7 @@ requires-dist = [
     { name = "tree-sitter-rust", marker = "extra == 'chunking-code'", specifier = ">=0.24,<0.25" },
     { name = "tree-sitter-typescript", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
     { name = "types-defusedxml", marker = "extra == 'dev'", specifier = ">=0.7,<1" },
-    { name = "types-openpyxl", marker = "extra == 'dev'", specifier = ">=3.1,<4" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0,<7" },
-    { name = "types-xlrd", marker = "extra == 'dev'", specifier = ">=2.0,<3" },
-    { name = "xlrd", marker = "extra == 'parsers'", specifier = ">=2.0.1" },
-    { name = "xlrd", marker = "extra == 'spreadsheet'", specifier = ">=2.0.1" },
 ]
 provides-extras = ["chunking", "chunking-code", "control-plane", "redis", "s3", "qdrant", "falkordb", "postgres", "tables", "parsers", "pdf", "document", "spreadsheet", "presentation", "markup", "image", "llm", "langfuse", "opentelemetry", "test", "dev"]
 
@@ -1847,7 +1844,6 @@ dev = [
     { name = "responses" },
     { name = "ruff" },
     { name = "types-jsonschema" },
-    { name = "xlrd" },
     { name = "xlwt" },
 ]
 docs = [
@@ -1903,7 +1899,6 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
     { name = "tomli", marker = "extra == 'docs'", specifier = ">=2.0.0" },
     { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.26,<5" },
-    { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.1" },
     { name = "xlwt", marker = "extra == 'dev'", specifier = ">=1.3.0" },
 ]
 provides-extras = ["dev", "docs"]
@@ -3113,24 +3108,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/76/95/bef5b37f29fc5e739947e9ce5179ad402875633308504a52d188302319c8/numpy-2.2.6-cp313-cp313t-musllinux_1_2_x86_64.whl", hash = "sha256:8e9ace4a37db23421249ed236fdcdd457d671e25146786dfc96835cd951aa7c1", size = 18385260, upload-time = "2025-05-17T21:43:05.189Z" },
     { url = "https://files.pythonhosted.org/packages/09/04/f2f83279d287407cf36a7a8053a5abe7be3622a4363337338f2585e4afda/numpy-2.2.6-cp313-cp313t-win32.whl", hash = "sha256:038613e9fb8c72b0a41f025a7e4c3f0b7a1b5d768ece4796b674c8f3fe13efff", size = 6377225, upload-time = "2025-05-17T21:43:16.254Z" },
     { url = "https://files.pythonhosted.org/packages/67/0e/35082d13c09c02c011cf21570543d202ad929d961c02a147493cb0c2bdf5/numpy-2.2.6-cp313-cp313t-win_amd64.whl", hash = "sha256:6031dd6dfecc0cf9f668681a37648373bddd6421fff6c66ec1624eed0180ee06", size = 12771374, upload-time = "2025-05-17T21:43:35.479Z" },
-]
-
-[[package]]
-name = "odfpy"
-version = "1.4.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "defusedxml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/97/73/8ade73f6749177003f7ce3304f524774adda96e6aaab30ea79fd8fda7934/odfpy-1.4.1.tar.gz", hash = "sha256:db766a6e59c5103212f3cc92ec8dd50a0f3a02790233ed0b52148b70d3c438ec", size = 717045, upload-time = "2020-01-18T16:55:48.852Z" }
-
-[[package]]
-name = "olefile"
-version = "0.47"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/69/1b/077b508e3e500e1629d366249c3ccb32f95e50258b231705c09e3c7a4366/olefile-0.47.zip", hash = "sha256:599383381a0bf3dfbd932ca0ca6515acd174ed48870cbf7fee123d698c192c1c", size = 112240, upload-time = "2023-12-01T16:22:53.025Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/d3/b64c356a907242d719fc668b71befd73324e47ab46c8ebbbede252c154b2/olefile-0.47-py2.py3-none-any.whl", hash = "sha256:543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f", size = 114565, upload-time = "2023-12-01T16:22:51.518Z" },
 ]
 
 [[package]]
@@ -4946,15 +4923,6 @@ wheels = [
 ]
 
 [[package]]
-name = "types-openpyxl"
-version = "3.1.5.20260518"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f5/d1/a1e23040a758746ad5bb6b8849a011c3c901775618bc7e1fec3a1a8b7142/types_openpyxl-3.1.5.20260518.tar.gz", hash = "sha256:da9cd644e4e80215a3f60a8c2c2c8e980e941a9b581cffa3876285aa791ca5af", size = 101550, upload-time = "2026-05-18T06:03:57.59Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/0e/d745ce95fc74e34df802010fd0387e33db468179e6ff42b708280ab268c7/types_openpyxl-3.1.5.20260518-py3-none-any.whl", hash = "sha256:e6ca4b116c8b979ed57f3045edcd3d49c25917d6dae99e90358f41322a19d375", size = 165744, upload-time = "2026-05-18T06:03:56.036Z" },
-]
-
-[[package]]
 name = "types-protobuf"
 version = "7.34.1.20260518"
 source = { registry = "https://pypi.org/simple" }
@@ -4970,15 +4938,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b8/83/4a1afc3fbfcf5b8d46fc390cd95ed6b0dc9010a265f4e9f46314efffa37a/types_pyyaml-6.0.12.20260518.tar.gz", hash = "sha256:d917f83fb38462550338c1297faedd860b3ec83912b96b1e3d73255f7473e466", size = 17850, upload-time = "2026-05-18T06:01:58.675Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/06/a2/c01db32be2ae7d6a1689972f3c492b149ee4e164b12fdfd9f64b50888215/types_pyyaml-6.0.12.20260518-py3-none-any.whl", hash = "sha256:d2150f75a231c9fe9c7463bd29487d93e60bac90400287351384bc2284eba7cd", size = 20312, upload-time = "2026-05-18T06:01:57.368Z" },
-]
-
-[[package]]
-name = "types-xlrd"
-version = "2.0.0.20260518"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2e/a8/2e0cff3a842f4f32dc5b1bec6e29fd13fc64124f7ea92368c2997e62738d/types_xlrd-2.0.0.20260518.tar.gz", hash = "sha256:238031699230d0bc3dbcf3b67fc440e6c3b56cccae82a512ad1b748e1a2eaf91", size = 14017, upload-time = "2026-05-18T06:04:27.086Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/f4/927ae5a8ba20f996ab26e83166207176ef19cf029d9a6b50150713725a42/types_xlrd-2.0.0.20260518-py3-none-any.whl", hash = "sha256:710c97c0a2dae288504a7c7037397b7a639563681b53890529c2342dd5194b42", size = 16891, upload-time = "2026-05-18T06:04:26.259Z" },
 ]
 
 [[package]]
@@ -5376,15 +5335,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/79/d9/7cfd5a312760ac4dd8bf0184a6ee9e43c33e47f3dadc303032ce012b8fa3/wrapt-1.17.3-cp314-cp314t-win_amd64.whl", hash = "sha256:73d496de46cd2cdbdbcce4ae4bcdb4afb6a11234a1df9c085249d55166b95116", size = 41334, upload-time = "2025-08-12T05:53:14.178Z" },
     { url = "https://files.pythonhosted.org/packages/46/78/10ad9781128ed2f99dbc474f43283b13fea8ba58723e98844367531c18e9/wrapt-1.17.3-cp314-cp314t-win_arm64.whl", hash = "sha256:f38e60678850c42461d4202739f9bf1e3a737c7ad283638251e79cc49effb6b6", size = 38471, upload-time = "2025-08-12T05:52:57.784Z" },
     { url = "https://files.pythonhosted.org/packages/1f/f6/a933bd70f98e9cf3e08167fc5cd7aaaca49147e48411c0bd5ae701bb2194/wrapt-1.17.3-py3-none-any.whl", hash = "sha256:7171ae35d2c33d326ac19dd8facb1e82e5fd04ef8c6c0e394d7af55a55051c22", size = 23591, upload-time = "2025-08-12T05:53:20.674Z" },
-]
-
-[[package]]
-name = "xlrd"
-version = "2.0.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/07/5a/377161c2d3538d1990d7af382c79f3b2372e880b65de21b01b1a2b78691e/xlrd-2.0.2.tar.gz", hash = "sha256:08b5e25de58f21ce71dc7db3b3b8106c1fa776f3024c54e45b45b374e89234c9", size = 100167, upload-time = "2025-06-14T08:46:39.039Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/62/c8d562e7766786ba6587d09c5a8ba9f718ed3fa8af7f4553e8f91c36f302/xlrd-2.0.2-py2.py3-none-any.whl", hash = "sha256:ea762c3d29f4cca48d82df517b6d89fbce4db3107f9d78713e48cd321d5c9aa9", size = 96555, upload-time = "2025-06-14T08:46:37.766Z" },
 ]
 
 [[package]]

@@ -16,11 +16,11 @@ input; the family owns its engines, its routing between them and normalization.
 parsers/
 ├── registry.py              # MIME type and extension -> parser family
 ├── factory.py               # builds the registry and its families
-├── common/                  # contracts, the Markdown step and the page reader's client
+├── common/                  # contracts, the Markdown step, AnyDoc and the page reader's client
 ├── pdf/                     # PDFs
-├── document/                # DOCX, DOC, ODT and EPUB
-├── spreadsheet/             # Excel and delimited data
-├── presentation/            # PowerPoint, including legacy PPT
+├── document/                # Word, OpenDocument text, RTF and EPUB
+├── spreadsheet/             # Excel, OpenDocument and delimited data
+├── presentation/            # PowerPoint and OpenDocument presentations
 ├── markup/                  # HTML and Markdown
 ├── structured/              # JSON, JSONL and NDJSON
 ├── text/                    # plain text, source code and config files
@@ -38,6 +38,12 @@ HarborParserRegistry
 Engines are never MIME or extension routes in the root registry. They stay inside their
 family and never import one another. The PDF family is described in
 [PDF parser family](pdf/README.md).
+
+Office files have one engine per family on top of `common/anydoc.py`, which names what is
+shared: the checks before a file is read, the child process AnyDoc runs in
+(`common/anydoc_child.py`), and the Markdown step after it. A family's engine only lists its
+formats and its limits. The child process is there because a crafted file of a few hundred
+kilobytes can make AnyDoc write gigabytes of text, and Python cannot stop a library call.
 
 ## Parse a file
 
@@ -86,7 +92,7 @@ The registry indexes only complete family parsers.
 - When the MIME type and the extension point at the same family, that family is used.
 - A known extension wins over a generic transport type such as
   `application/octet-stream`.
-- An unknown extension with a generic MIME type is unsupported: a `.rtf` file reported
+- An unknown extension with a generic MIME type is unsupported: a `.srt` file reported
   as `text/plain` is not parsed as plain text.
 - When the MIME type and the extension point at two different specific families, the
   parse fails instead of guessing.
@@ -121,7 +127,7 @@ Inside this folder:
   `common/option_rules.py`, so the YAML catalog loader can run the checks without
   importing the engine's library.
 - Move behaviour into `common/` only once at least two families use it. The PDF page
-  check, spreadsheet cells, presentation notes and DOM cleanup stay in their family.
+  check and DOM cleanup stay in their family.
 
 ## Logging and tests
 

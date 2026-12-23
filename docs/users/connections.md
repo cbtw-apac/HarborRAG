@@ -759,8 +759,9 @@ says. The document is reported as failed and is not retried:
 | --- | --- |
 | PDF | 200 pages |
 | Image | 25 megapixels |
-| Spreadsheet (`xlsx`, `xls`, `csv`) | 50,000 rows or 200,000 cells per file |
-| Office and EPUB archives (`docx`, `pptx`, `xlsx`, `odt`, `epub`) | 256 MiB unzipped, 5,000 members, 100:1 compression per member |
+| Spreadsheet, CSV included | 50,000 rows or 200,000 cells per file |
+| Office and EPUB files that are ZIP archives, such as `docx`, `xlsx` and `odt` | 256 MiB unzipped, 5,000 members, 100:1 compression per member |
+| Any Office file, `rtf` included | 2 GB of memory and two minutes to read, and about 16 million characters of text |
 
 The PDF and image limits are set in `config/ingestion/parsers.yaml`
 ([Parser configuration](configuration/parser-config.md)).
