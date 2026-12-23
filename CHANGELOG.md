@@ -7,8 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Follow the [upgrade guide](docs/users/upgrading/2.0.1.md): start the API before the MCP
-server, and give each deployment its own Temporal namespace.
+From 2.0.0, prepare with two upgrade guides, then upgrade the services once; see
+[From 2.0.0 straight to 2.1.0](docs/users/upgrading/README.md#from-200-straight-to-210). Start
+the API before the MCP server, and give each deployment its own Temporal namespace.
 
 ### Added
 
@@ -289,6 +290,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - A model provider's error message no longer reaches Langfuse or other telemetry unless outputs are logged, because it can quote the prompt. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- The `pypdf` version HarborRAG locks for reading PDFs no longer lets a crafted file use excessive memory. [#241](https://github.com/cbtw-apac/HarborRAG/pull/241)
 
 #### harborrag-mcp-server
 

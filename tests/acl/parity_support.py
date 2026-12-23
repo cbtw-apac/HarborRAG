@@ -31,6 +31,9 @@ from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import StreamableHttpTransport
 from mcp.types import TextContent
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    UNAVAILABLE_MESSAGE,
+)
 from harborrag_app.api.auth.tenancy import TENANT_HEADER
 from harborrag_core.contracts.access import AccessOutcome
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, CanaryCorpus
@@ -55,6 +58,10 @@ NARROWED_QUERY = "CANARY"
 """The query of every scenario that names a project, a source or a tenant."""
 RANDOM_PROJECT = "prj_random"
 RANDOM_SOURCE = "src_random"
+ACCESS_CODES: Mapping[int, str] = MappingProxyType(
+    {403: "forbidden", 503: "dependency_unavailable"}
+)
+"""The error code of an access refusal, for each status other refusals share."""
 type ClientOpener = Callable[
     [str | None], AbstractAsyncContextManager[Client[StreamableHttpTransport]]
 ]
@@ -218,7 +225,9 @@ def http_outcome(response: httpx.Response) -> Outcome:
 
     Returns:
         ``ALLOWED`` for 200, the refusal of 401, 403, 404, 503 and a ``tenant_required``
-        400, and ``INVALID`` for any other 400 or 422.
+        400, and ``INVALID`` for any other 400 or 422. A 403 or 503 that no access check
+        made fails the check: its error code is not the one in ``ACCESS_CODES``, or the 503
+        names another dependency than the permission store.
     """
     statuses: Mapping[int, Outcome] = {
         200: AccessOutcome.ALLOWED,
@@ -236,6 +245,11 @@ def http_outcome(response: httpx.Response) -> Outcome:
             else ArgumentsOutcome.INVALID
         )
     assert response.status_code in statuses, response.status_code
+    if response.status_code in ACCESS_CODES:
+        error = response.json()["error"]
+        refusal = f"{error['code']}: {error['message']}"
+        assert error["code"] == ACCESS_CODES[response.status_code], refusal
+        assert response.status_code != 503 or error["message"] == UNAVAILABLE_MESSAGE, refusal
     return statuses[response.status_code]
 
 
