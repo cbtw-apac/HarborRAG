@@ -114,22 +114,23 @@ def test_lifespan_lends_its_access_service_and_closes_the_borrower_first(
     assert resources.events == ["access started", "access lent", "app closed", "access closed"]
 
 
-def test_lifespan_composes_no_app_service_without_an_access_login(
+def test_lifespan_migrates_the_database_before_it_refuses_a_missing_access_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A missing access login refuses the start before composition migrates the database.
+    """Without an access login the app service is still composed, then closed.
 
-    Mutant killed: the app service composed first, which upgrades the database of a
-    deployment that then does not start.
+    Composition runs the migrations, and one of them creates the read-only role the upgrade
+    guide tells the operator to enable and name in the missing setting. Mutant killed: the
+    access setting read first, which leaves the operator no role to enable.
     """
-    composed: list[str] = []
+    events: list[str] = []
+
+    def compose() -> tuple[MockAppService, str]:
+        events.append("app composed")
+        return _RecordingApp(events), "test"
 
     def refuse() -> None:
         raise HarborConfigurationError("HARBORRAG_ACCESS_DB_URL is required")
-
-    def compose() -> tuple[MockAppService, str]:
-        composed.append("app")
-        return MockAppService(), "test"
 
     monkeypatch.setattr(api_app, "select_access_resources", refuse)
     monkeypatch.setattr(api_app, "select_app_service", compose)
@@ -137,7 +138,7 @@ def test_lifespan_composes_no_app_service_without_an_access_login(
     with pytest.raises(HarborConfigurationError), TestClient(create_fastapi_app(ApiSettings())):
         pass
 
-    assert composed == []
+    assert events == ["app composed", "app closed"]
 
 
 @contextmanager

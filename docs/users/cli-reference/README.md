@@ -613,8 +613,8 @@ What to expect from a checkout:
   [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
 - An `unreadable rows` line appears, as a warning, while a project or a connection of any
   other tenant fails validation. Listings leave such a row out, so its own tenant does not
-  see it. The line counts the rows in each table. To find the row ID, list the projects
-  and connections, then look for `fails validation` in the API log.
+  see it. The line counts the rows in each table. `doctor` also logs a warning with
+  `fails validation` and the row's ID for each of them, on standard error.
 - A `hidden rows` line appears instead of these two, as a warning, when the rows could not
   be counted.
 - `doctor` opens the control database as the API does, so it applies any pending

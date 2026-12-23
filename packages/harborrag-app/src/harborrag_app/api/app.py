@@ -296,22 +296,9 @@ async def _run_schedule_slots(app: FastAPI) -> None:
 
 
 @asynccontextmanager
-async def _access_resources() -> AsyncIterator[AccessResources]:
-    """Select the access pool, and close it once everything that reads through it has closed.
-
-    Nothing connects here. A missing access login refuses the start-up before the app
-    service is composed, so before any migration runs.
-    """
-    resources = await asyncio.to_thread(select_access_resources)
-    try:
-        yield resources
-    finally:
-        await resources.aclose()
-
-
-@asynccontextmanager
-async def _access_admin_service(app: FastAPI, access: AccessService) -> AsyncIterator[None]:
-    """Open the access admin service, which drops a revoked key from ``access``'s cache."""
+async def _access_admin_service(app: FastAPI) -> AsyncIterator[None]:
+    """Open the access admin service, which drops a revoked key from the key check's cache."""
+    access: AccessService = app.state.access_service
     admin = await asyncio.to_thread(select_access_admin_service, forget_key=access.forget_key)
     try:
         app.state.access_admin_service = admin.service
@@ -338,9 +325,8 @@ def _start_background_loops(app: FastAPI, service: object) -> list[asyncio.Task[
     return tasks
 
 
-@asynccontextmanager
-async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
-    """Compose the app service and close it at shutdown (ST8 selection rule).
+async def _compose_app_service(app: FastAPI) -> BaseAppService:
+    """Select the app service and publish it on the app's state (ST8 selection rule).
 
     Composition runs in a worker thread: production composition executes Alembic
     migrations and a DB probe, which drive their own event loops. Selection composes an
@@ -351,11 +337,34 @@ async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
     app.state.operations = LocalOperations(cast("AppService", service))
     app.state.composition_mode = mode
     log_event(logger, "api.app_service_composed", mode=mode)
+    return service
+
+
+@asynccontextmanager
+async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
+    """Compose the app service, lend it the access service, and close both at shutdown.
+
+    The access login is read and checked after composition, because composition migrates
+    the database: it creates the read-only role an operator names there, and the tables the
+    check reads. A missing login, or one that can write to those tables, stops the start-up.
+    Search and chat then look up permissions through the key check's pool, so the app
+    service closes before that pool does.
+    """
+    service = await _compose_app_service(app)
+    access: AccessResources | None = None
     try:
+        access = await asyncio.to_thread(select_access_resources)
+        await access.start()
+        app.state.access_service = access.service
+        service.lend_access(access.service)
         yield service
     finally:
         log_event(logger, "api.app_service_closing")
-        await _close_app_service(service)
+        try:
+            await _close_app_service(service)
+        finally:
+            if access is not None:
+                await access.aclose()
 
 
 async def _close_app_service(service: object) -> None:
@@ -371,30 +380,22 @@ async def _close_app_service(service: object) -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Open the app's services on startup, and close each before what it reads through.
 
-    The access login is checked after the app service is composed, because composition
-    migrates the tables the check reads. A login that can write to them stops the
-    start-up. The app service then borrows the access service, so search and chat look up
-    permissions through the key check's pool. Shutdown stops the background loops, then
-    closes the access admin service, the app service, the access pool and the limiters, in
-    that order.
+    Shutdown stops the background loops, then closes the access admin service, the app
+    service, the access pool and the limiters, in that order.
     """
     try:
-        async with _access_resources() as access, _app_service(app) as service:
-            await access.start()
-            app.state.access_service = access.service
-            service.lend_access(access.service)
-            async with _access_admin_service(app, access.service):
-                if hasattr(service, "start_config_provider"):
-                    await service.start_config_provider()
-                await _import_connectors_once(service)
-                await _seed_settings_once(service)
-                background_tasks = _start_background_loops(app, service)
-                try:
-                    yield
-                finally:
-                    for task in background_tasks:
-                        task.cancel()
-                    await asyncio.gather(*background_tasks, return_exceptions=True)
+        async with _app_service(app) as service, _access_admin_service(app):
+            if hasattr(service, "start_config_provider"):
+                await service.start_config_provider()
+            await _import_connectors_once(service)
+            await _seed_settings_once(service)
+            background_tasks = _start_background_loops(app, service)
+            try:
+                yield
+            finally:
+                for task in background_tasks:
+                    task.cancel()
+                await asyncio.gather(*background_tasks, return_exceptions=True)
     finally:
         await app.state.api_capacity_limiter.aclose()
         await app.state.rate_limiter.aclose()
