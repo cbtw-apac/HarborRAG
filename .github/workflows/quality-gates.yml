@@ -52,19 +52,23 @@ jobs:
       #   models from pinned Hugging Face releases.
       #   REMOVE when accelerate ships a fixed release and uv.lock picks it up.
       #
-      # PYSEC-2026-4403 / GHSA-8w9h-qcf8-jg86 (hash collisions in loads() can
-      #   substitute one object key for another), PYSEC-2026-4405 /
-      #   GHSA-xx49-6mph-j9xm (use-after-free in loads() on a released memoryview),
-      #   PYSEC-2026-4404 / GHSA-gxwc-9pfr-x84p (heap buffer overflow in dumps()
-      #   when serializing strings followed by numbers) and PYSEC-2026-4406 /
-      #   GHSA-x24x-6cph-g679 (heap buffer overflow in dumps() when closing nested
-      #   arrays) - orjson. Each affects 3.13.0 with no fixed release; 3.13.0 is the
-      #   newest release on PyPI and is what uv.lock pins, so there is nothing to
-      #   upgrade to. Both IDs of each advisory are passed so the ignore
-      #   keeps matching whichever one OSV reports as primary. orjson is transitive
-      #   via langchain-text-splitters -> langchain-core -> langsmith (chunking
-      #   extra); HarborRAG never imports it directly.
-      #   REMOVE when orjson ships a fixed release and uv.lock picks it up.
+      # CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9 - pillow ImageMath integer divide or
+      #   modulo of INT32_MIN by -1 raises a hardware exception and crashes the
+      #   process. Affects `<= 13.0.0`; 13.0.0 is the newest release on PyPI and the
+      #   fix (python-pillow/Pillow#10641) is not released yet. Pillow is required by
+      #   python-pptx, pytesseract, rapidocr and the Docling, MinerU and Paddle PDF
+      #   parsers. Reached only through ImageMath with a -1 operand; neither HarborRAG
+      #   nor its installed dependencies call ImageMath.
+      #   REMOVE when Pillow ships a fixed release and uv.lock picks it up.
+      #
+      # CVE-2026-145808 / GHSA-p9cj-vqc4-6qf6 - transformers `serve` does not enforce
+      #   its model pin in /load_model and /v1/audio/transcriptions. Fixed in 5.25.0,
+      #   which needs huggingface-hub>=2.4, but the litellm pin (<1.106.5) and
+      #   docling-slim 2.134 both require huggingface-hub<2. transformers is
+      #   transitive via the Docling PDF extras only, and HarborRAG never runs
+      #   `transformers serve`.
+      #   REMOVE when litellm and Docling are upgraded so uv.lock reaches
+      #   transformers>=5.25.0.
       - name: Audit locked Python dependencies
         run: |
           uv export --frozen --all-packages --all-extras --no-dev \
@@ -75,14 +79,10 @@ jobs:
             --disable-pip --no-deps \
             --ignore-vuln CVE-2026-69112 \
             --ignore-vuln GHSA-4j2p-28q2-5m79 \
-            --ignore-vuln PYSEC-2026-4403 \
-            --ignore-vuln GHSA-8w9h-qcf8-jg86 \
-            --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln GHSA-xx49-6mph-j9xm \
-            --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln GHSA-gxwc-9pfr-x84p \
-            --ignore-vuln PYSEC-2026-4406 \
-            --ignore-vuln GHSA-x24x-6cph-g679
+            --ignore-vuln CVE-2026-137940 \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
+            --ignore-vuln CVE-2026-145808 \
+            --ignore-vuln GHSA-p9cj-vqc4-6qf6
 
       - name: Validate pre-commit config
         run: uv run pre-commit validate-config .pre-commit-config.yaml
