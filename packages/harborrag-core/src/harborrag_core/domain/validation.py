@@ -23,8 +23,8 @@ _INVISIBLE_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 """Control, format and surrogate characters, and line and paragraph separators."""
 _MAX_CONFIG_DEPTH = 32
 _MAX_CONFIG_ITEMS = 100_000
-_WILDCARD_TENANT = "*"
-"""Once meant every tenant, so it is refused as a tenant ID."""
+WILDCARD_TENANT_ID = "*"
+"""Once meant every tenant, so it is refused as a tenant ID. Rows of 2.0 can still hold it."""
 
 MAX_TENANT_ID_LENGTH = 128
 """The longest tenant ID, the length of every tenant ID column."""
@@ -115,8 +115,8 @@ def require_tenant_id(value: str) -> None:
         raise ValueError("tenant_id must not be empty")
     if has_invisible_character(value) or any(character.isspace() for character in value):
         raise ValueError(TENANT_ID_CHARACTER_MESSAGE)
-    if value == _WILDCARD_TENANT:
-        raise ValueError(f"tenant_id must name one tenant, not {_WILDCARD_TENANT}")
+    if value == WILDCARD_TENANT_ID:
+        raise ValueError(f"tenant_id must name one tenant, not {WILDCARD_TENANT_ID}")
     if len(value) > MAX_TENANT_ID_LENGTH:
         raise ValueError(f"tenant_id must be at most {MAX_TENANT_ID_LENGTH} characters")
 

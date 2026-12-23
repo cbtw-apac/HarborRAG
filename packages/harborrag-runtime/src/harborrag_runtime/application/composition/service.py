@@ -39,7 +39,11 @@ from ..control_plane.projects import ProjectService
 from ..control_plane.schedules import ConnectionScheduleService
 from ..control_plane.settings_import import SeedOutcome, SettingsImporter, seed_settings_once
 from ..control_plane.settings_service import SettingsService
-from ..control_plane.tenants import tenant_has_data, tenants_with_data
+from ..control_plane.tenants import (
+    tenant_has_data,
+    tenants_with_data,
+    wildcard_tenant_has_rows,
+)
 from ..errors import failure_response
 from ..ingestion.client import PublicIngestionClientMixin
 from ..ingestion.connection_sources import ConnectionSourceInputBuilder
@@ -355,6 +359,10 @@ class AppService(
     async def tenants_with_data(self) -> list[str]:
         """List the tenants holding a project or a connection."""
         return await tenants_with_data(self._control_plane())
+
+    async def wildcard_tenant_has_rows(self) -> bool:
+        """Whether a project, connection, settings revision or ingestion is stored in ``*``."""
+        return await wildcard_tenant_has_rows(self._control_plane())
 
     async def tenant_has_data(self, tenant_id: str) -> bool:
         """Whether the tenant holds a project, a connection or a saved settings revision."""

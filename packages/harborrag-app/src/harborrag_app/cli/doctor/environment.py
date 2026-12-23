@@ -11,15 +11,19 @@ from typing import Literal
 import yaml
 from pydantic import ValidationError
 
+from harborrag_app.api.settings import REMOVED_AUTH_VARIABLES
+from harborrag_app.cli.environment import checkout_env_file
 from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.errors import public_error_message, validation_error_detail
 from harborrag_runtime.config import ConnectorCatalog, describe_model_catalog
+from harborrag_runtime.config.checkout import read_compose_env_file
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
     local_source_root,
 )
 from harborrag_runtime.config.models import has_rerank_model, require_set_model_variables
+from harborrag_runtime.config.settings import REMOVED_ACCESS_VARIABLES, variables_with_a_value
 
 from .checks import Check
 
@@ -79,6 +83,53 @@ def packages_check() -> Check:
         detail = f"missing: {', '.join(missing)}"
         return Check("python packages", "environment", "fail", detail, hint=_PACKAGES_HINT)
     return Check("python packages", "environment", "ok", "local stack clients importable")
+
+
+_STACK_ENV_FILES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("API_ENV_FILE", "env/.env.api", (*REMOVED_ACCESS_VARIABLES, *REMOVED_AUTH_VARIABLES)),
+    ("MCP_ENV_FILE", "env/.env.mcp", REMOVED_ACCESS_VARIABLES),
+    ("TEMPORAL_ENV_FILE", "env/.env.temporal", REMOVED_ACCESS_VARIABLES),
+)
+"""Each stack file the CLI does not load whole: its override, its path, its removed variables."""
+
+
+def removed_settings_check() -> Check | None:
+    """Warn about settings removed in 2.1.0 that a stack env file still gives a value.
+
+    The API and the MCP server refuse to start on such a line in their own file, and the
+    worker on one in upper case. The CLI does not load these files, so no other check meets
+    it. The check names files and variables, never a value. A missing file is not a problem,
+    and a file that cannot be read is named, because it may hold such a line.
+
+    Returns:
+        A warning, or ``None`` when no file holds such a line.
+    """
+    problems: list[str] = []
+    for override, relative, names in _STACK_ENV_FILES:
+        path = checkout_env_file(Path.cwd(), override, relative)
+        if path is None or not path.is_file():
+            continue
+        try:
+            found = variables_with_a_value(names, read_compose_env_file(path))
+        except (ValueError, OSError):
+            logger.debug("Stack environment file %s could not be read", path)
+            problems.append(f"{path} could not be read")
+            continue
+        if found:
+            problems.append(
+                f"{path} still sets {', '.join(found)}, removed in 2.1.0; "
+                "see the 2.1.0 upgrade guide"
+            )
+    if not problems:
+        return None
+    return Check(
+        "removed settings",
+        "config",
+        "warn",
+        "; ".join(problems),
+        hint="Delete each line named above, in any spelling, before you start the stack.",
+        required=False,
+    )
 
 
 def settings_error_detail(exc: Exception) -> str:

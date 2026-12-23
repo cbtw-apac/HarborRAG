@@ -37,6 +37,7 @@ from .environment import (
     env_hint,
     models_check,
     packages_check,
+    removed_settings_check,
     settings_error_detail,
     source_root_check,
 )
@@ -64,9 +65,12 @@ async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> Doctor
 
     Returns:
         The checks in order: project and configuration, control plane, readiness, object
-        store.
+        store, tenants.
     """
     checks: list[Check] = [_project_check(), packages_check()]
+    removed = removed_settings_check()
+    if removed is not None:
+        checks.append(removed)
     settings = _settings(checks)
     if settings is None:
         return DoctorReport(tuple(checks))
@@ -400,11 +404,30 @@ def _temporal_probe(service: BaseAppService | None) -> ReadinessCheck:
 
 
 async def _tenants(service: BaseAppService | None) -> tuple[tuple[str, ...], Check | None]:
-    """The tenants holding data, or a failed check when the control plane cannot be read."""
+    """List the tenants holding data, with a check when there is something to report.
+
+    The check warns about rows in tenant ``*``, which the list leaves out, or fails when the
+    control plane cannot be read.
+    """
     if service is None:
         return (), None
     try:
-        return tuple(await service.tenants_with_data()), None
+        tenants = tuple(await service.tenants_with_data())
+        wildcard = await service.wildcard_tenant_has_rows()
     except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
         logger.debug("Tenants could not be listed", exc_info=True)
         return (), Check("tenants", SERVICES_GROUP, "fail", check_error_detail(exc))
+    return tenants, _wildcard_check() if wildcard else None
+
+
+def _wildcard_check() -> Check:
+    """Warn that the control database holds rows no tenant can reach."""
+    return Check(
+        "wildcard tenant",
+        SERVICES_GROUP,
+        "warn",
+        "rows are stored in tenant *, which no tenant can read; see 'Remove rows in the "
+        "wildcard tenant' in the 2.1.0 upgrade guide",
+        hint="Run the guide's query to list the tables that hold such rows, then remove them.",
+        required=False,
+    )

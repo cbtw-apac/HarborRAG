@@ -35,6 +35,7 @@ from harborrag_core.ports.control_plane import (
     SettingsRepositoryPort,
 )
 from harborrag_core.ports.conversation import ConversationHistoryRepository
+from harborrag_core.ports.known_tenants import KnownTenants
 from harborrag_core.ports.memory import MemoryRepository
 from harborrag_core.ports.model_catalog import TenantModelCatalogPort
 from harborrag_core.ports.secrets import SecretsPort
@@ -104,6 +105,8 @@ class ControlPlaneRepositories:
             None when not wired.
         access_admin: Access store on the control-plane owner login, which the delete
             guards ask for grants that name a project or source; None when not wired.
+        known_tenants: Tells whether anything is stored under a tenant ID, one that no
+            tenant record accepts included; None when not wired.
     """
 
     projects: ProjectRepositoryPort
@@ -127,6 +130,7 @@ class ControlPlaneRepositories:
     config: ConfigProvider | None = None
     source_freshness: SourceFreshnessReader | None = None
     access_admin: AccessAdminStore | None = None
+    known_tenants: KnownTenants | None = None
 
 
 @dataclass(slots=True)
@@ -204,6 +208,9 @@ class CompositionRoot:
         from harborrag_adapters.repositories.database.control_plane.jobs import (
             SqlActivityRepository,
             SqlJobRepository,
+        )
+        from harborrag_adapters.repositories.database.control_plane.known_tenants import (
+            SqlKnownTenants,
         )
         from harborrag_adapters.repositories.database.control_plane.leases import (
             SqlLeaseRepository,
@@ -308,6 +315,7 @@ class CompositionRoot:
             config=config_provider,
             source_freshness=SqlSourceFreshnessReader(engine),
             access_admin=SqlAccessAdminStore(sessions),
+            known_tenants=SqlKnownTenants(sessions),
         )
         composition = cls(
             control_plane=repositories,

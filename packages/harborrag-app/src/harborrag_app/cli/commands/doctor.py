@@ -15,7 +15,6 @@ from harborrag_app.cli.globals import (
     ConfigOption,
     OutputOption,
     ProfileOption,
-    TenantOption,
     YesOption,
     current_globals,
 )
@@ -28,7 +27,6 @@ logger = logging.getLogger("harborrag.app.cli.doctor")
 
 def command(
     *,
-    tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
     config: ConfigOption = None,
@@ -39,9 +37,7 @@ def command(
     Runs without the API. Exits 0 when every check passes, 6 when a service check fails,
     1 when a configuration check fails.
     """
-    resolved = current_globals(
-        tenant=tenant, output=output, profile=profile, config=config, yes=yes
-    )
+    resolved = current_globals(tenant=None, output=output, profile=profile, config=config, yes=yes)
     try:
         report = asyncio.run(run_doctor(service_factory=invoke.runtime_app_service))
     except Exception as exc:  # noqa: BLE001 - the CLI's error boundary, as invoke's
