@@ -107,12 +107,15 @@ async def test_stack_owner_reconnects_on_first_read(target: E2eTarget) -> None:
 
 async def _check_outage_round(target: E2eTarget, *, allow_cached: bool) -> None:
     """Check one response at a time so a long outage never retains a window of bodies."""
+    when = f"{'within' if allow_cached else 'past'} the {target.cache_ttl} a context is cached"
     for key_name in KEY_NAMES:
         client = target.client(key_name)
         me = await client.get("/v1/me")
-        assert_outage_response(me, where=f"me as {key_name}", allow_cached=allow_cached)
+        assert_outage_response(me, where=f"me as {key_name} {when}", allow_cached=allow_cached)
         search = await client.post("/v1/search", json=SEARCH_BODY)
-        assert_outage_response(search, where=f"search as {key_name}", allow_cached=allow_cached)
+        assert_outage_response(
+            search, where=f"search as {key_name} {when}", allow_cached=allow_cached
+        )
         if search.status_code == httpx.codes.OK:
             assert search.json()["items"] == []
 

@@ -28,7 +28,7 @@ from contextlib import (
     contextmanager,
 )
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
@@ -61,6 +61,7 @@ from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX
+from harborrag_engine.security.access_service import MAX_CACHE_TTL
 from harborrag_runtime.config.settings import RuntimeSettings
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
@@ -221,23 +222,39 @@ async def stack_target(api_url: str) -> AsyncIterator[E2eTarget]:
             api_url, vectors, owner, container, environ.get(MCP_URL_VARIABLE) or None
         )
         await require_canary_data(stores)
-        pacer = Pacer(users=key_users(keys_file))
         target = E2eTarget(
             E2eMode.STACK,
             Credentials(keys_file.keys, keys_file.admin_keys),
             keys_file.corpus_ids,
-            E2eEndpoint(
-                api_url,
-                lambda: PacedTransport(httpx.AsyncHTTPTransport(), pacer),
-                timedelta(seconds=settings.access_cache_ttl_seconds),
-                burst_transport=httpx.AsyncHTTPTransport,
-            ),
+            stack_endpoint(api_url, Pacer(users=key_users(keys_file))),
             stores,
         )
         stack.push_async_callback(target.aclose)
         await require_stack_identity(owner, target.client("hr.user"), target.keys["hr.user"])
         await target.look_up_references()
         yield target
+
+
+def stack_endpoint(api_url: str, pacer: Pacer) -> E2eEndpoint:
+    """Return where a stack's clients send their requests, and its longest cache time.
+
+    The stack's own ``HARBORRAG_ACCESS_CACHE_TTL_SECONDS`` cannot be read from here, and the
+    checkout's may differ. The suites use the time only to bound a wait for a change to show
+    or for a cached context to expire, so it is ``MAX_CACHE_TTL``, which no stack can pass.
+
+    Args:
+        api_url: The API's base URL.
+        pacer: Holds the paced clients' requests under the stack's rate limits.
+
+    Returns:
+        The endpoint of the target's clients.
+    """
+    return E2eEndpoint(
+        api_url,
+        lambda: PacedTransport(httpx.AsyncHTTPTransport(), pacer),
+        MAX_CACHE_TTL,
+        burst_transport=httpx.AsyncHTTPTransport,
+    )
 
 
 @contextmanager

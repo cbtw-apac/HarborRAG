@@ -408,8 +408,9 @@ Use an isolated development stack. [Reset the test tenants](#reset-the-test-tena
 first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
 `HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
 `HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
-from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
-differs from the 60-second default.
+from the checkout root. The suites cannot read the API's `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`,
+so they give each change of access 60 seconds to show, the longest that setting allows, plus a
+few seconds of margin. A stack that sets less needs no change here.
 
 ```bash
 unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
@@ -422,8 +423,13 @@ Strict mode treats those skips as failures. The demo changes grants and issues t
 keys. The suite records the existing IDs before each temporary write. If a response
 is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
 the `employees` source only if it is missing. If the admin API stays unreachable, reset the
-test tenants before rerunning. The stack retains audit history, the reusable user
-`demo.hr@example.com` and an answered chat session for `hr.user`.
+test tenants before rerunning. The stack retains the reusable user `demo.hr@example.com` and
+an answered chat session for `hr.user`.
+
+Every run, of the parity suite below too, also leaves the keys it issued, revoked, and the
+audit rows of its changes. No command deletes a revoked key or an audit row, and
+`harborrag acl canary-reset` only revokes keys. They stay for as long as the stack keeps its
+control database.
 
 **Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
 `make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:
