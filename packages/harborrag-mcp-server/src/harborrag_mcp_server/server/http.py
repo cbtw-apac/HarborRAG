@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -24,6 +25,7 @@ from harborrag_mcp_server.configuration import (
 )
 from harborrag_mcp_server.server.http_auth import (
     ADMIN_SCOPE,
+    Unauthorized,
     authorize_administration,
     authorize_request_tenant,
     granted_tenants,
@@ -467,7 +469,8 @@ def _call_tool_handler(
     request and a refusal ``call_tool`` raises before the tool runs are the
     caller's to correct, so they are answered in full with 422 or 403. A failure
     inside the tool is answered with its exception type only, and logged with the
-    tool's name and where it was raised, without any exception message. A cross-tenant call raises ``Unauthorized``, which the route guard
+    tool's name and where it was raised, without any exception message. A
+    cross-tenant call is audited and raises ``Unauthorized``, which the route guard
     answers as an authorization decision and not as a server fault.
     """
 
@@ -480,7 +483,13 @@ def _call_tool_handler(
             return error_response(str(exc), status_code=422)
         tenant_id = _bind_tenant(request, registry, name, arguments)
         if isinstance(tenant_id, str):
-            authorize_request_tenant(request, tenant_id)
+            try:
+                authorize_request_tenant(request, tenant_id)
+            except Unauthorized:
+                await asyncio.to_thread(
+                    registry.audit.refuse, name, arguments, principal_id=principal_id
+                )
+                raise
         try:
             result = await registry.call_tool(name, arguments, principal_id=principal_id)
         except HarborAuthorizationUnavailableError:
