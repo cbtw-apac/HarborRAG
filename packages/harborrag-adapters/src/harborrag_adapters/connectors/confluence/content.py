@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
-from harborrag_adapters.connectors.exceptions import FetchError
+from harborrag_adapters.connectors.exceptions import FetchError, ItemNotFoundError
 from harborrag_adapters.connectors.policies.validation import truncate_with_limit
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
@@ -23,6 +23,15 @@ from .query import (
 )
 
 logger = logging.getLogger("harborrag.adapters.connectors.confluence")
+
+# v2 splits what v1's single ``content/{id}`` endpoint served for either
+# content type into separate resource families keyed by this prefix.
+_CLOUD_KIND_ENDPOINTS = {"page": "pages", "blogpost": "blogposts"}
+
+# Atlassian's documented maximum for the v2 ancestors endpoint, which has no
+# cursor continuation -- unlike every other v2 list endpoint here, there is no
+# way to fetch an ancestor chain deeper than this in one connector.
+_CLOUD_ANCESTORS_LIMIT = 250
 
 
 class ConfluenceContentAPI:
@@ -41,6 +50,8 @@ class ConfluenceContentAPI:
         self.client = client
         self.config = config
         self._cloud_space_id: str | None = None
+        self._cloud_content_kind: dict[str, str] = {}
+        self._cloud_display_names: dict[str, str | None] = {}
 
     def search(self, cql: str) -> Iterator[dict[str, Any]]:
         """Iterate CQL results across Cloud cursor and Data Center start paging."""
@@ -196,13 +207,12 @@ class ConfluenceContentAPI:
         """Fetch attachment metadata for one content item, truncated to the configured cap."""
         content_id = validate_content_id(content_id)
         if self._is_cloud():
-            attachments: list[dict[str, Any]] = []
-            mapped = (
-                _v1_attachment_from_v2(item)
-                for item in self._paginate_v2(f"pages/{content_id}/attachments")
+            kind_endpoint = self._cloud_kind_endpoint(content_id)
+            return self._collect_v2(
+                f"{kind_endpoint}/{content_id}/attachments",
+                mapper=_v1_attachment_from_v2,
+                limit=self.config.max_attachments,
             )
-            truncate_with_limit(attachments, mapped, limit=self.config.max_attachments)
-            return attachments
         attachments = []
         start = 0
         while True:
@@ -261,6 +271,36 @@ class ConfluenceContentAPI:
             "key": self.config.space_key if matches else f"space-id:{space_id}",
         }
 
+    def _resolve_display_name(self, account_id: object) -> str | None:
+        """Resolve a v2 account ID to its display name, cached per ID.
+
+        v2 content carries only account IDs (``authorId``) -- never a
+        display name -- unlike v1's expanded ``history.createdBy`` object.
+        ``user`` is a general Confluence endpoint, not a content-scoped one
+        (the same family as ``user/current``, already used for the
+        credential check in ``connect()``), so it isn't affected by Cloud's
+        v1 content API retirement.
+        """
+        resolved_id = str(account_id or "").strip()
+        if not resolved_id:
+            return None
+        if resolved_id in self._cloud_display_names:
+            return self._cloud_display_names[resolved_id]
+        try:
+            response = self.client.get_json("user", params={"accountId": resolved_id})
+        except FetchError:
+            self._cloud_display_names[resolved_id] = None
+            return None
+        name = response.get("displayName")
+        resolved_name = name.strip() or None if isinstance(name, str) else None
+        self._cloud_display_names[resolved_id] = resolved_name
+        return resolved_name
+
+    def _author_block(self, account_id: object) -> dict[str, str]:
+        """Build a v1-shaped ``{"displayName": ...}`` object, or empty if unresolved."""
+        name = self._resolve_display_name(account_id)
+        return {"displayName": name} if name else {}
+
     def _paginate_v2(
         self,
         endpoint: str,
@@ -279,37 +319,172 @@ class ConfluenceContentAPI:
                 return
             next_params = {**(params or {}), "cursor": cursor, "limit": self.config.page_size}
 
+    def _collect_v2[T](
+        self,
+        endpoint: str,
+        *,
+        mapper: Callable[[dict[str, Any]], T],
+        limit: int | None,
+    ) -> list[T]:
+        """Paginate a v2 list endpoint through ``mapper``, truncated to ``limit``."""
+        collected: list[T] = []
+        mapped = (mapper(item) for item in self._paginate_v2(endpoint))
+        truncate_with_limit(collected, mapped, limit=limit)
+        return collected
+
+    def _fetch_cloud_ancestors(self, kind_endpoint: str, content_id: str) -> list[dict[str, Any]]:
+        """Fetch a page's full ancestor chain in one call, root-first.
+
+        Unlike every other v2 list endpoint, ancestors has no cursor
+        continuation -- only a ``limit`` cap -- so ``_paginate_v2`` can't
+        detect truncation here. Requesting Atlassian's documented maximum in
+        one shot avoids silently dropping the chain's tail (the immediate
+        parent) at the configured ``page_size`` instead of this endpoint's
+        real cap.
+        """
+        response = self.client.get_json_v2(
+            f"{kind_endpoint}/{content_id}/ancestors",
+            params={"limit": _CLOUD_ANCESTORS_LIMIT},
+        )
+        results = list(response.get("results", []))
+        if len(results) >= _CLOUD_ANCESTORS_LIMIT:
+            logger.warning(
+                "Confluence ancestor chain hit the v2 API limit, possible truncation "
+                "content_id=%s limit=%d",
+                content_id,
+                _CLOUD_ANCESTORS_LIMIT,
+            )
+        return self._hydrate_ancestor_titles(results)
+
+    def _hydrate_ancestor_titles(self, ancestors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Fill in each ancestor's title with one ``pages/{id}`` request per ancestor.
+
+        v2's ancestors endpoint returns only ``id`` -- no ``title`` -- unlike
+        v1's single expanded response, which always included one.
+        Normalization drops any ancestor whose title is blank
+        (``_titled_ancestors``), so without this the whole ancestor chain --
+        breadcrumb and the canonical ``ancestor_ids``/``ancestor_titles``
+        pair alike -- would silently disappear despite valid IDs being
+        returned. ``pages/{id}`` is confirmed (by a live Cloud response) to
+        carry ``title``, so this hydrates one ancestor at a time rather than
+        guessing at a bulk filter endpoint's semantics. Hierarchy is
+        page-only, so every ancestor is itself a page.
+        """
+        hydrated: list[dict[str, Any]] = []
+        for item in ancestors:
+            ancestor_id = str(item.get("id") or "")
+            if not ancestor_id:
+                hydrated.append(item)
+                continue
+            try:
+                page = self.client.get_json_v2(f"pages/{ancestor_id}")
+            except ItemNotFoundError:
+                hydrated.append(item)
+                continue
+            hydrated.append({**item, "title": page.get("title") or item.get("title")})
+        return hydrated
+
+    def _cloud_kind_endpoint(self, content_id: str) -> str:
+        """Return the cached v2 resource prefix (``pages``/``blogposts``) for a content ID.
+
+        Resolved as a side effect of ``get_content``/``get_content_descriptor``,
+        which always run before comments or attachments are fetched for the
+        same ID (see ``ConfluenceConnector.load``); falls back to resolving it
+        directly for any caller that hasn't fetched the content yet.
+        """
+        kind = self._cloud_content_kind.get(content_id)
+        if kind is None:
+            kind, _ = self._resolve_cloud_content(content_id, params=None)
+        return _CLOUD_KIND_ENDPOINTS[kind]
+
+    def _resolve_cloud_content(
+        self,
+        content_id: str,
+        *,
+        params: dict[str, Any] | None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Fetch a Cloud content ID, discovering whether it is a page or blog post.
+
+        v2 splits v1's single ``content/{id}`` (any type) into separate
+        ``pages/{id}`` and ``blogposts/{id}`` resources; callers only have an
+        ID, so this tries the common case first and falls back on 404.
+        """
+        cached_kind = self._cloud_content_kind.get(content_id)
+        kinds = (cached_kind,) if cached_kind else ("page", "blogpost")
+        last_error: ItemNotFoundError | None = None
+        for kind in kinds:
+            try:
+                payload = self.client.get_json_v2(
+                    f"{_CLOUD_KIND_ENDPOINTS[kind]}/{content_id}",
+                    params=params,
+                )
+            except ItemNotFoundError as exc:
+                last_error = exc
+                continue
+            self._cloud_content_kind[content_id] = kind
+            return kind, payload
+        assert last_error is not None
+        raise last_error
+
     def _get_content_v2(self, content_id: str, *, with_body: bool) -> dict[str, Any]:
-        """Fetch one Cloud page via v2 and shim it into the v1 content shape.
+        """Fetch one Cloud page or blog post via v2 and shim it into the v1 content shape.
 
         Cloud's v1 ``content/{id}`` family answers 410 Gone; v2 splits what
         used to be one expanded response into separate page/ancestors/
-        children/labels calls. ``history.createdDate`` survives (v2's
-        ``createdAt``), but author/owner/contributor display names don't --
-        v2 carries only account IDs, and callers already tolerate a page with
-        no owner or contributors.
+        children/labels calls, and pages from blog posts entirely -- blog
+        posts have no ancestors or children. ``history.createdDate`` survives
+        (v2's ``createdAt``), and the creator/latest-editor display names are
+        resolved from v2's ``authorId``/``version.authorId`` account IDs via
+        ``_resolve_display_name`` -- but owner/contributor display names
+        don't survive, since v2 carries no equivalent of v1's
+        ``history.ownedBy``/``history.contributors``, and callers already
+        tolerate a page with no owner or contributors.
         """
         params = {"body-format": "storage"} if with_body else None
-        page = self.client.get_json_v2(f"pages/{content_id}", params=params)
-        ancestors = list(self._paginate_v2(f"pages/{content_id}/ancestors"))
-        children = list(self._paginate_v2(f"pages/{content_id}/children"))
-        labels = list(self._paginate_v2(f"pages/{content_id}/labels"))
-        version = page.get("version") or {}
-        body = page.get("body") or {}
+        kind, item = self._resolve_cloud_content(content_id, params=params)
+        kind_endpoint = _CLOUD_KIND_ENDPOINTS[kind]
+        if kind == "page":
+            ancestors = self._fetch_cloud_ancestors(kind_endpoint, content_id)
+            # Only ``load()`` (``with_body=True``) reads the child list -- the
+            # summary/descriptor paths (explicit-ID discovery, ``describe()``)
+            # never look at it, so fully paginating it there would be pure
+            # waste, one request per page of children, for every discovered ID.
+            children = (
+                list(self._paginate_v2(f"{kind_endpoint}/{content_id}/children"))
+                if with_body
+                else []
+            )
+        else:
+            ancestors = []
+            children = []
+        labels = list(self._paginate_v2(f"{kind_endpoint}/{content_id}/labels"))
+        version = item.get("version") or {}
+        body = item.get("body") or {}
         return {
-            "id": str(page.get("id") or content_id),
-            "type": "page",
-            "status": page.get("status"),
-            "title": page.get("title"),
-            "space": self._space_block(page.get("spaceId")),
+            "id": str(item.get("id") or content_id),
+            "type": kind,
+            # v1 flags a live doc with ``subtype: "live"`` on an otherwise
+            # ordinary ``type: "page"`` content item (see
+            # ``_should_process_content``); carried through verbatim in case
+            # v2 exposes the same field -- unconfirmed against a real live
+            # doc response, so this is not a guaranteed rejection, only a
+            # best-effort one that costs nothing if the field is absent.
+            "subtype": item.get("subtype"),
+            "status": item.get("status"),
+            "title": item.get("title"),
+            "space": self._space_block(item.get("spaceId")),
             "version": {
                 "number": version.get("number"),
                 "when": version.get("createdAt"),
+                "by": self._author_block(version.get("authorId")),
             },
             "metadata": {"labels": {"results": labels}},
-            "history": {"createdDate": page.get("createdAt")},
-            "ancestors": [_v1_page_ref(item) for item in ancestors],
-            "children": {"page": {"results": [_v1_page_ref(item) for item in children]}},
+            "history": {
+                "createdDate": item.get("createdAt"),
+                "createdBy": self._author_block(item.get("authorId")),
+            },
+            "ancestors": [_v1_page_ref(ancestor) for ancestor in ancestors],
+            "children": {"page": {"results": [_v1_page_ref(child) for child in children]}},
             "body": (
                 {"storage": {"value": body.get("storage", {}).get("value", "")}}
                 if with_body
@@ -318,20 +493,56 @@ class ConfluenceContentAPI:
         }
 
     def _fetch_comments_v2(self, content_id: str) -> list[dict[str, Any]]:
-        """Fetch footer and inline comments via v2 and shim them to the v1 shape."""
+        """Fetch footer and inline comments and their replies via v2, shimmed to the v1 shape."""
+        kind_endpoint = self._cloud_kind_endpoint(content_id)
         comments: list[dict[str, Any]] = []
-        for kind, endpoint in (
-            ("PAGE_COMMENT", f"pages/{content_id}/footer-comments"),
-            ("INLINE_COMMENT", f"pages/{content_id}/inline-comments"),
+        for comment_kind, root_endpoint, reply_prefix in (
+            ("PAGE_COMMENT", f"{kind_endpoint}/{content_id}/footer-comments", "footer-comments"),
+            ("INLINE_COMMENT", f"{kind_endpoint}/{content_id}/inline-comments", "inline-comments"),
         ):
-            if self.config.max_comments is not None and len(comments) >= self.config.max_comments:
-                return comments
             mapped = (
-                _v1_comment_from_v2(item, comment_kind=kind)
-                for item in self._paginate_v2(endpoint, params={"body-format": "storage"})
+                _v1_comment_from_v2(
+                    item,
+                    comment_kind=comment_kind,
+                    author=self._author_block(item.get("authorId")),
+                )
+                for item in self._walk_comment_tree(root_endpoint, reply_prefix)
             )
-            truncate_with_limit(comments, mapped, limit=self.config.max_comments)
+            if truncate_with_limit(comments, mapped, limit=self.config.max_comments):
+                return comments
         return comments
+
+    def _walk_comment_tree(
+        self,
+        root_endpoint: str,
+        reply_prefix: str,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield a kind's root comments depth-first, interleaved with their replies.
+
+        v2 splits root comments (``footer-comments``/``inline-comments``) from
+        their replies (``.../{id}/children``), unlike v1's single
+        ``depth=all`` expansion. A stack of lazy page iterators -- rather than
+        recursive generator delegation -- keeps pagination lazy, so
+        ``max_comments`` still stops fetching early, without risking
+        RecursionError on a deep reply chain.
+        """
+        stack: list[Iterator[dict[str, Any]]] = [
+            self._paginate_v2(root_endpoint, params={"body-format": "storage"})
+        ]
+        while stack:
+            comment = next(stack[-1], None)
+            if comment is None:
+                stack.pop()
+                continue
+            yield comment
+            comment_id = comment.get("id")
+            if comment_id:
+                stack.append(
+                    self._paginate_v2(
+                        f"{reply_prefix}/{comment_id}/children",
+                        params={"body-format": "storage"},
+                    )
+                )
 
     def with_children(
         self,
@@ -462,10 +673,14 @@ def _has_next_page(
 def _v1_page_ref(item: dict[str, Any]) -> dict[str, Any]:
     """Shim a v2 ancestor/child entry into the v1 page-reference shape.
 
-    v2 carries no title for either relation (only ``id``/``type``), unlike
-    v1's ancestors/children.page, which always included one.
+    Preserves the title when v2 supplies one; falls back to empty only when
+    it doesn't, rather than discarding real data the provider did return.
     """
-    return {"id": str(item.get("id") or ""), "title": "", "type": item.get("type", "page")}
+    return {
+        "id": str(item.get("id") or ""),
+        "title": item.get("title") or "",
+        "type": item.get("type", "page"),
+    }
 
 
 def _v1_attachment_from_v2(attachment: dict[str, Any]) -> dict[str, Any]:
@@ -488,13 +703,29 @@ def _v1_attachment_from_v2(attachment: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _v1_comment_from_v2(comment: dict[str, Any], *, comment_kind: str) -> dict[str, Any]:
+def _v1_comment_from_v2(
+    comment: dict[str, Any],
+    *,
+    comment_kind: str,
+    author: dict[str, str],
+) -> dict[str, Any]:
     """Shim a v2 comment into the v1 shape ``mappers._comment_metadata`` already reads.
 
     v2 splits comments by kind across two endpoints instead of v1's single
-    ``extensions.location`` flag, and carries only ``authorId`` (no display
-    name) -- the author field degrades to ``None``, same as a page missing
-    ``history.createdBy``.
+    ``extensions.location`` flag, and carries only ``authorId`` (an account
+    ID, not a display name) -- ``author`` is the already-resolved display
+    name for the comment's creator (``comment["authorId"]``, resolved by the
+    caller via ``_resolve_display_name``), kept separate from whoever last
+    edited it (``version.authorId``, not surfaced here -- consumers only
+    read the creator).
+
+    ``version.createdAt`` is when the *returned version* was created -- for
+    an edited comment, that's the edit time, not the original creation time.
+    Inferred from v2's page schema, where a top-level ``createdAt`` (original
+    creation) sits alongside ``version.createdAt`` (latest edit) -- the same
+    split is applied here on the (unconfirmed for comments) assumption v2's
+    comment schema follows the same convention; falls back to the version
+    time only when a top-level one isn't present.
     """
     version = comment.get("version") or {}
     body = comment.get("body") or {}
@@ -502,7 +733,10 @@ def _v1_comment_from_v2(comment: dict[str, Any], *, comment_kind: str) -> dict[s
         "id": str(comment.get("id") or ""),
         "status": comment.get("status"),
         "body": {"storage": {"value": body.get("storage", {}).get("value", "")}},
-        "history": {"createdBy": {}, "createdDate": version.get("createdAt")},
+        "history": {
+            "createdBy": author,
+            "createdDate": comment.get("createdAt") or version.get("createdAt"),
+        },
         "version": {"number": version.get("number"), "when": version.get("createdAt")},
         "extensions": {"location": "inline" if comment_kind == "INLINE_COMMENT" else "page"},
         "parentId": comment.get("parentCommentId"),

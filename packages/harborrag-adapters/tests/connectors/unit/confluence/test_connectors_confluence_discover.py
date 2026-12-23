@@ -176,10 +176,11 @@ def test_discover_skips_child_pages_of_direct_ids_when_opted_out():
     )
 
     assert [record.locator for record in records] == ["1"]
+    # The summary fetch behind direct-ID discovery never reads the child list,
+    # so it skips paginating it entirely.
     assert [endpoint for endpoint, _params in client.calls if endpoint != "user/current"] == [
         "v2:pages/1",
         "v2:pages/1/ancestors",
-        "v2:pages/1/children",
         "v2:pages/1/labels",
         "v2:spaces",
     ]
@@ -221,6 +222,20 @@ def test_discover_applies_label_and_live_doc_filters_to_direct_ids_and_children(
     assert [record.locator for record in records] == ["1", "3"]
 
 
+def test_discover_excludes_live_doc_reached_by_direct_id_on_cloud_when_v2_reports_subtype():
+    # Best-effort guard, not a confirmed one: unverified whether Cloud's v2
+    # pages/{id} actually exposes "subtype" for a real live doc, but the shim
+    # carries it through verbatim if present, so this at least proves
+    # explicit-ID discovery enforces the same rejection once it's there.
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Live Doc", subtype="live")
+    connector = ConfluenceConnector(cloud_config(content_types=["page"]), client=client)
+
+    records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
+
+    assert records == []
+
+
 def test_discover_limit_counts_only_direct_id_records_that_pass_filters():
     client = FakeConfluenceClient()
     _parent_with_filtered_children(client)
@@ -249,10 +264,11 @@ def test_direct_id_discovery_stops_before_child_traversal_at_limit():
     )
 
     assert [record.locator for record in records] == ["1"]
+    # The summary fetch behind direct-ID discovery never reads the child list,
+    # so it skips paginating it entirely.
     assert [endpoint for endpoint, _params in client.calls if endpoint != "user/current"] == [
         "v2:pages/1",
         "v2:pages/1/ancestors",
-        "v2:pages/1/children",
         "v2:pages/1/labels",
         "v2:spaces",
     ]

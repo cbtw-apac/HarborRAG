@@ -24,6 +24,7 @@ def test_describe_dispatches_attachment_without_downloading_it() -> None:
         "v2:pages/1/footer-comments",
         {"results": [{"id": "c1", "version": {"number": 2}}], "_links": {}},
     )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
     client.add(
         "v2:pages/1/attachments",
@@ -130,10 +131,11 @@ def test_describe_respects_record_attachment_and_comment_flags() -> None:
     assert descriptor.admission.comments == ()
     assert descriptor.admission.attachments == ()
     assert descriptor.bound_records == ()
+    # describe() never reads the child list -- only load() does -- so the
+    # lightweight descriptor fetch skips paginating it entirely.
     assert [endpoint for endpoint, _ in client.calls] == [
         "v2:pages/1",
         "v2:pages/1/ancestors",
-        "v2:pages/1/children",
         "v2:pages/1/labels",
         "v2:spaces",
     ]

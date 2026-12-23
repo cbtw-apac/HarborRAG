@@ -8,8 +8,18 @@ get their own set of tests further down.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
-from confluence_test_helpers import FakeConfluenceClient, cloud_config, dc_config
+from confluence_test_helpers import (
+    CLOUD_SPACE_ID,
+    FakeConfluenceClient,
+    add_cloud_page,
+    cloud_config,
+    dc_config,
+    register_cloud_space,
+    stub_cloud_page_kind,
+)
 
 from harborrag_adapters.connectors.confluence.content import ConfluenceContentAPI
 from harborrag_adapters.connectors.confluence.query import CONTENT_EXPAND
@@ -277,8 +287,166 @@ def test_cloud_get_content_carries_real_space_id_and_created_date():
     assert content["history"]["createdDate"] == "2024-01-01T00:00:00.000Z"
 
 
+def test_cloud_get_content_resolves_creator_and_editor_display_names():
+    # v2 carries only account IDs (authorId); the creator (top-level
+    # authorId) and the latest editor (version.authorId) are resolved
+    # separately via the general (non-content-scoped) user lookup.
+    client = FakeConfluenceClient()
+    client.add_user("creator-1", "Alice")
+    client.add_user("editor-1", "Bob")
+    register_cloud_space(client)
+    client.add(
+        "v2:pages/1",
+        {
+            "id": "1",
+            "title": "Page",
+            "spaceId": CLOUD_SPACE_ID,
+            "authorId": "creator-1",
+            "createdAt": "2024-01-01T00:00:00.000Z",
+            "version": {
+                "number": 2,
+                "authorId": "editor-1",
+                "createdAt": "2024-06-01T00:00:00.000Z",
+            },
+            "body": {},
+        },
+    )
+    client.add("v2:pages/1/ancestors", {"results": [], "_links": {}})
+    client.add("v2:pages/1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/labels", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content_descriptor("1")
+
+    assert content["history"]["createdBy"] == {"displayName": "Alice"}
+    assert content["version"]["by"] == {"displayName": "Bob"}
+
+
+def test_cloud_fetch_comments_resolves_creator_display_name():
+    client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
+    client.add_user("commenter-1", "Carol")
+    client.add(
+        "v2:pages/1/footer-comments",
+        {"results": [{"id": "c1", "authorId": "commenter-1"}], "_links": {}},
+    )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert comments[0]["history"]["createdBy"] == {"displayName": "Carol"}
+
+
+def test_cloud_ancestors_are_hydrated_with_titles():
+    # The ancestors endpoint itself returns only "id" (no "title"), unlike
+    # v1's single expanded response -- without hydration, normalization's
+    # _titled_ancestors drops every ancestor for having a blank title, even
+    # though real ancestor IDs were returned.
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page", ancestors=["0"], ancestor_titles={"0": "Root"})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content_descriptor("1")
+
+    assert content["ancestors"] == [{"id": "0", "title": "Root", "type": "page"}]
+
+
+def test_cloud_ancestors_keep_blank_title_when_hydration_404s():
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page", ancestors=["0"])
+    client.not_found_v2.add("pages/0")
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content_descriptor("1")
+
+    assert content["ancestors"] == [{"id": "0", "title": "", "type": "page"}]
+
+
+def test_cloud_descriptor_skips_paginating_children():
+    # get_content_summary()/get_content_descriptor() never read the child
+    # list (only load()'s get_content() does), so they must not pay for
+    # fully paginating it -- one request per page of children, for every
+    # discovered ID, that nothing downstream uses.
+    client = FakeConfluenceClient()
+    register_cloud_space(client)
+    page = {"id": "1", "title": "Page", "spaceId": CLOUD_SPACE_ID, "version": {}, "body": {}}
+    client.add("v2:pages/1", dict(page), dict(page))
+    client.add("v2:pages/1/ancestors", {"results": [], "_links": {}}, {"results": [], "_links": {}})
+    client.add("v2:pages/1/labels", {"results": [], "_links": {}}, {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    summary = api.get_content_summary("1")
+    descriptor = api.get_content_descriptor("1")
+
+    assert summary["children"]["page"]["results"] == []
+    assert descriptor["children"]["page"]["results"] == []
+    assert all("children" not in call[0] for call in client.calls)
+
+
+def test_cloud_load_still_fetches_children():
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page", children=["9"], child_titles={"9": "Child"})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content("1")
+
+    assert content["children"]["page"]["results"] == [{"id": "9", "title": "Child", "type": "page"}]
+    assert any(call[0] == "v2:pages/1/children" for call in client.calls)
+
+
+def test_cloud_ancestors_request_uses_api_max_not_page_size():
+    # v2's ancestors endpoint has no cursor continuation, only a ``limit``
+    # cap -- bounding it by the configured page_size (here, 2) would
+    # truncate the chain well before Atlassian's own cap.
+    client = FakeConfluenceClient()
+    register_cloud_space(client)
+    client.add(
+        "v2:pages/1",
+        {"id": "1", "title": "Page", "spaceId": CLOUD_SPACE_ID, "version": {}, "body": {}},
+    )
+    client.add("v2:pages/1/ancestors", {"results": [], "_links": {}})
+    client.add("v2:pages/1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/labels", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+
+    api.get_content_descriptor("1")
+
+    ancestors_calls = [
+        params for endpoint, params in client.calls if endpoint == "v2:pages/1/ancestors"
+    ]
+    assert len(ancestors_calls) == 1
+    assert ancestors_calls[0] == {"limit": 250}
+
+
+def test_cloud_ancestors_warns_when_chain_hits_api_limit(caplog):
+    client = FakeConfluenceClient()
+    register_cloud_space(client)
+    client.add(
+        "v2:pages/1",
+        {"id": "1", "title": "Page", "spaceId": CLOUD_SPACE_ID, "version": {}, "body": {}},
+    )
+    client.add(
+        "v2:pages/1/ancestors",
+        {"results": [{"id": str(n), "type": "page"} for n in range(250)], "_links": {}},
+    )
+    for n in range(250):
+        client.add(f"v2:pages/{n}", {"id": str(n), "title": f"Ancestor {n}"})
+    client.add("v2:pages/1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/labels", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    with caplog.at_level(logging.WARNING, logger="harborrag.adapters.connectors.confluence"):
+        content = api.get_content_descriptor("1")
+
+    assert len(content["ancestors"]) == 250
+    assert "possible truncation" in caplog.text
+
+
 def test_cloud_list_attachments_carries_version_timestamp():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add(
         "v2:pages/1/attachments",
         {
@@ -301,8 +469,11 @@ def test_cloud_list_attachments_carries_version_timestamp():
 
 def test_cloud_fetch_comments_merges_footer_and_inline_pages():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1"}], "_links": {}})
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [{"id": "c2"}], "_links": {}})
+    client.add("v2:inline-comments/c2/children", {"results": [], "_links": {}})
     api = ConfluenceContentAPI(client, cloud_config())
 
     comments = api.fetch_comments("1")
@@ -310,8 +481,59 @@ def test_cloud_fetch_comments_merges_footer_and_inline_pages():
     assert [c["id"] for c in comments] == ["c1", "c2"]
 
 
+def test_cloud_fetch_comments_keeps_creation_time_separate_from_latest_edit():
+    # version.createdAt is when the *returned version* was created -- for an
+    # edited comment that's the edit time, not the original creation time.
+    # Inferred from v2's page schema (top-level createdAt vs version.createdAt);
+    # unconfirmed for comments specifically, but strictly more correct than
+    # collapsing both onto the edit time.
+    client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
+    client.add(
+        "v2:pages/1/footer-comments",
+        {
+            "results": [
+                {
+                    "id": "c1",
+                    "createdAt": "2024-01-01T00:00:00.000Z",
+                    "version": {"number": 2, "createdAt": "2024-06-01T00:00:00.000Z"},
+                }
+            ],
+            "_links": {},
+        },
+    )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert comments[0]["history"]["createdDate"] == "2024-01-01T00:00:00.000Z"
+    assert comments[0]["version"]["when"] == "2024-06-01T00:00:00.000Z"
+
+
+def test_cloud_fetch_comments_includes_nested_replies():
+    # v2 splits root comments from replies (``.../{id}/children``), unlike
+    # v1's single ``depth=all`` expansion.
+    client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1"}], "_links": {}})
+    client.add(
+        "v2:footer-comments/c1/children",
+        {"results": [{"id": "c1-1", "parentCommentId": "c1"}], "_links": {}},
+    )
+    client.add("v2:footer-comments/c1-1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert [(c["id"], c["parentId"]) for c in comments] == [("c1", None), ("c1-1", "c1")]
+
+
 def test_cloud_fetch_comments_follows_cursor_across_pages():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add(
         "v2:pages/1/footer-comments",
         {
@@ -320,6 +542,8 @@ def test_cloud_fetch_comments_follows_cursor_across_pages():
         },
         {"results": [{"id": "c2"}], "_links": {}},
     )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
+    client.add("v2:footer-comments/c2/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
     api = ConfluenceContentAPI(client, cloud_config())
 
@@ -330,10 +554,12 @@ def test_cloud_fetch_comments_follows_cursor_across_pages():
 
 def test_cloud_fetch_comments_truncates_at_max_comments():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add(
         "v2:pages/1/footer-comments",
         {"results": [{"id": "c1"}, {"id": "c2"}], "_links": {}},
     )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     api = ConfluenceContentAPI(client, cloud_config(max_comments=1))
 
     comments = api.fetch_comments("1")
@@ -344,6 +570,7 @@ def test_cloud_fetch_comments_truncates_at_max_comments():
 
 def test_cloud_list_attachments_follows_cursor_across_pages():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add(
         "v2:pages/1/attachments",
         {
@@ -362,6 +589,7 @@ def test_cloud_list_attachments_follows_cursor_across_pages():
 
 def test_cloud_list_attachments_truncates_at_max_attachments():
     client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
     client.add(
         "v2:pages/1/attachments",
         {"results": [{"id": "a1"}, {"id": "a2"}], "_links": {}},

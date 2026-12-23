@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from harborrag_adapters.connectors.confluence import ConfluenceSpaceConfig
+from harborrag_adapters.connectors.exceptions import ItemNotFoundError
 from harborrag_core.domain.parser import ParsedDocument
 
 CLOUD_BASE = "https://example.atlassian.net/wiki"
@@ -16,10 +17,20 @@ class FakeConfluenceClient:
         self.responses: dict[str, list[dict[str, Any]]] = {}
         self.downloads: dict[str, bytes] = {}
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
+        self.not_found_v2: set[str] = set()
+        self.users: dict[str, str] = {}
         self.responses["user/current"] = [{"accountId": "fake-user"}]
 
     def add(self, endpoint: str, *responses: dict[str, Any]) -> None:
         self.responses.setdefault(endpoint, []).extend(responses)
+
+    def add_not_found_v2(self, endpoint: str) -> None:
+        """Make ``get_json_v2(endpoint)`` raise 404, simulating a wrong-kind guess."""
+        self.not_found_v2.add(endpoint)
+
+    def add_user(self, account_id: str, display_name: str) -> None:
+        """Register an account ID's display name for ``get_json("user", ...)`` lookups."""
+        self.users[account_id] = display_name
 
     def get_json(
         self,
@@ -28,10 +39,17 @@ class FakeConfluenceClient:
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.calls.append((endpoint, params))
+        if endpoint == "user" and params and "accountId" in params:
+            return self._lookup_user(params["accountId"])
         values = self.responses.get(endpoint)
         if not values:
             raise AssertionError(f"Unexpected Confluence endpoint: {endpoint}")
         return values.pop(0)
+
+    def _lookup_user(self, account_id: str) -> dict[str, Any]:
+        if account_id not in self.users:
+            raise AssertionError(f"Unexpected Confluence user lookup: {account_id}")
+        return {"accountId": account_id, "displayName": self.users[account_id]}
 
     def get_json_v2(
         self,
@@ -40,6 +58,12 @@ class FakeConfluenceClient:
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.calls.append((f"v2:{endpoint}", params))
+        if endpoint in self.not_found_v2:
+            raise ItemNotFoundError(
+                f"Confluence request failed with HTTP 404: {endpoint}",
+                status_code=404,
+                detail=endpoint,
+            )
         values = self.responses.get(f"v2:{endpoint}")
         if not values:
             raise AssertionError(f"Unexpected Confluence v2 endpoint: {endpoint}")
@@ -120,22 +144,18 @@ def register_cloud_space(
     client.add("v2:spaces", {"results": [{"id": space_id, "key": space_key}], "_links": {}})
 
 
-def add_cloud_page(
-    client: FakeConfluenceClient,
+def _cloud_item(
     content_id: str,
     title: str | None,
     *,
-    labels: list[str] | None = None,
-    children: list[str] | None = None,
-    ancestors: list[str] | None = None,
-    space_id: str = CLOUD_SPACE_ID,
-    space_key: str = "ENG",
-    version_number: int = 1,
-    body: str = "",
-) -> None:
-    """Register the v2 ``pages/{id}`` bundle ``_get_content_v2`` fetches for one page."""
-    register_cloud_space(client, space_key=space_key)
-    page: dict[str, Any] = {
+    space_id: str,
+    version_number: int,
+    body: str,
+    subtype: str | None = None,
+    author_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the common id/status/spaceId/version/body shape a v2 page or blog post shares."""
+    item: dict[str, Any] = {
         "id": content_id,
         "status": "current",
         "spaceId": space_id,
@@ -143,14 +163,58 @@ def add_cloud_page(
         "body": {"storage": {"value": body}},
     }
     if title is not None:
-        page["title"] = title
+        item["title"] = title
+    if subtype is not None:
+        item["subtype"] = subtype
+    if author_id is not None:
+        item["authorId"] = author_id
+    return item
+
+
+def add_cloud_page(
+    client: FakeConfluenceClient,
+    content_id: str,
+    title: str | None,
+    *,
+    labels: list[str] | None = None,
+    children: list[str] | None = None,
+    child_titles: dict[str, str] | None = None,
+    ancestors: list[str] | None = None,
+    ancestor_titles: dict[str, str] | None = None,
+    space_id: str = CLOUD_SPACE_ID,
+    space_key: str = "ENG",
+    version_number: int = 1,
+    body: str = "",
+    subtype: str | None = None,
+    author_id: str | None = None,
+) -> None:
+    """Register the v2 ``pages/{id}`` bundle ``_get_content_v2`` fetches for one page."""
+    register_cloud_space(client, space_key=space_key)
+    page = _cloud_item(
+        content_id,
+        title,
+        space_id=space_id,
+        version_number=version_number,
+        body=body,
+        subtype=subtype,
+        author_id=author_id,
+    )
     client.add(f"v2:pages/{content_id}", page)
     client.add(
         f"v2:pages/{content_id}/ancestors",
         {"results": [{"id": aid, "type": "page"} for aid in ancestors or []], "_links": {}},
     )
+    for aid in ancestors or []:
+        # The hydration fetch _fetch_cloud_ancestors makes per ancestor.
+        client.add(f"v2:pages/{aid}", {"id": aid, "title": (ancestor_titles or {}).get(aid, "")})
+    titles = child_titles or {}
     children_response = {
-        "results": [{"id": cid, "type": "page"} for cid in children or []],
+        "results": [
+            {"id": cid, "title": titles[cid], "type": "page"}
+            if cid in titles
+            else {"id": cid, "type": "page"}
+            for cid in children or []
+        ],
         "_links": {},
     }
     # Registered twice: ``_get_content_v2`` reads it once building the page
@@ -159,6 +223,48 @@ def add_cloud_page(
     client.add(f"v2:pages/{content_id}/children", children_response, dict(children_response))
     client.add(
         f"v2:pages/{content_id}/labels",
+        {"results": [{"name": name} for name in labels or []], "_links": {}},
+    )
+
+
+def stub_cloud_page_kind(client: FakeConfluenceClient, content_id: str = "1") -> None:
+    """Register the minimal ``pages/{id}`` response the kind resolver probes first.
+
+    ``fetch_comments``/``list_attachments`` resolve whether a content ID is a
+    page or blog post before routing to ``pages/*`` or ``blogposts/*``; tests
+    that call them directly (without ``get_content`` priming the cache) need
+    this probe registered.
+    """
+    client.add(
+        f"v2:pages/{content_id}",
+        {"id": content_id, "spaceId": CLOUD_SPACE_ID, "version": {}, "body": {}},
+    )
+
+
+def add_cloud_blogpost(
+    client: FakeConfluenceClient,
+    content_id: str,
+    title: str | None,
+    *,
+    labels: list[str] | None = None,
+    space_id: str = CLOUD_SPACE_ID,
+    space_key: str = "ENG",
+    version_number: int = 1,
+    body: str = "",
+) -> None:
+    """Register the v2 ``blogposts/{id}`` bundle ``_get_content_v2`` fetches for one blog post.
+
+    Also registers a 404 on ``pages/{id}`` -- the kind resolver tries that
+    first (the common case) and falls back to ``blogposts/{id}`` on 404.
+    """
+    register_cloud_space(client, space_key=space_key)
+    client.add_not_found_v2(f"pages/{content_id}")
+    post = _cloud_item(
+        content_id, title, space_id=space_id, version_number=version_number, body=body
+    )
+    client.add(f"v2:blogposts/{content_id}", post)
+    client.add(
+        f"v2:blogposts/{content_id}/labels",
         {"results": [{"name": name} for name in labels or []], "_links": {}},
     )
 
