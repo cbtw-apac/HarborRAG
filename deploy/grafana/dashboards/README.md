@@ -59,7 +59,7 @@ JSON without external data source references, and replace the file.
 
 Online overview and MCP and retrieval end with an *Access* row below the four bands: access
 decisions, access context p95 by cache and final-check drops by reason, where the MCP copy
-counts the MCP server only. Its `increase()` panels miss a series' first sample, so read the
+counts the MCP server and the MCP Explorer only. Its `increase()` panels miss a series' first sample, so read the
 raw counter in Prometheus when the exact count matters.
 
 To start the monitoring stack, see

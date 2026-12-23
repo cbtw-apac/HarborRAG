@@ -13,7 +13,16 @@ from functools import partial
 import httpx
 import pytest
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    UNAVAILABLE_MESSAGE,
+)
+from harborrag_app.operations.errors import error_body
 from harborrag_core.contracts.access import AccessOutcome
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    HarborError,
+)
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, canary_document_id
 
 from . import test_http_mcp_parity as parity
@@ -113,6 +122,56 @@ def test_parity_check_reads_the_whole_answer(
         f"eng.user narrow:tech: {surface} names a document outside its results"
         for surface in surfaces
     ]
+
+
+def _refused(status: int, code: str, message: str) -> httpx.Response:
+    """Return an API refusal with ``status`` whose error envelope holds the code and message."""
+    return httpx.Response(status, json={"error": {"code": code, "message": message}})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        (HarborAuthError("the role is too low", forbidden=True), AccessOutcome.FORBIDDEN),
+        (
+            HarborAuthorizationUnavailableError(UNAVAILABLE_MESSAGE),
+            AccessOutcome.UNAVAILABLE,
+        ),
+    ],
+    ids=["role", "permission-store"],
+)
+def test_http_outcome_reads_an_access_refusal_from_the_api_s_envelope(
+    error: HarborError, outcome: AccessOutcome
+) -> None:
+    """A role refusal is forbidden and an unreadable permission store is unavailable."""
+    body = error_body(error)
+    assert http_outcome(_refused(body.status, body.code, body.message)) is outcome
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "code", "message"),
+    [
+        (403, "closed_under_acl", "closed"),
+        (403, "graph_search_closed", "closed"),
+        (503, "llm_unavailable", "the chat model is unavailable"),
+        (503, "not_ready", "starting"),
+        (503, "dependency_unavailable", "the embedding model is unavailable"),
+        (503, "dependency_unavailable", "qdrant is unavailable"),
+    ],
+)
+def test_http_outcome_rejects_a_refusal_that_no_access_check_made(
+    status: int, code: str, message: str
+) -> None:
+    """A closed feature, a lost model or store, or a starting API is no access refusal.
+
+    Kills the mutants that read the status alone, or the status and the code: a search whose
+    embedding model or Qdrant is down answers with the permission outage's status and code,
+    and would pass for the outage a test expects.
+    """
+    with pytest.raises(AssertionError, match=f"{code}: {message}"):
+        http_outcome(_refused(status, code, message))
 
 
 @pytest.mark.asyncio

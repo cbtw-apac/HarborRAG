@@ -76,8 +76,8 @@ discovered -> admitted -> artifacts written -> projections verified -> active
 ## Retrieval path
 
 Retrieval does not run through Temporal. A request comes from the Python SDK, an MCP tool,
-or chat over HTTP or `harborrag chat`; neither the HTTP API nor the CLI has a retrieval
-command or route of its own. Every request follows the same direct path:
+`POST /v1/search`, or chat over HTTP or `harborrag chat`; the CLI has no search command of
+its own. Every request follows the same direct path:
 
 1. The entry point builds the query and the required access context.
 2. The caller's access scope, the projects and sources its grants reach, filters the
