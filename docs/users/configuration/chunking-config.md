@@ -12,8 +12,9 @@ use the `chunking.max_tokens`
 [runtime setting](runtime-settings.md#settings-and-their-levels).
 
 > **Changing any value re-chunks and re-embeds** each document the next time it is
-> ingested: every value is part of the processing identity. The API and the workers must
-> read the same file, or they disagree on that identity. `harborrag doctor` validates
+> ingested: every value except `refiner.require_code_grammars` is part of the processing
+> identity. The API and the workers must read the same file, or they disagree on that
+> identity. `harborrag doctor` validates
 > the file in its `chunking policy` check.
 
 ## File layout
