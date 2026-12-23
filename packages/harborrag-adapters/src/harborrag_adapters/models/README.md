@@ -251,7 +251,8 @@ and `OLLAMA_API_BASE` itself, outside any parameter HarborRAG passes.
 
 LiteLLM's Cohere rerank route, which serves `cohere` and `litellm_proxy`, appends a
 version and `/rerank` to `api_base`. `rerank/parameters.py` drops one trailing `/v1`
-first, so a base such as `https://api.openai.com/v1` posts to `/v1/rerank`.
+first, so a base such as `https://api.openai.com/v1` posts to `/v1/rerank` for
+`litellm_proxy` and to `/v2/rerank` for `cohere`.
 
 A header whose name contains `key`, `token`, `auth`, `secret`, `signature` or `cookie`
 counts as a credential. Its value is masked wherever a configuration or request is
