@@ -122,21 +122,29 @@ def _apply_database_values(path: Path) -> bool:
 
 def _database_env_file(base: Path) -> Path | None:
     """Return the env/.env.database whose selected keys the CLI may use, if any."""
-    return _checkout_env_file(base, "DATABASE_ENV_FILE", "env/.env.database")
+    return checkout_env_file(base, "DATABASE_ENV_FILE", "env/.env.database")
 
 
 def _api_env_file(base: Path) -> Path | None:
     """Return the env/.env.api whose tenant line the CLI may use, if any."""
-    return _checkout_env_file(base, "API_ENV_FILE", "env/.env.api")
+    return checkout_env_file(base, "API_ENV_FILE", "env/.env.api")
 
 
-def _checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
+def checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
     """Return the stack file ``relative`` the CLI may read selected keys from, if any.
 
     Only a repository checkout runs the dev stack that file describes. Any other directory
     that happens to hold one is not that stack. The file is the checkout root's own, since
     ``base`` may be a directory below that root. An explicit ``override`` variable, named
     as dev.sh names it, is the operator's choice and is honoured anywhere.
+
+    Args:
+        base: Directory a relative override and the checkout search start from.
+        override: Variable that may name the file instead.
+        relative: The file's path from the checkout root.
+
+    Returns:
+        The file, whether it exists or not, or ``None`` outside a checkout.
     """
     explicit = os.environ.get(override, "").strip()
     if explicit:

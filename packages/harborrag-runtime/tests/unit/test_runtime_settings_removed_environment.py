@@ -55,6 +55,20 @@ def test_a_removed_prefix_variable_warns_once_naming_its_replacement(
     assert "dropped_fields" not in warnings[0].__dict__
 
 
+def test_a_removed_prefix_variable_in_lowercase_warns_with_its_canonical_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A lowercase spelling warns too, as earlier releases read the variable in any case."""
+    monkeypatch.setenv("harborrag_qdrant_collection_prefix", "staging_")
+
+    with caplog.at_level(logging.WARNING, logger="harborrag.runtime.config"):
+        RuntimeSettings()
+
+    (warning,) = _removed_setting_warnings(caplog)
+    assert "HARBORRAG_QDRANT_COLLECTION_PREFIX" in warning.getMessage()
+    assert "staging_" not in warning.getMessage()
+
+
 def test_no_warning_without_a_removed_variable(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

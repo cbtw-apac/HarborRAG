@@ -32,6 +32,10 @@ class BaseAppService(ABC):
         """List the tenants holding a project or a connection where the service supports it."""
         return []
 
+    async def wildcard_tenant_has_rows(self) -> bool:
+        """Whether rows are stored in tenant ``*``, where the service supports it."""
+        return False
+
     async def recover_pending_submissions(self, *, limit: int = 100) -> int:
         """Recover durable workflow starts where the concrete service supports it."""
         del limit

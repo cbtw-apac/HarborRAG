@@ -1,12 +1,15 @@
 """Which tenants hold data in the control plane.
 
-``tenants_with_data`` reads across every tenant, so only trusted system callers such as
-``harborrag doctor`` use it. ``tenant_has_data`` looks into one tenant and checks no role.
+``tenants_with_data`` and ``wildcard_tenant_has_rows`` read across every tenant, so only
+trusted system callers such as ``harborrag doctor`` use them. ``tenant_has_data`` looks
+into one tenant and checks no role.
 """
 
 from __future__ import annotations
 
 from harborrag_core.contracts.errors import HarborUnavailableError
+from harborrag_core.domain.validation import WILDCARD_TENANT_ID
+from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_runtime.composition import ControlPlaneRepositories
 
 
@@ -24,6 +27,29 @@ async def tenants_with_data(control_plane: ControlPlaneRepositories) -> list[str
     owners = {project.tenant_id for project in projects}
     owners.update(connection.tenant_id for connection in connections)
     return sorted(owners)
+
+
+async def wildcard_tenant_has_rows(control_plane: ControlPlaneRepositories) -> bool:
+    """Whether a project, connection, settings revision or ingestion is stored in tenant ``*``.
+
+    2.0 let a caller store rows there. No tenant record accepts that ID now, so listings
+    skip the rows and ``tenants_with_data`` leaves the tenant out. Other tables, such as
+    jobs and chat sessions, are not read, so ``False`` does not prove that none holds one.
+
+    Args:
+        control_plane: Repositories to read without a tenant scope.
+
+    Returns:
+        ``True`` when one of the four holds a row in ``*``.
+
+    Raises:
+        HarborUnavailableError: The control plane has no lookup of stored tenant IDs.
+    """
+    known = control_plane.known_tenants
+    if known is None:
+        raise HarborUnavailableError("tenant lookup is not configured")
+    context = StorageOperationContext.platform("doctor", operation_kind="tenant.wildcard_rows")
+    return await known.exists(WILDCARD_TENANT_ID, context=context)
 
 
 async def tenant_has_data(control_plane: ControlPlaneRepositories, tenant_id: str) -> bool:

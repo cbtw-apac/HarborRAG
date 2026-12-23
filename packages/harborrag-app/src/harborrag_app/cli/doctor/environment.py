@@ -5,21 +5,31 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import stat
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import ValidationError
 
+from harborrag_app.cli.environment import checkout_env_file
 from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.errors import public_error_message, validation_error_detail
 from harborrag_runtime.config import ConnectorCatalog, describe_model_catalog
+from harborrag_runtime.config.checkout import read_compose_env_file
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
     local_source_root,
 )
 from harborrag_runtime.config.models import has_rerank_model, require_set_model_variables
+from harborrag_runtime.config.settings import (
+    REMOVED_ACCESS_VARIABLES,
+    REMOVED_AUTH_VARIABLES,
+    removed_mcp_variables,
+    variables_with_a_value,
+)
 
 from .checks import Check
 
@@ -79,6 +89,88 @@ def packages_check() -> Check:
         detail = f"missing: {', '.join(missing)}"
         return Check("python packages", "environment", "fail", detail, hint=_PACKAGES_HINT)
     return Check("python packages", "environment", "ok", "local stack clients importable")
+
+
+def _removed_api_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the API."""
+    return variables_with_a_value((*REMOVED_ACCESS_VARIABLES, *REMOVED_AUTH_VARIABLES), values)
+
+
+def _removed_mcp_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the MCP server."""
+    return [
+        *variables_with_a_value(REMOVED_ACCESS_VARIABLES, values),
+        *removed_mcp_variables(values),
+    ]
+
+
+def _removed_worker_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that can stop a worker."""
+    return variables_with_a_value(REMOVED_ACCESS_VARIABLES, values)
+
+
+_STACK_ENV_FILES: tuple[tuple[str, str, Callable[[Mapping[str, str]], list[str]]], ...] = (
+    ("API_ENV_FILE", "env/.env.api", _removed_api_settings),
+    ("MCP_ENV_FILE", "env/.env.mcp", _removed_mcp_settings),
+    ("TEMPORAL_ENV_FILE", "env/.env.temporal", _removed_worker_settings),
+)
+"""Each stack file the CLI does not load whole: its override, its path, its removed settings."""
+
+
+def _is_regular_file(path: Path) -> bool:
+    """Return whether ``path`` is a regular file, and raise when that cannot be told.
+
+    From Python 3.14, ``Path.is_file`` also answers ``False`` when the folder may not be
+    searched, so a file that may hold a removed setting would pass for a missing one.
+
+    Raises:
+        OSError: The path could not be looked up, such as in a folder without permission.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def removed_settings_check() -> Check | None:
+    """Warn about settings removed in 2.1.0 that a stack env file still gives a value.
+
+    The API and the MCP server refuse to start on such a line in their own file, and the
+    worker on one in upper case. The CLI does not load these files, so no other check meets
+    it. The check names files and variables, never a value. A missing file is not a problem,
+    and a file that cannot be read is named, because it may hold such a line.
+
+    Returns:
+        A warning, or ``None`` when no file holds such a line.
+    """
+    problems: list[str] = []
+    for override, relative, removed_settings in _STACK_ENV_FILES:
+        path = checkout_env_file(Path.cwd(), override, relative)
+        if path is None:
+            continue
+        try:
+            if not _is_regular_file(path):
+                continue
+            found = removed_settings(read_compose_env_file(path))
+        except (ValueError, OSError):
+            logger.debug("Stack environment file %s could not be read", path)
+            problems.append(f"{path} could not be read")
+            continue
+        if found:
+            problems.append(
+                f"{path} still sets {', '.join(found)}, removed in 2.1.0; "
+                "see the 2.1.0 upgrade guide"
+            )
+    if not problems:
+        return None
+    return Check(
+        "removed settings",
+        "config",
+        "warn",
+        "; ".join(problems),
+        hint="Delete each line named above, in any spelling, before you start the stack.",
+        required=False,
+    )
 
 
 def settings_error_detail(exc: Exception) -> str:

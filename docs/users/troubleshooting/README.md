@@ -26,6 +26,7 @@ run it from any folder inside. The
 | `source path` warns that `HARBORRAG_LOCAL_SOURCE_ROOT` does not name a directory on this host | The value is a container path such as `/data/sources`, which only the API and workers have | Expected when you ingest through the stack; `connections test` on a `local_file` connection reports `"ok": false` and exits 8 for the same reason. Set the variable to a folder on this machine to test locally |
 | `source path` warns that `HARBORRAG_LOCAL_SOURCE_ROOT` is unset | The CLI accepts any `local_file` path, but the API refuses every `local_file` connection while the root is unset | Set `HARBORRAG_LOCAL_SOURCE_ROOT` in the API and worker environment, and for the CLI on its line in `env/.env.database` |
 | `connector credentials` warns `blank credentials for: …` | An enabled remote connector (Jira, Confluence or SharePoint) has blank URL or credential variables | Nothing to fix if you do not use them. Otherwise fill them in `env/.env.connector`, or set `enabled: false` on the connectors you do not use in `config/sources/connectors.yaml` |
+| `removed settings` warns that an env file `still sets HARBORRAG_…` | A line from a 2.0.x template is still in `env/.env.api`, `env/.env.mcp` or `env/.env.temporal`, and the service that reads it can refuse to start | Delete the line; see [Before you upgrade](../upgrading/2.1.0.md#1-before-you-upgrade) for the sign-in and MCP settings, and [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings) |
 
 ## Report a problem
 
