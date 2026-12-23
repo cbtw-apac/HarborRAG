@@ -83,6 +83,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - Draft pull requests check affected packages without starting database services. A new commit cancels older checks on the same pull request or development branch.
 - Full validation runs access-control tests once across three isolated jobs. Branches with a required merge queue can defer full validation to the queued commit.
 - Publication verifies the tagged commit and both distribution archives before the PyPI upload.
+- Access-control test runs no longer drop each other's template database, and runs against a development stack no longer need the API's cache time. [#247](https://github.com/cbtw-apac/HarborRAG/pull/247)
 
 #### harborrag-app
 

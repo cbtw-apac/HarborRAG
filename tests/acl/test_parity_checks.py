@@ -7,8 +7,10 @@ earlier run ended before it cleaned up. Every key is synthetic, and a test never
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import partial
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -23,18 +25,23 @@ from harborrag_core.contracts.errors import (
     HarborAuthorizationUnavailableError,
     HarborError,
 )
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, canary_document_id
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, canary_document_id
 
+from . import parity_worlds
 from . import test_http_mcp_parity as parity
 from .parity_support import (
+    ADMIN_GRANTS,
+    ADMIN_GROUPS,
     HR_GROUP,
     ME_PATH,
     MIGRATED_GROUP,
     HttpRequest,
     IssuedServiceKey,
     McpAnswer,
+    McpEndpoint,
     ParityScenario,
     ScenarioKind,
+    Served,
     Surfaces,
     TenantAdmin,
     bearer,
@@ -43,7 +50,7 @@ from .parity_support import (
     migrated_key,
     revoke_hr_employees,
 )
-from .parity_worlds import InProcessWorld
+from .parity_worlds import InProcessWorld, StackConfig, StackSurfaces
 from .test_http_mcp_parity_changes import HR_USER, _employees_found
 
 pytestmark = pytest.mark.acl
@@ -174,6 +181,141 @@ def test_http_outcome_rejects_a_refusal_that_no_access_check_made(
         http_outcome(_refused(status, code, message))
 
 
+EMPLOYEES_IDS = SimpleNamespace(
+    project_ids={PROJECT_A: "prj_a"}, source_ids={"employees": "src_employees"}
+)
+"""The two IDs the HR grant's helpers read."""
+HR_ROW = {"group_id": "grp_hr", "name": HR_GROUP}
+EMPLOYEES_ROW = {"grant_id": "gnt_employees", "source_id": "src_employees"}
+
+
+def _listing_admin(
+    *, groups: Sequence[Mapping[str, str]], grants: Sequence[Mapping[str, str]] = ()
+) -> TenantAdmin:
+    """Return a tenant admin whose API lists only these groups and grants, and changes nothing."""
+    listed = {ADMIN_GROUPS: list(groups), ADMIN_GRANTS: list(grants)}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Answer one page of the listing the path names."""
+        return httpx.Response(200, json={"items": listed[request.url.path], "next_cursor": None})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://test")
+    return TenantAdmin(Served(client, Mock(spec=McpEndpoint)), "synthetic")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_missing_group_is_named() -> None:
+    """A tenant without the group fails with its name and how to bring it back.
+
+    Mutant killed: a search that runs out of groups inside the coroutine, which fails as
+    "coroutine raised StopIteration" and names nothing.
+    """
+    admin = _listing_admin(groups=[{"group_id": "grp_other", "name": "Other"}])
+
+    with pytest.raises(AssertionError, match=f"no group {HR_GROUP}; .*canary-reset"):
+        await admin.group_id(HR_GROUP)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [0, 2])
+async def test_revoking_the_hr_grant_names_it_unless_hr_holds_exactly_one(held: int) -> None:
+    """HR without its EMPLOYEES grant, or with two, fails with the grant and how to recover.
+
+    Mutant killed: the one grant unpacked from the list, which fails as a wrong number of
+    values.
+    """
+    admin = _listing_admin(groups=[HR_ROW], grants=[EMPLOYEES_ROW] * held)
+
+    with pytest.raises(
+        AssertionError, match=f"{HR_GROUP} group holds {held} grants on .*EMPLOYEES.*canary-reset"
+    ):
+        await revoke_hr_employees(admin, EMPLOYEES_IDS)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_failed_give_back_of_the_hr_grant_keeps_the_blocks_own_failure() -> None:
+    """The block's failure is raised, and the grant that did not come back is a note on it.
+
+    Mutant killed: a give-back in ``finally``, whose own failure is raised in place of what
+    the test found.
+    """
+    admin = _listing_admin(groups=[HR_ROW], grants=[EMPLOYEES_ROW])
+    back = AsyncMock(side_effect=[None, AssertionError("HR did not find EMPLOYEES again")])
+    surfaces = Mock(spec=StackSurfaces, past_ttl=back, **vars(EMPLOYEES_IDS))
+
+    with pytest.raises(_AnswerLost) as failure:
+        async with hr_employees_kept(admin, surfaces, AsyncMock(return_value=True)):
+            raise _AnswerLost
+
+    (note,) = failure.value.__notes__
+    assert "AssertionError: HR did not find EMPLOYEES again" in note
+    assert "canary-reset" in note
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("settles_at", "waited"), [(0, 0), (60, 60), (None, 66)])
+async def test_a_stack_is_given_the_longest_cache_time_to_settle(
+    monkeypatch: pytest.MonkeyPatch, settles_at: int | None, waited: int
+) -> None:
+    """A stack's change is waited for until it shows, up to 60 seconds and a margin of five.
+
+    A change that never shows fails with both times.
+
+    Mutants killed: a wait that always takes the whole time, and one shorter than the 60
+    seconds a stack may cache a key.
+    """
+    now = 0.0
+
+    async def sleep(seconds: float) -> None:
+        """Move the clock instead of waiting."""
+        nonlocal now
+        now += seconds
+
+    async def settled() -> bool:
+        """Tell whether the change shows yet."""
+        return settles_at is not None and now >= settles_at
+
+    monkeypatch.setattr(parity_worlds, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(parity_worlds, "asyncio", SimpleNamespace(sleep=sleep))
+    stack = StackSurfaces(Mock(spec=StackConfig))
+
+    if settles_at is None:
+        with pytest.raises(AssertionError, match="the change .* 0:01:00 .* 0:00:05"):
+            await stack.past_ttl(settled, what="the change")
+    else:
+        await stack.past_ttl(settled, what="the change")
+
+    assert now == waited
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_change_first_seen_after_the_wait_is_over_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow answer that shows the change past the 65 seconds does not count as in time.
+
+    Mutant killed: the time checked only after an answer without the change, which lets a
+    probe sent just before the end pass whenever its answer comes.
+    """
+    now = 0.0
+
+    async def settled() -> bool:
+        """Answer 67 seconds later, with the change."""
+        nonlocal now
+        now += 67
+        return True
+
+    monkeypatch.setattr(parity_worlds, "time", SimpleNamespace(monotonic=lambda: now))
+
+    with pytest.raises(AssertionError, match="the change did not happen within"):
+        await StackSurfaces(Mock(spec=StackConfig)).past_ttl(settled, what="the change")
+
+
 @pytest.mark.asyncio
 async def test_hr_grant_is_given_back_when_its_revocation_loses_the_answer(
     surfaces: Surfaces, world: InProcessWorld
@@ -211,7 +353,7 @@ async def test_hr_grant_an_interrupted_run_left_missing_is_found_again_before_th
         admin = TenantAdmin(served, surfaces.admin_key)
         found = partial(_employees_found, served, bearer(surfaces.keys[HR_USER]))
         await revoke_hr_employees(admin, surfaces)
-        assert await surfaces.past_ttl(partial(found, expected=False))
+        await surfaces.past_ttl(partial(found, expected=False), what="HR losing EMPLOYEES")
 
         async with hr_employees_kept(admin, surfaces, partial(found, expected=True)):
             assert await found(expected=True)

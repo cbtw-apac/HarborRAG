@@ -38,6 +38,7 @@ from e2e_stack import (
     keys_file_path,
     read_keys_file,
     require_canary_data,
+    stack_endpoint,
 )
 from e2e_target import (
     COLUMNS,
@@ -77,6 +78,7 @@ from harborrag_core.security.canary_corpus import (
     canary_documents,
     canary_superseded_text,
 )
+from harborrag_engine.security.access_service import MAX_CACHE_TTL
 from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -819,6 +821,20 @@ def test_context_cache_ttl_defaults_to_and_is_capped_at_60_seconds() -> None:
     assert field.default == 60
     assert caps == [60]
     assert IN_PROCESS_CACHE_TTL < timedelta(seconds=field.default)
+
+
+def test_stack_waits_for_the_longest_cache_time_whatever_the_checkout_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stack run waits out the 60 seconds no stack may pass, not the checkout's setting.
+
+    Mutant killed: the checkout's ``HARBORRAG_ACCESS_CACHE_TTL_SECONDS`` taken for the
+    stack's, so a checkout that sets 5 seconds fails a stack that rightly takes 60 to drop
+    a revoked key.
+    """
+    monkeypatch.setenv("HARBORRAG_ACCESS_CACHE_TTL_SECONDS", "5")
+
+    assert stack_endpoint("http://stack.invalid", Pacer()).cache_ttl == MAX_CACHE_TTL
 
 
 @pytest.mark.parametrize(

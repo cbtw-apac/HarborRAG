@@ -29,12 +29,14 @@ import httpx
 import sqlalchemy as sa
 from acl_support import (
     INITIALIZE_REQUEST,
+    KEY_ENVIRONMENT,
     MCP_REQUEST_HEADERS,
     CanaryWorld,
     ManualClock,
     mcp_client,
     raw_initialize,
-    served_world,
+    served_app,
+    world_reader_services,
 )
 from app_test_access import canary_admin, canary_client
 from e2e_stack import PacedTransport, Pacer, key_users, read_keys_file
@@ -59,7 +61,13 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.net_faults import CuttableTcpProxy
 from harborrag_engine.security import AccessAdminService
-from harborrag_engine.security.access_service import MAX_CACHE_TTL
+from harborrag_engine.security.access_service import (
+    MAX_CACHE_TTL,
+    AccessService,
+    AccessServiceOptions,
+)
+from harborrag_engine.tools.catalog import build_reader_tool_catalog
+from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_runtime.testing.acl_live_world import (
     CanaryEndpoints,
     LiveCanaryWorld,
@@ -383,18 +391,35 @@ class InProcessSurfaces:
 
     @asynccontextmanager
     async def serve(self) -> AsyncIterator[Served]:
-        """Start the app and the reader MCP server over the world, in the caller's loop."""
-        app, _ = served_world(self.world.world)
+        """Start the app and the reader MCP server over the world, in the caller's loop.
+
+        The MCP server checks keys through an access service of its own, over the same
+        permission store and clock. On a stack it is another process, so a key the API
+        revokes stays in its cache until the cached context expires.
+        """
+        access = AccessService(
+            self.world.reader,
+            AccessServiceOptions(
+                environment=KEY_ENVIRONMENT, cache_ttl=self.world.world.access.cache_ttl
+            ),
+            clock=self.world.clock.wall,
+            monotonic=self.world.clock.monotonic,
+        )
+        tools = build_reader_tool_catalog(
+            world_reader_services(self.world.world), KnowledgeReferenceStore()
+        )
+        app, _ = served_app(access, tools=tools)
         async with (
             canary_client(self.world.world, admin=self.world.admin) as http,
             app.router.lifespan_context(app),
         ):
             yield Served(http, McpEndpoint(partial(mcp_client, app), partial(raw_initialize, app)))
 
-    async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
+    async def past_ttl(self, settled: Callable[[], Awaitable[bool]], *, what: str) -> None:
         """Advance the cache clock past the access cache time, then check ``settled`` once."""
-        self.world.clock.advance(self.world.world.access.cache_ttl.total_seconds() + 1)
-        return await settled()
+        cache_ttl = self.world.world.access.cache_ttl
+        self.world.clock.advance(cache_ttl.total_seconds() + 1)
+        assert await settled(), f"{what} did not happen after the {cache_ttl} a key is cached"
 
     async def point_count(self, tenant_id: str) -> int:
         """Return how many points the tenant's evidence collection holds."""
@@ -507,14 +532,23 @@ class StackSurfaces:
         ) as http:
             yield Served(http, endpoint, mcp_pacing=STACK_MCP_PACING_SECONDS)
 
-    async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
-        """Poll ``settled`` until it holds or the stack's cache time and a margin have passed."""
+    async def past_ttl(self, settled: Callable[[], Awaitable[bool]], *, what: str) -> None:
+        """Poll ``settled`` until it holds or the longest cache time and a margin have passed.
+
+        The stack's own cache time cannot be read from here, so the wait allows
+        ``MAX_CACHE_TTL``, which no stack can pass, as the HTTP suites do. An answer that
+        comes after the wait is over fails, whatever it shows.
+        """
         deadline = time.monotonic() + (MAX_CACHE_TTL + STACK_TTL_MARGIN).total_seconds()
-        while not await settled():
-            if time.monotonic() > deadline:
-                return False
+        while True:
+            holds = await settled()
+            assert time.monotonic() <= deadline, (
+                f"{what} did not happen within the {MAX_CACHE_TTL} a stack may cache a key "
+                f"and {STACK_TTL_MARGIN} more"
+            )
+            if holds:
+                return
             await asyncio.sleep(STACK_POLL_SECONDS)
-        return True
 
     async def point_count(self, tenant_id: str) -> int | None:
         """Return ``None``: this suite reads no store of the stack, only its two transports.
