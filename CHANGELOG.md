@@ -81,6 +81,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-mcp-server
 
 - `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept.
+- The audit log records a Tool Playground call refused because the token does not hold its tenant, as it already did for MCP clients. Both records now name the tenant the call asked for.
 
 #### harborrag-adapters
 

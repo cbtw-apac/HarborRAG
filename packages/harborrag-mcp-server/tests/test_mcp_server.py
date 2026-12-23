@@ -592,6 +592,32 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
     assert "ACME" in tenants
 
 
+@pytest.mark.asyncio
+async def test_a_refused_cross_tenant_call_is_audited_under_the_tenant_it_asked_for(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from fastmcp.exceptions import ToolError
+    from fastmcp.server import dependencies
+
+    from harborrag_mcp_server.audit import McpAuditLog
+    from harborrag_mcp_server.server import _tool_handler
+
+    reader = SimpleNamespace(
+        claims={"sub": "reader-1", "role": "reader", "tenants": ["acme"]}, client_id="client"
+    )
+    monkeypatch.setattr(dependencies, "get_access_token", lambda: reader)
+    server = McpServer(audit=McpAuditLog())
+
+    with pytest.raises(ToolError, match="not authorized for the requested tenant"):
+        await _tool_handler(server, "vector_search")(tenant_id=" globex ", query="harbor")
+
+    assert [entry["tenant_id"] for entry in server.audit.entries] == ["globex", "globex"]
+    assert {entry["principal_id"] for entry in server.audit.entries} == {"reader-1"}
+    assert server.audit.entries[-1]["error_type"] == "PermissionError"
+
+
 def test_a_relative_audit_path_does_not_follow_the_launch_directory(tmp_path, monkeypatch) -> None:
     """An MCP client picks the working directory; the trail must not move.
 
