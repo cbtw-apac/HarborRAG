@@ -9,6 +9,7 @@ from typing import Any
 from harborrag_adapters.connectors.attachments import (
     AttachmentDocumentLoader,
     AttachmentProcessor,
+    AttachmentSkipReport,
     AttachmentSourceGateway,
     AttachmentSourcePolicy,
     is_attachment_record,
@@ -29,6 +30,7 @@ from harborrag_core.ingestion.connector_contracts import (
     ConnectorCapabilities,
     ConnectorPage,
     ConnectorQuery,
+    ConnectorSkip,
 )
 
 from .client import JiraClient, _RequestsJiraClient
@@ -114,12 +116,23 @@ class JiraConnector(BaseConnector):
             logger_=logger,
         )
         self._attachment_loader = AttachmentDocumentLoader(attachment_sources)
+        self._attachment_skips = AttachmentSkipReport()
         self._descriptors = JiraDescriptorBuilder(
             issues=self._issues,
             attachments=attachment_sources,
             config=config,
             base_url=self.base_url,
+            skipped=self._attachment_skips,
         )
+
+    def bind_run_id(self, run_id: str) -> None:
+        """Tag this connector's attachment skip warnings with the caller's run ID."""
+        self._attachment_skips.run_id = run_id
+
+    @property
+    def skipped(self) -> tuple[ConnectorSkip, ...]:
+        """Report attachments discovery left out instead of admitting."""
+        return self._attachment_skips.entries
 
     def close(self) -> None:
         """Release the client session when the connector owns one."""

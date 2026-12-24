@@ -15,6 +15,7 @@ from .selection import (
     attachment_ids_from_filters,
     select_attachment_payloads,
 )
+from .skips import AttachmentSkipReport
 from .sources import (
     AttachmentSourceDescriptor,
     AttachmentSourceGateway,
@@ -26,6 +27,7 @@ __all__ = [
     "AttachmentDocumentLoader",
     "AttachmentMetadata",
     "AttachmentProcessor",
+    "AttachmentSkipReport",
     "AttachmentSourceDescriptor",
     "AttachmentSourceGateway",
     "AttachmentSourcePolicy",

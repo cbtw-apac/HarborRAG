@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from harborrag_adapters.connectors.attachments import (
+    AttachmentSkipReport,
     AttachmentSourceGateway,
     attachment_source_record,
     select_attachment_payloads,
@@ -39,11 +40,13 @@ class JiraDescriptorBuilder:
         attachments: AttachmentSourceGateway,
         config: JiraProjectConfig,
         base_url: str,
+        skipped: AttachmentSkipReport | None = None,
     ) -> None:
         self._issues = issues
         self._attachments = attachments
         self._config = config
         self._base_url = base_url
+        self._skipped = skipped if skipped is not None else AttachmentSkipReport()
 
     def describe(
         self,
@@ -82,6 +85,8 @@ class JiraDescriptorBuilder:
             setting_name="max_attachments",
         )
         attachment_descriptors = self._attachments.describe(raw_attachments)
+        for descriptor in attachment_descriptors:
+            self._skipped.record(descriptor)
         # Same project identity the issue projects, so issue and attachment land under
         # one project node instead of the attachment falling back to the data source.
         bound_records = tuple(

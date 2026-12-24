@@ -4,9 +4,12 @@ from collections.abc import Mapping
 
 from harborrag_core.domain.source import SourceRecord
 
-from .sources import AttachmentSourceDescriptor
+from .sources import AttachmentSourceDescriptor, AttachmentSourceStatus
 
 _ATTACHMENT_BINDING = "ATTACHMENT"
+_ATTACHMENT_STATUSES: frozenset[AttachmentSourceStatus] = frozenset(
+    {"admitted", "skipped", "unsupported", "failed"}
+)
 
 # The container-identity keys an attachment inherits from its parent, named once so the
 # record that carries them and the loader that forwards them cannot drift. Putting them on
@@ -50,6 +53,8 @@ def attachment_source_record(
             "download_url": descriptor.download_url,
             "source_version": descriptor.source_version,
             "attachment_status": descriptor.status,
+            "attachment_reason": descriptor.reason,
+            "attachment_skip_reason": descriptor.skip_reason,
         },
     )
 
@@ -60,6 +65,12 @@ def attachment_descriptor_from_record(
     metadata = record.metadata
     if metadata.get("binding_kind") != _ATTACHMENT_BINDING:
         raise ValueError("source record is not an attachment binding")
+    status = metadata.get("attachment_status")
+    reason = metadata.get("attachment_reason")
+    skip_reason = metadata.get("attachment_skip_reason")
+    admission: AttachmentSourceStatus = (
+        status if isinstance(status, str) and status in _ATTACHMENT_STATUSES else "admitted"
+    )
     return AttachmentSourceDescriptor(
         attachment_id=str(metadata.get("attachment_id") or record.locator),
         title=str(metadata.get("filename") or metadata.get("title") or ""),
@@ -67,7 +78,9 @@ def attachment_descriptor_from_record(
         size_bytes=int(metadata.get("size_bytes") or 0),
         download_url=str(metadata.get("download_url") or ""),
         source_version=str(metadata.get("source_version") or ""),
-        status="admitted",
+        status=admission,
+        reason=str(reason) if isinstance(reason, str) and reason else None,
+        skip_reason=str(skip_reason) if isinstance(skip_reason, str) and skip_reason else None,
     )
 
 
