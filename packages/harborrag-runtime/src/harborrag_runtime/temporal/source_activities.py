@@ -270,7 +270,6 @@ class SourceActivitiesMixin:
                 raise ApplicationError(
                     str(error),
                     type="processing_profile_mismatch",
-                    non_retryable=True,
                 ) from error
             except HarborConflictError:
                 if not await self._runtime.sources.is_cancelled(source.task_id):

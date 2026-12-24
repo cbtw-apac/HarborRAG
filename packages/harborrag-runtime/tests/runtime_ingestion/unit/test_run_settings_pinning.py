@@ -243,6 +243,8 @@ async def test_scheduled_preparation_pins_settings(
             source_scans=SimpleNamespace(has_running_scan=AsyncMock(return_value=False)),
             connection_records=SimpleNamespace(active_task=AsyncMock(return_value=None)),
         ),
+        chunking_config=None,
+        chunking_strategies=(),
         source_plans=None,
         connection_resolver=ConnectionResolver(
             connections, revisions, run_settings=RunSettingsResolver(provider)
@@ -281,6 +283,8 @@ async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_att
             source_scans=SimpleNamespace(has_running_scan=AsyncMock(return_value=False)),
             connection_records=SimpleNamespace(active_task=AsyncMock(return_value=None)),
         ),
+        chunking_config=None,
+        chunking_strategies=(),
         source_plans=None,
         connection_resolver=ConnectionResolver(
             connections, revisions, run_settings=RunSettingsResolver(provider)
