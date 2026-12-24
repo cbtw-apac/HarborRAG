@@ -433,6 +433,8 @@ class IngestionOperations:
         Raises:
             IngestionNotFoundError: No such run in the tenant.
             IngestionActionStateError: The run is active or has no failed documents.
+            IngestionRetryConflictError: No failure is retryable, or the run was processed
+                with another processing profile.
         """
         current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
         _require_allowed("retry-failures", current)
