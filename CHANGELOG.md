@@ -60,6 +60,7 @@ server, and give each deployment its own Temporal namespace.
 - Starting an ingestion right after the previous run ended no longer answers `409 already_running`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `retry-failures` answers `409 invalid_state` for a run processed with a different parser, chunking or embedding configuration, which includes every run from before the upgrade. It was accepted and then failed every document again. Start a new ingestion of the connection instead. [#258](https://github.com/cbtw-apac/HarborRAG/pull/258)
 
 #### harborrag-adapters
 
