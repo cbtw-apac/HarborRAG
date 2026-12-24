@@ -18,12 +18,12 @@ from harborrag_adapters.connectors.file_filters import ExtensionFilter, trim_fil
 from harborrag_adapters.connectors.policies.http import (
     require_same_origin_url,
 )
+from harborrag_adapters.connectors.skips import ConnectorSkipRecorder
 from harborrag_core.ingestion.connector_contracts import (
     SKIP_REASON_CALLBACK_REJECTED,
     SKIP_REASON_SIZE_LIMIT_EXCEEDED,
     SKIP_REASON_UNSUPPORTED_EXTENSION,
 )
-from harborrag_core.ingestion.errors import UnsupportedDocumentError
 from harborrag_core.security.redaction import redact_secrets
 
 from .processing import (
@@ -112,12 +112,14 @@ class AttachmentSourceGateway:
         download_fn: BoundedDownload,
         policy: AttachmentSourcePolicy,
         logger_: logging.Logger | None = None,
+        skip_report: ConnectorSkipRecorder | None = None,
     ) -> None:
         self._download = download_fn
         self._policy = policy
         self._logger = logger_ or logging.getLogger(
             "harborrag.adapters.connectors.attachments.sources"
         )
+        self.skip_report = skip_report if skip_report is not None else ConnectorSkipRecorder()
 
     def describe(
         self,
@@ -134,21 +136,7 @@ class AttachmentSourceGateway:
         return tuple(self._safely_describe(attachment) for attachment in attachments)
 
     def fetch(self, descriptor: AttachmentSourceDescriptor) -> bytes:
-        """Download an admitted attachment and re-enforce the byte limit.
-
-        A ``skipped``/``unsupported`` descriptor was deliberately left out by an
-        admission rule and never reaches the parser: it raises an
-        ``UnsupportedDocumentError`` carrying a ``skip_reason`` code instead of a
-        retryable ``FetchError``, so the run counts it as skipped (with a reason)
-        rather than silently dropping it or retrying a decision that will not change.
-        A ``failed`` descriptor is an unexpected description error (e.g. an untrusted
-        download origin), not a deliberate skip, and still raises ``FetchError``.
-        """
-        if descriptor.status in ("skipped", "unsupported"):
-            raise UnsupportedDocumentError(
-                descriptor.reason or "attachment was not admitted for content capture",
-                skip_reason=descriptor.skip_reason or SKIP_REASON_UNSUPPORTED_EXTENSION,
-            )
+        """Download an admitted attachment and re-enforce the byte limit."""
         if descriptor.status != "admitted":
             raise FetchError("attachment was not admitted for content capture")
         trusted_url = self._trusted_url(descriptor.download_url)
@@ -227,6 +215,13 @@ class AttachmentSourceGateway:
             status = "unsupported"
             skip_reason = SKIP_REASON_UNSUPPORTED_EXTENSION
             reason = f"no handler for media_type {media_type!r}"
+        if status != "admitted":
+            self.skip_report.record(
+                skip_reason or SKIP_REASON_UNSUPPORTED_EXTENSION,
+                reason or status,
+                item_id=attachment_id,
+                path=title,
+            )
         return AttachmentSourceDescriptor(
             attachment_id=attachment_id,
             title=title,

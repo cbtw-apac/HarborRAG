@@ -7,7 +7,6 @@ from dataclasses import replace
 from typing import Any
 
 from harborrag_adapters.connectors.attachments import (
-    AttachmentSkipReport,
     AttachmentSourceGateway,
     attachment_source_record,
     select_attachment_payloads,
@@ -50,13 +49,11 @@ class ConfluenceDescriptorBuilder:
         attachments: AttachmentSourceGateway,
         config: ConfluenceSpaceConfig,
         base_url: str,
-        skipped: AttachmentSkipReport | None = None,
     ) -> None:
         self._content = content
         self._attachments = attachments
         self._config = config
         self._base_url = base_url
-        self._skipped = skipped if skipped is not None else AttachmentSkipReport()
 
     def describe(
         self,
@@ -95,8 +92,6 @@ class ConfluenceDescriptorBuilder:
                 ),
             )
         attachment_descriptors = self._attachments.describe(raw_attachments)
-        for descriptor in attachment_descriptors:
-            self._skipped.record(descriptor)
         # The same space identity the page itself projects, so page and attachment land
         # under one space node instead of the attachment falling back to the data source.
         container = space_identity(
