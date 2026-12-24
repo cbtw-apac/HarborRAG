@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -17,8 +17,14 @@ from harborrag_adapters.repositories.database import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
-from harborrag_core.ingestion import SUBMISSION_STATE_KEY, IngestionTaskState, SubmissionState
+from harborrag_core.ingestion import (
+    SUBMISSION_STATE_KEY,
+    IngestionTaskState,
+    ProcessingProfile,
+    SubmissionState,
+)
 from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
+from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import (
@@ -46,6 +52,39 @@ from .skips import carried_discovery_skips, carried_progress_state, run_skip_sum
 logger = logging.getLogger("harborrag.runtime.ingestion.source")
 
 
+class ProcessingProfileMismatchError(ValueError):
+    """A submitted processing profile differs from the one this worker builds."""
+
+
+_PROCESSING_FIELDS = tuple(ProcessingProfile.model_fields)
+
+
+def check_processing_profile(
+    submitted: object,
+    expected: ProcessingProfile,
+) -> None:
+    """Fail when a submitted processing identity differs from the worker's own build.
+
+    A worker that accepts a foreign identity stamps it on the documents it builds, and a
+    later scan then skips them as unchanged. Compare every field, so a missing or extra
+    field cannot pass.
+
+    Raises:
+        ProcessingProfileMismatchError: One or more fields differ.
+    """
+    differing = [
+        name
+        for name in _PROCESSING_FIELDS
+        if getattr(submitted, name, None) != getattr(expected, name)
+    ]
+    if differing:
+        raise ProcessingProfileMismatchError(
+            "submitted processing profile does not match this worker's build; "
+            f"differing fields: {', '.join(differing)}. Drain workers built before the "
+            "submission, then submit again."
+        )
+
+
 class SourceIngestionService(SourceDocumentOperations):
     """Coordinate authoritative discovery and bounded document dispatch.
 
@@ -53,6 +92,8 @@ class SourceIngestionService(SourceDocumentOperations):
         control: Control-plane database that holds tasks, scans and results.
         documents: Release service that ingests one document.
         relations: Graph relation repair. Without it, finalization skips repair.
+        expected_processing: Builds this worker's processing profile for a run's
+            run settings. Submitted runs are checked against it. ``None`` skips the check.
     """
 
     def __init__(
@@ -61,10 +102,12 @@ class SourceIngestionService(SourceDocumentOperations):
         control: IngestionControlPlaneDatabase,
         documents: DocumentReleaseService,
         relations: GraphRelationRepairService | None = None,
+        expected_processing: Callable[[RunSettings | None], ProcessingProfile] | None = None,
     ) -> None:
         """Share one control plane across discovery, dispatch, retries and finalization."""
         self._control = control
         self._documents = documents
+        self._expected_processing = expected_processing
         self._failures = ingestion_failure_classifier()
         self._discovery = SourceDiscoveryPlanner(control)
         self._document_results = SourceDocumentService(
@@ -80,6 +123,20 @@ class SourceIngestionService(SourceDocumentOperations):
             control=control,
             relations=relations,
         )
+
+    def require_expected_processing(
+        self,
+        processing: object,
+        run_settings: RunSettings | None,
+    ) -> None:
+        """Check a submitted processing identity against this worker's build, when enabled.
+
+        Raises:
+            ProcessingProfileMismatchError: The submitted identity differs from this worker's.
+        """
+        if self._expected_processing is None:
+            return
+        check_processing_profile(processing, self._expected_processing(run_settings))
 
     async def ingest(
         self,
@@ -101,6 +158,7 @@ class SourceIngestionService(SourceDocumentOperations):
         Returns:
             The run's final outcome.
         """
+        self.require_expected_processing(request.processing, request.run_settings)
         log_event(
             logger,
             "ingestion.source_started",

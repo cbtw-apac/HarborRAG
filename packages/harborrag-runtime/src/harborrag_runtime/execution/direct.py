@@ -11,6 +11,7 @@ import contextlib
 
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.invariants import HarborInvariantError
+from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_runtime.composition.connection_stores import migrate_control_plane
 from harborrag_runtime.config.connectors.importing import import_connectors_once
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -39,10 +40,22 @@ class DirectIngestionExecutor:
 
     Args:
         settings: Runtime settings the ingestion runtime is built from.
+        chunking_config: Chunking profiles the runtime is built with, when they replace
+            those of ``chunking.yaml``. Must match the workers' so that the submitted
+            processing identity is the one they accept.
+        chunking_strategies: Extra chunking strategies the runtime is built with.
     """
 
-    def __init__(self, settings: RuntimeSettings) -> None:
+    def __init__(
+        self,
+        settings: RuntimeSettings,
+        *,
+        chunking_config: ChunkingConfig | None = None,
+        chunking_strategies: tuple[ChunkStrategy, ...] = (),
+    ) -> None:
         self._settings = settings
+        self._chunking_config = chunking_config
+        self._chunking_strategies = tuple(chunking_strategies)
         self._runtime: IngestionRuntime | None = None
         self._runtime_started = False
         self._lifecycle_lock = asyncio.Lock()
@@ -81,7 +94,13 @@ class DirectIngestionExecutor:
             try:
                 await self._import_connectors_once(runtime)
                 connection = await resolve_request_connection(runtime.connection_resolver, request)
-                source = build_ingestion_input(self._settings, request, connection=connection)
+                source = build_ingestion_input(
+                    self._settings,
+                    request,
+                    connection=connection,
+                    chunking_config=self._chunking_config,
+                    chunking_strategies=self._chunking_strategies,
+                )
                 connector = await runtime.connector(
                     tenant_id=source.tenant_id,
                     task_id=source.task_id,
@@ -125,7 +144,11 @@ class DirectIngestionExecutor:
 
     async def _rebuild_runtime(self) -> None:
         await self._close_runtime()
-        self._runtime = build_ingestion_runtime(self._settings)
+        self._runtime = build_ingestion_runtime(
+            self._settings,
+            chunking_config=self._chunking_config,
+            chunking_strategies=self._chunking_strategies,
+        )
 
     async def _connect_runtime(self) -> None:
         """Start the built runtime, and close it again if startup fails."""
