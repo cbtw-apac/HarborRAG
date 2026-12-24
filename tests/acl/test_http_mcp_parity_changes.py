@@ -22,6 +22,7 @@ from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENAN
 from .parity_support import (
     KEY_NAMES,
     MCP_ONLY_CONTROLS,
+    ME_PATH,
     SEARCH_CONTROLS,
     SEARCH_PATH,
     SEARCH_TOOL,
@@ -58,6 +59,10 @@ TENANT_A_CANARIES = frozenset(
     for source in CANARY_CORPUS.sources
     if CANARY_CORPUS.project(source.project_key).tenant_id == TENANT_A
 )
+KEYS_WITH_GRANTS = tuple(
+    expected.key_name for expected in CANARY_CORPUS.expected if expected.must_find
+)
+"""The corpus keys whose searches find passages, which the final check then looks up."""
 WORKFLOW_GROUP = "Workflow-Service"
 MALFORMED_AUTHORIZATION = "Bearer not-a-harborrag-key"
 """A bearer that is no key at all."""
@@ -117,6 +122,7 @@ def _documents(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], s
     )
 
 
+@pytest.mark.timeout(240)
 async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: Surfaces) -> None:
     """Revoking HR's EMPLOYEES grant drops EMPLOYEES from hr.user's search on both surfaces in time.
 
@@ -125,7 +131,8 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
     find RECRUITING and neither finds EMPLOYEES. The world's points are untouched, because a
     revocation re-embeds nothing. The stack's points are not counted here, since this
     suite reads none of its stores; the HTTP demo's revocation test counts them. The
-    grant is given back, and found again on both surfaces, before the test ends.
+    grant is given back, and found again on both surfaces, before the test ends. On a stack
+    the test may wait out the cache time three times, so its timeout is above the default.
 
     Kills: a revocation that never reaches the cached context; an MCP surface that keeps
     a caller of its own, so MCP still finds EMPLOYEES after HTTP stops; an MCP surface that
@@ -141,11 +148,12 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
         async with hr_employees_kept(admin, surfaces, partial(employees_found, expected=True)):
             before = await _both(served, authorization, _search(HR_QUERY))
             await revoke_hr_employees(admin, surfaces)
-            settled = await surfaces.past_ttl(partial(employees_found, expected=False))
+            await surfaces.past_ttl(
+                partial(employees_found, expected=False), what="HR losing EMPLOYEES"
+            )
             after = await _both(served, authorization, _search(HR_QUERY))
 
     assert _canaries(*before) == (HR_CANARIES, HR_CANARIES)
-    assert settled
     assert _outcomes(*after) == (AccessOutcome.ALLOWED,) * 2
     http_documents, mcp_documents = _documents(*after)
     assert http_documents == mcp_documents
@@ -161,14 +169,14 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
 async def test_store_down_reports_unavailable_on_mcp_for_every_key(
     surfaces: Surfaces, world: InProcessWorld
 ) -> None:
-    """With the permission store down, every key gets 503 on HTTP and ``unavailable:`` on MCP.
+    """With the permission store down, the key check answers 503 on HTTP and ``unavailable:`` on MCP.
 
-    Every cached context has expired, so no key passes on what it read before. Neither
-    surface returns a passage: HTTP has no ``items`` and MCP no structured result.
+    Every cached context has expired, so each request fails where its key is checked and
+    none reaches a search. Neither surface returns a passage: HTTP has no ``items`` and MCP
+    no structured result. The next test covers a key checked just before the outage.
 
-    Kills an outage answered as an empty result or as not found on either surface. The
-    caches are emptied first, so this does not show what a key checked a moment before the
-    outage would get.
+    Mutant killed: a key check that takes the outage for an unknown key, which refuses every
+    key with 401.
     """
     answers: dict[str, tuple[Outcome, Outcome, bool, object]] = {}
 
@@ -186,6 +194,51 @@ async def test_store_down_reports_unavailable_on_mcp_for_every_key(
 
     assert answers == dict.fromkeys(
         KEY_NAMES, (AccessOutcome.UNAVAILABLE, AccessOutcome.UNAVAILABLE, False, None)
+    )
+
+
+async def test_store_down_after_the_key_check_reports_unavailable_on_both_surfaces(
+    surfaces: Surfaces, world: InProcessWorld
+) -> None:
+    """A search whose key was checked before the outage is unavailable too, never empty.
+
+    Every key with a grant searches both surfaces first, so each surface has its context
+    cached. The store then goes down inside the cache time: the search embeds its query,
+    and fails where the passages found are checked against the store. A key without a grant
+    finds nothing and reads no store, so it is left out.
+
+    Mutants killed: the outage answered as an empty result by the HTTP route, by the MCP
+    tool, or by a final check that takes it for unknown documents; and a final check that
+    returns the passages unchecked.
+    """
+    query = _search(HR_QUERY)
+    answers: dict[str, tuple[Outcome, Outcome, bool, object]] = {}
+    searched: dict[str, bool] = {}
+
+    async with surfaces.serve() as served:
+        for key_name in KEYS_WITH_GRANTS:
+            before = await _both(served, bearer(world.keys[key_name]), query)
+            assert all(_documents(*before)), key_name
+        async with world.store_down():
+            for key_name in KEYS_WITH_GRANTS:
+                authorization = bearer(world.keys[key_name])
+                reads = [world.retrieval_reads()]
+                response = await served.http(authorization, query[0])
+                reads.append(world.retrieval_reads())
+                async with served.session(authorization) as session:
+                    answer = await session.call(query[1])
+                reads.append(world.retrieval_reads())
+                searched[key_name] = reads[0] < reads[1] < reads[2]
+                answers[key_name] = (
+                    http_outcome(response),
+                    mcp_outcome(answer),
+                    "items" in response.json(),
+                    answer.structured,
+                )
+
+    assert searched == dict.fromkeys(KEYS_WITH_GRANTS, True)
+    assert answers == dict.fromkeys(
+        KEYS_WITH_GRANTS, (AccessOutcome.UNAVAILABLE, AccessOutcome.UNAVAILABLE, False, None)
     )
 
 
@@ -262,6 +315,47 @@ async def test_bad_keys_are_refused_identically(surfaces: Surfaces) -> None:
         refused, (401, 401)
     )
     assert _alike(refused)
+
+
+async def _key_statuses(served: Served, authorization: str) -> tuple[int, int]:
+    """Return the status of who am I on HTTP and of a raw MCP ``initialize``."""
+    response = await served.http(authorization, HttpRequest("GET", ME_PATH))
+    return response.status_code, (await served.initialize(authorization)).status_code
+
+
+async def test_key_revoked_while_cached_stops_on_both_surfaces_within_the_cache_time(
+    surfaces: Surfaces,
+) -> None:
+    """A key both surfaces have cached gets 401 on each once the cache time has passed.
+
+    The API revokes the key, so it drops the key from its own cache and refuses it at once.
+    The MCP server is another process: it goes on accepting the key it cached until that
+    context expires, so the two may disagree for up to 60 seconds. On a stack that window
+    runs in real time and may end at any moment, so only its end is checked there.
+
+    Mutants killed: a revocation that leaves the key in the API's own cache, and a cached
+    context that never expires.
+    """
+    async with surfaces.serve() as served:
+        admin = TenantAdmin(served, surfaces.admin_key)
+        group_id = await admin.group_id(WORKFLOW_GROUP)
+        issued = await admin.issue_service_key(group_id, f"parity-cached-{secrets.token_hex(4)}")
+        authorization = bearer(issued.secret)
+        try:
+            cached = await _key_statuses(served, authorization)
+        finally:
+            await admin.revoke_key(issued.key_id)
+        revoked = await _key_statuses(served, authorization)
+
+        async def refused() -> bool:
+            """Tell whether both surfaces refuse the key."""
+            return await _key_statuses(served, authorization) == (401, 401)
+
+        await surfaces.past_ttl(refused, what="both surfaces refusing the revoked key")
+
+    assert cached == (200, 200)
+    if surfaces.kind is not WorldKind.STACK:
+        assert revoked == (401, 200)
 
 
 async def test_expired_key_is_refused_like_a_missing_one(

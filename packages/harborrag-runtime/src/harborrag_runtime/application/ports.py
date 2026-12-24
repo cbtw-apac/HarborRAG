@@ -8,12 +8,18 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
+from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.memory.access import MemoryAccess
 
 from .chat.options import ChatExecutionOptions
 from .schemas import AppResponse
+
+if TYPE_CHECKING:
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.config.settings import RuntimeSettings
 
 
 class BaseAppService(ABC):
@@ -24,6 +30,19 @@ class BaseAppService(ABC):
         """Return the service's health without contacting external systems."""
         raise NotImplementedError
 
+    @property
+    @abstractmethod
+    def runtime_settings(self) -> RuntimeSettings:
+        """The runtime settings the service was composed from."""
+        raise NotImplementedError
+
+    def lend_access(self, access: AccessService) -> None:
+        """Check access in search and chat through ``access``, where the service searches.
+
+        Call it before the first search. The lender closes ``access``, after this service.
+        """
+        del access
+
     async def runtime_health(self) -> AppResponse:
         """Return live runtime health where the selected service supports it."""
         return self.health()
@@ -32,9 +51,9 @@ class BaseAppService(ABC):
         """List the tenants holding a project or a connection where the service supports it."""
         return []
 
-    async def wildcard_tenant_has_rows(self) -> bool:
-        """Whether rows are stored in tenant ``*``, where the service supports it."""
-        return False
+    async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+        """Count the stored rows no listing shows, where the service supports it."""
+        return ()
 
     async def recover_pending_submissions(self, *, limit: int = 100) -> int:
         """Recover durable workflow starts where the concrete service supports it."""

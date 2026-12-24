@@ -80,6 +80,9 @@ time a process opens the vector store, it logs where vectors go, such as
 several pools on the same database. Size Postgres `max_connections` for every pool of
 every API replica, worker and checkout CLI. A worker refuses to start when the
 activities it runs at once across its task queues exceed one pool's size plus overflow.
+Permission lookups use a pool of their own, which these variables do not change: at most 13
+connections for each API or MCP server process, and for each CLI command that reads
+permissions, such as `harborrag chat`, while it runs.
 
 ## API process limits
 

@@ -205,6 +205,22 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
   uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider
 ```
 
+Run only one pytest session at a time on a PostgreSQL server. Each session copies a template
+database of its own, but login roles belong to the whole server. Each test that lets a role log
+in sets a new password for it, which locks out another session that uses the role.
+
+The server must be a disposable one, because its own log can hold a login password the tests
+generated. With `log_statement = all` it logs bound parameters, and a role change that fails is
+logged with its `ALTER ROLE` statement.
+
+A session that is killed leaves its template database, `harborrag_acl_template_<worker>_<random>`,
+and the copies its running tests made, `harborrag_acl_<random>`. Recreate the server, or drop each
+one while no session runs:
+
+```sql
+DROP DATABASE "harborrag_acl_template_main_0123456789abcdef" WITH (FORCE);
+```
+
 In strict mode, a run of `-m acl` must also select at least one test of each layer: `unit`,
 `contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
 usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
@@ -378,7 +394,9 @@ The other tests carry the `e2e` and `acl` markers. `make acl-e2e` runs them seri
 `acl-gates` job keeps them on one worker through their `acl_postgres` group. Leave
 `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
 instances. The tests create databases and change login roles on the PostgreSQL server.
-They use a private Qdrant namespace and simulate outages by cutting local proxies.
+They use a private Qdrant namespace and simulate outages by cutting local proxies. While
+only the search login is cut, the admin and chat session routes still answer a cached key
+for one cache window, so the outage tests wait that long before they expect `503` there.
 
 ```bash
 export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'
@@ -392,8 +410,9 @@ Use an isolated development stack. [Reset the test tenants](#reset-the-test-tena
 first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
 `HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
 `HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
-from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
-differs from the 60-second default.
+from the checkout root. The suites cannot read the API's `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`,
+so they give each change of access 60 seconds to show, the longest that setting allows, plus a
+few seconds of margin. A stack that sets less needs no change here.
 
 ```bash
 unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
@@ -406,8 +425,13 @@ Strict mode treats those skips as failures. The demo changes grants and issues t
 keys. The suite records the existing IDs before each temporary write. If a response
 is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
 the `employees` source only if it is missing. If the admin API stays unreachable, reset the
-test tenants before rerunning. The stack retains audit history, the reusable user
-`demo.hr@example.com` and an answered chat session for `hr.user`.
+test tenants before rerunning. The stack retains the reusable user `demo.hr@example.com` and
+an answered chat session for `hr.user`.
+
+Every run, of the parity suite below too, also leaves the keys it issued, revoked, and the
+audit rows of its changes. No command deletes a revoked key or an audit row, and
+`harborrag acl canary-reset` only revokes keys. They stay for as long as the stack keeps its
+control database.
 
 **Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
 `make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:

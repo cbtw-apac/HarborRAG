@@ -11,6 +11,7 @@ from typing import cast
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent, event_prefix
+from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.ports.events import EventBusPort
 from harborrag_core.ports.source_freshness import SourceFreshnessReport
 from harborrag_engine.chat.scope import ControlPlaneConnectionCatalog
@@ -18,6 +19,7 @@ from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.failure_inbox import FailureInboxService
 from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_engine.ingestion.presenters import STATUS_NAMES, TERMINAL_STATES
+from harborrag_engine.security import AccessService
 from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositories
 from harborrag_runtime.config.connectors.importing import import_connectors_once
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -39,11 +41,7 @@ from ..control_plane.projects import ProjectService
 from ..control_plane.schedules import ConnectionScheduleService
 from ..control_plane.settings_import import SeedOutcome, SettingsImporter, seed_settings_once
 from ..control_plane.settings_service import SettingsService
-from ..control_plane.tenants import (
-    tenant_has_data,
-    tenants_with_data,
-    wildcard_tenant_has_rows,
-)
+from ..control_plane.tenants import hidden_rows, tenant_has_data, tenants_with_data
 from ..errors import failure_response
 from ..ingestion.client import PublicIngestionClientMixin
 from ..ingestion.connection_sources import ConnectionSourceInputBuilder
@@ -219,6 +217,21 @@ class AppService(
         )
 
     @property
+    def runtime_settings(self) -> RuntimeSettings:
+        """The runtime settings the service was composed from."""
+        return self._settings
+
+    def lend_access(self, access: AccessService) -> None:
+        """Check access in search and chat through ``access``, which its lender closes.
+
+        Without it, retrieval opens an access pool of its own.
+
+        Raises:
+            HarborInvariantError: Search or chat already built its runtime.
+        """
+        self._resources.lend_access(access)
+
+    @property
     def default_tenant_id(self) -> str:
         """Tenant ``HARBORRAG_TENANT_ID`` names, for callers that send no tenant."""
         return self._settings.tenant_id
@@ -360,9 +373,9 @@ class AppService(
         """List the tenants holding a project or a connection."""
         return await tenants_with_data(self._control_plane())
 
-    async def wildcard_tenant_has_rows(self) -> bool:
-        """Whether a project, connection, settings revision or ingestion is stored in ``*``."""
-        return await wildcard_tenant_has_rows(self._control_plane())
+    async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+        """Count the stored rows that no listing shows, by table."""
+        return await hidden_rows(self._control_plane())
 
     async def tenant_has_data(self, tenant_id: str) -> bool:
         """Whether the tenant holds a project, a connection or a saved settings revision."""

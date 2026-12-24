@@ -17,6 +17,7 @@ from doctor_test_support import project, reachable
 from harborrag_app.cli import invoke as cli_runner
 from harborrag_app.cli import main as cli
 from harborrag_app.cli.exit_codes import USAGE
+from harborrag_core.domain.hidden_rows import HiddenRows
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -208,8 +209,8 @@ def test_doctor_warns_about_rows_in_the_wildcard_tenant(
         async def tenants_with_data(self) -> list[str]:
             return ["acme"]
 
-        async def wildcard_tenant_has_rows(self) -> bool:
-            return True
+        async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+            return (HiddenRows("projects", wildcard=2), HiddenRows("ingestion_tasks", wildcard=1))
 
     monkeypatch.setattr(cli_runner, "runtime_app_service", _WildcardRows)
 
@@ -220,13 +221,61 @@ def test_doctor_warns_about_rows_in_the_wildcard_tenant(
     assert wildcard["status"] == "warn"
     assert wildcard["required"] is False
     assert WILDCARD_SECTION in wildcard["detail"]
+    assert "2 in projects, 1 in ingestion_tasks" in wildcard["detail"]
+    assert "unreadable rows" not in checks
     assert json.loads(output)["tenants"] == ["acme"]
 
 
-def test_doctor_keeps_the_tenants_it_read_when_the_wildcard_lookup_fails(
+def test_doctor_names_the_table_of_a_row_that_fails_validation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A failed lookup of tenant ``*`` is a warning of its own beside the tenant list.
+    """A row missing from its own tenant's listing gets a warning with its table and count.
+
+    Kills: the count read and dropped, which leaves one log line as the only trace; the row
+    reported as a wildcard row, whose instructions would delete nothing.
+    """
+
+    class _InvalidRows(MockAppService):
+        async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+            return (HiddenRows("sources", invalid=1),)
+
+    monkeypatch.setattr(cli_runner, "runtime_app_service", _InvalidRows)
+
+    code, checks, _ = _doctor(capsys)
+
+    unreadable = checks["unreadable rows"]
+    assert code == 0
+    assert unreadable["status"] == "warn"
+    assert unreadable["required"] is False
+    assert "1 in sources" in unreadable["detail"]
+    assert "wildcard tenant" not in checks
+
+
+def test_doctor_table_prints_the_hint_of_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The table tells the operator where to find the row, as the JSON report does.
+
+    Mutant killed: hints printed for failed checks only, which leaves a count and no way to
+    the row.
+    """
+
+    class _InvalidRows(MockAppService):
+        async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+            return (HiddenRows("sources", invalid=1),)
+
+    monkeypatch.setattr(cli_runner, "runtime_app_service", _InvalidRows)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    cli.main(["--no-color", "doctor", "-o", "table"])
+
+    assert "→ Look for 'fails validation'" in capsys.readouterr().out
+
+
+def test_doctor_keeps_the_tenants_it_read_when_the_hidden_row_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed lookup of hidden rows is a warning of its own beside the tenant list.
 
     Kills: one error handler for both reads, which drops the list and fails the report over
     an optional check; a failed lookup passed over, which reads as no such rows.
@@ -236,7 +285,7 @@ def test_doctor_keeps_the_tenants_it_read_when_the_wildcard_lookup_fails(
         async def tenants_with_data(self) -> list[str]:
             return ["acme"]
 
-        async def wildcard_tenant_has_rows(self) -> bool:
+        async def hidden_rows(self) -> tuple[HiddenRows, ...]:
             raise ConnectionError(LEAKED_VALUE)
 
     monkeypatch.setattr(cli_runner, "runtime_app_service", _LostLookup)
@@ -244,17 +293,17 @@ def test_doctor_keeps_the_tenants_it_read_when_the_wildcard_lookup_fails(
     code, checks, output = _doctor(capsys)
 
     assert code == 0
-    assert checks["wildcard tenant"]["status"] == "warn"
-    assert "could not be checked" in checks["wildcard tenant"]["detail"]
+    assert checks["hidden rows"]["status"] == "warn"
+    assert "could not be checked" in checks["hidden rows"]["detail"]
     assert json.loads(output)["tenants"] == ["acme"]
     assert LEAKED_VALUE not in output
 
 
-def test_doctor_has_no_wildcard_row_without_such_rows(capsys: pytest.CaptureFixture[str]) -> None:
-    """A control database without rows in ``*`` gives no warning."""
+def test_doctor_has_no_row_warning_without_hidden_rows(capsys: pytest.CaptureFixture[str]) -> None:
+    """A control database whose rows can all be listed gives no warning."""
     _, checks, _ = _doctor(capsys)
 
-    assert "wildcard tenant" not in checks
+    assert not {"wildcard tenant", "unreadable rows", "hidden rows"} & set(checks)
 
 
 def test_doctor_refuses_a_tenant_option(capsys: pytest.CaptureFixture[str]) -> None:

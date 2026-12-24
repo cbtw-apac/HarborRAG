@@ -562,12 +562,12 @@ class TransportFactory(Protocol):
 
 @dataclass(frozen=True)
 class E2eEndpoint:
-    """Where a target's clients send their requests, and how long the API caches a key.
+    """Where a target's clients send their requests, and how long the API may cache a key.
 
     Attributes:
         base_url: The API's base URL.
         transport: Builds the transport of each client.
-        cache_ttl: How long the API reuses a key's resolved context.
+        cache_ttl: The longest the API reuses a key's resolved context.
         burst_transport: Builds the transport of a client that is never held back;
             ``transport`` when ``None``.
     """

@@ -7,7 +7,7 @@ password, and so does each URL returned: never log or print one.
 
 Typical usage example:
 
-    template = await create_template_database(admin_url, "harborrag_acl_template_main")
+    template = await create_template_database(admin_url, "harborrag_acl_template_example")
     async with database_from_template(admin_url, template) as owner_url:
         search_url = await enable_search_login(owner_url)
 """

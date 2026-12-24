@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ports.events import EventBusPort
+from harborrag_engine.security import AccessService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.events import InProcessEventBus
 from harborrag_runtime.execution.gateway import (
@@ -30,6 +31,9 @@ from ..control_plane.schedule_models import ScheduleTimers
 from ..ingestion.connection_sources import SourcePreparation
 from ..ingestion.ports import PublicTaskStore, SourceInputBuilder
 
+if TYPE_CHECKING:
+    from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+
 type ClientFactory = Callable[
     [RuntimeSettings],
     Awaitable[IngestionGateway],
@@ -37,7 +41,8 @@ type ClientFactory = Callable[
 type ScheduleBackendFactory = Callable[[RuntimeSettings], Awaitable[ScheduleBackend]]
 type ScheduleTimersFactory = Callable[[RuntimeSettings], Awaitable[ScheduleTimers]]
 type GatewayDescriptionFactory = Callable[[RuntimeSettings], IngestionGatewayDescription]
-type RetrievalRuntimeFactory = Callable[[RuntimeSettings], HarborRAG]
+type RetrievalRuntimeFactory = Callable[[RuntimeSettings, AccessService | None], HarborRAG]
+"""Builds the SDK from settings and the access service to borrow, ``None`` to open one."""
 type EventBusFactory = Callable[[], EventBusPort]
 
 
@@ -88,8 +93,15 @@ class TaskRegistry(PublicTaskStore, Protocol):
 type TaskRegistryFactory = Callable[[RuntimeSettings], Awaitable[TaskRegistry]]
 
 
-def _retrieval_runtime(settings: RuntimeSettings) -> HarborRAG:
-    return HarborRAG(HarborRAGConfig(runtime=settings))
+def _retrieval_runtime(settings: RuntimeSettings, access: AccessService | None) -> HarborRAG:
+    """Build the SDK, whose retrieval connects on first use and imports its stores only then."""
+
+    async def connect(runtime_settings: RuntimeSettings) -> RuntimeRetrievalService:
+        from harborrag_runtime.retrieval.composition import connect_retrieval_service
+
+        return await connect_retrieval_service(runtime_settings, access=access)
+
+    return HarborRAG(HarborRAGConfig(runtime=settings), retrieval_factory=connect)
 
 
 async def _schedule_timers(settings: RuntimeSettings) -> ScheduleTimers:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import sys
 from collections.abc import AsyncIterator, Coroutine, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -279,19 +280,59 @@ def acl_sqlite_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
+def template_database_name(environ: Mapping[str, str] = os.environ) -> str:
+    """Return a new name for a session's template database, never the same twice.
+
+    Args:
+        environ: Where to read the xdist worker, which the name shows.
+
+    Returns:
+        The prefix every template has, the worker and a random suffix, within the 63 bytes
+        PostgreSQL keeps of a name.
+    """
+    worker = environ.get("PYTEST_XDIST_WORKER", "main")
+    return f"{_TEMPLATE_PREFIX}{worker}_{secrets.token_hex(8)}"
+
+
+def make_template_database(admin_url: str, name: str) -> None:
+    """Create the template ``name``, dropping what was made of it when that fails.
+
+    The failure is raised either way. A drop that fails too only adds a note to it, so the
+    report ends with the first cause.
+    """
+    from harborrag_runtime.testing.acl_postgres import create_template_database, drop_database
+
+    try:
+        run_on_own_loop(create_template_database(admin_url, name))
+    except BaseException as failure:
+        try:
+            run_on_own_loop(drop_database(admin_url, name))
+        except Exception as drop_failure:
+            failure.add_note(f"dropping {name} failed too: {type(drop_failure).__name__}")
+        raise
+
+
 @pytest.fixture(scope="session")
 def acl_postgres_template(acl_postgres_admin_url: sa.URL) -> Iterator[str]:
     """Yield the name of a database migrated to head once per session, which tests copy.
 
-    Every package's tests share it, one per xdist worker, and it is dropped after the session.
+    Every package's tests share it, one per xdist worker, and it is dropped after the
+    session. Its name is random, so no other session on the server drops it.
+
+    That does not make two sessions on one server safe. Login roles belong to the whole
+    server, and each test that lets the search login in sets a new password, which locks
+    another session out of the URL it holds. Run one session that uses the logins per server.
+    A session that is killed leaves its template behind on the disposable server.
     """
-    from harborrag_runtime.testing.acl_postgres import create_template_database, drop_database
+    from harborrag_runtime.testing.acl_postgres import drop_database
 
     admin_url = acl_postgres_admin_url.render_as_string(hide_password=False)
-    name = f"{_TEMPLATE_PREFIX}{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
-    run_on_own_loop(create_template_database(admin_url, name))
-    yield name
-    run_on_own_loop(drop_database(admin_url, name))
+    name = template_database_name()
+    make_template_database(admin_url, name)
+    try:
+        yield name
+    finally:
+        run_on_own_loop(drop_database(admin_url, name))
 
 
 @pytest_asyncio.fixture
