@@ -35,6 +35,14 @@ class ConfluenceClient(Protocol):
     ) -> dict[str, Any]:
         """Return a decoded Confluence response object."""
 
+    def get_json_v2(
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Return a decoded Confluence API v2 response object."""
+
     def download_bytes(self, url: str, *, max_bytes: int | None = None) -> bytes | None:
         """Download bytes from a trusted Confluence URL."""
 
@@ -89,6 +97,24 @@ class _RequestsConfluenceClient(AtlassianRestClient[ConfluenceSpaceConfig]):
             params=params,
         )
 
+    def get_json_v2(
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """GET a Confluence API v2 endpoint and decode its JSON body.
+
+        Cloud retired several v1 ``content/*`` endpoints (410 Gone); their v2
+        replacements live under a different path prefix.
+        """
+        return self._json_response(
+            "GET",
+            self._api_url_v2(endpoint),
+            endpoint,
+            params=params,
+        )
+
     def download_bytes(self, url: str, *, max_bytes: int | None = None) -> bytes | None:
         """Download attachment bytes only from the configured Confluence origin."""
         return self._download_bytes(
@@ -100,3 +126,7 @@ class _RequestsConfluenceClient(AtlassianRestClient[ConfluenceSpaceConfig]):
     def _api_url(self, endpoint: str) -> str:
         """Build a Confluence REST API URL from a relative endpoint."""
         return f"{self.base_url}/rest/api/{endpoint.lstrip('/')}"
+
+    def _api_url_v2(self, endpoint: str) -> str:
+        """Build a Confluence API v2 URL from a relative endpoint."""
+        return f"{self.base_url}/api/v2/{endpoint.lstrip('/')}"
