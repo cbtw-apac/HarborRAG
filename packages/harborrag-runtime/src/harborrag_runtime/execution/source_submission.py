@@ -18,6 +18,7 @@ from hashlib import sha256
 
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
+from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion.connections import ResolvedConnection
@@ -42,12 +43,14 @@ class SourceSubmissionDefaults:
     document_concurrency: int = 8
 
 
-def prepare_source_submission(
+def prepare_source_submission(  # noqa: PLR0913
     settings: RuntimeSettings,
     submission: SourceSubmission,
     *,
     connection: ResolvedConnection,
     defaults: SourceSubmissionDefaults = SourceSubmissionDefaults(),
+    chunking_config: ChunkingConfig | None = None,
+    chunking_strategies: tuple[ChunkStrategy, ...] = (),
 ) -> PreparedSourceSubmission:
     """Turn a resolved connection and a submission into a provider-neutral run input.
 
@@ -76,7 +79,12 @@ def prepare_source_submission(
         query=_without_empty_query_fields(submission.query, connection.spec.query_fields),
     )
     run_settings = connection.run_settings
-    processing = build_processing_profile(settings, run_settings=run_settings)
+    processing = build_processing_profile(
+        settings,
+        chunking_config=chunking_config,
+        chunking_strategies=chunking_strategies,
+        run_settings=run_settings,
+    )
     batch_size = (
         submission.batch_size
         if submission.batch_size is not None

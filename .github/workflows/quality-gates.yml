@@ -69,6 +69,7 @@ jobs:
       #   `transformers serve`.
       #   REMOVE when litellm and Docling are upgraded so uv.lock reaches
       #   transformers>=5.25.0.
+      - name: Audit locked Python dependencies
         run: |
           uv export --frozen --all-packages --all-extras --no-dev \
             --no-emit-workspace --no-hashes --quiet \

@@ -130,6 +130,7 @@ def _planned_document() -> SimpleNamespace:
         connector_name="jira-main",
         configuration_fingerprint="config-v1",
         source_identity=SimpleNamespace(connector_type=connector_type),
+        processing=None,
         run_settings=None,
     )
     return SimpleNamespace(document_id="doc-1", request=request)

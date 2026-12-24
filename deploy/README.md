@@ -20,9 +20,10 @@ which environment file, and what a production deployment still needs are in
 
 ## Add a local Grafana dashboard
 
-Put exported dashboard JSON in `deploy/grafana/dashboards/`. The monitoring Compose file
-mounts the directory read-only at `/var/lib/grafana/dashboards`. Grafana loads the files
-into the **HarborRAG** folder using `grafana/provisioning/dashboards/dashboards.yml`.
+Put exported dashboard JSON in the `online/`, `offline/` or `shared/` subfolder of
+`deploy/grafana/dashboards/`. The monitoring Compose file mounts the directory read-only at
+`/var/lib/grafana/dashboards`. Grafana loads each subfolder into the folder of the same name,
+**Online**, **Offline** or **Shared**, using `grafana/provisioning/dashboards/dashboards.yml`.
 See [Run the monitoring stack](../docs/developers/deployment/README.md#run-the-monitoring-stack).
 
 ## Run the API as exactly one process
@@ -55,9 +56,9 @@ replicas already run independently, instead of the API.
 
 The API, CLI, MCP and worker images, and the GPU worker image, start from
 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`; the Explorer MCP UI image builds on the MCP
-image. The base must stay a glibc (Debian) image: the locked `temporalio`, PyTorch,
-TorchVision and ONNX Runtime releases publish manylinux wheels only, so the musl (Alpine)
-variants cannot be used. uv ships in the base image, so nothing installs it with pip.
+image. The base must stay a glibc (Debian) image: the locked PyTorch, TorchVision and ONNX
+Runtime releases publish manylinux wheels only, so the musl (Alpine) variants cannot be used.
+uv ships in the base image, so nothing installs it with pip.
 
 `tests/test_release_images_use_lock.py` checks that the API, CLI, MCP and worker images share
 this base and install their dependencies from the frozen lock. The tag floats, so uv and

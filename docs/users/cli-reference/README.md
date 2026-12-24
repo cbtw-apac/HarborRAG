@@ -75,10 +75,10 @@ CLI's process without Temporal, for development.
   A `CONNECTION_ID` that breaks the ID rules, such as `Bad_ID!`, is
   `422 validation_error` on `connection_id`, exit 2, before any lookup, as over HTTP.
 
-- `create` sends `If-None-Match: *`, so it fails with `412` when the resource exists.
-  `update` reads the current `ETag` and sends it as `If-Match`, so it fails with `412`
-  when someone changed the resource in between; `--if-match ETAG` pins one you read
-  earlier.
+- `create` sends `If-None-Match: *`, so it fails with `412` when the project or
+  connection exists, and with `409 already_exists` when the schedule does. `update` reads
+  the current `ETag` and sends it as `If-Match`, so it fails with `412` when someone
+  changed the resource in between; `--if-match ETAG` pins one you read earlier.
 - `projects update` and `connections update` replace the body, as the `PUT` does. A
   project field you leave out is cleared, so pass `--project-name` on every update.
 - Lists take `--limit` (1 to 100, default 20) and `--cursor` like HTTP. `--all` follows
@@ -162,8 +162,8 @@ Without a terminal on stdin the command stops instead, with exit 2:
 script that means to create the tenant. Answering no exits 1. This check runs only in
 the CLI; the HTTP contract does not change.
 
-`projects delete` and `connections delete` ask too, before they remove anything, and
-need `--yes` without a terminal; without it the command stops with exit 2.
+`projects delete`, `connections delete` and `schedules delete` ask too, before they remove
+anything, and need `--yes` without a terminal; without it the command stops with exit 2.
 
 ## Read the output
 
@@ -293,19 +293,22 @@ uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. F
 `env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
 `HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, the last as the default
 tenant described under [Global options](#global-options). It does not read
-`env/.env.temporal`. An exported variable always wins over a file.
+`env/.env.temporal`. An exported variable always wins over a file. `auth keys` reads two
+more values: it builds the control database URL from the `POSTGRES_*` lines of
+`env/.env.database`, and takes `HARBORRAG_ENV` from `env/.env.api`.
 
-A command that writes refuses the checkout's local SQLite control database (the
-database that stores projects, connections and runs), exits 1 and names the fix. That
-covers `projects create`, `update` and `delete`; `connections create`, `update` and
-`delete`; every `ingestions` command that starts or changes a run; `failures retry`;
-`settings set` without `--dry-run`; and `settings import --apply`. `settings export`
-only reads the database, so it runs there too, with or without `--file`.
-To point the CLI at the stack's Postgres, uncomment the `HARBORRAG_CONTROL_DB_URL` line
-in `env/.env.database` (the template is `env-example/.env.database.example`), or export
-the variable. The CLI then also takes `HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file,
-and every command migrates that database, so rebuild the images after each pull before
-you run a command:
+A command that writes refuses the checkout's local SQLite control database (the database
+that stores projects, connections and runs), exits 1 and names the fix. That covers
+`projects create`, `update` and `delete`; `connections create`, `update` and `delete`;
+every `ingestions` command that starts or changes a run; `failures retry`; every
+`schedules` command except `list` and `get`; `settings set` without `--dry-run`; and
+`settings import --apply`. `settings export` only reads the database, so it runs there
+too, with or without `--file`. To point the CLI at the stack's Postgres, uncomment the
+`HARBORRAG_CONTROL_DB_URL` line in `env/.env.database` (the template is
+`env-example/.env.database.example`). The CLI then also takes
+`HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file. If you export the URL instead, export
+that key too. Every command migrates that database, so rebuild the images after each pull
+before you run a command:
 
 ```bash
 scripts/deployment/dev.sh up --build
@@ -314,14 +317,14 @@ scripts/deployment/dev.sh up --build
 ### Choose the project directory
 
 A project directory holds a `harborrag.yaml` file from an earlier HarborRAG release. The
-CLI still runs such a directory, before it looks for a checkout. Name it with the global
-`--project DIR` (or `HARBORRAG_PROJECT`); without either, the CLI walks up from the
-current directory to the nearest `harborrag.yaml` and runs from there. When that is not
-the current directory and stderr is a terminal, it prints
-`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when
-you own it and it is not world-writable (the same rule as git's `safe.directory`), so a
-marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your
-run; `--project` is the explicit opt-in.
+CLI still runs such a directory. Name it with the global `--project DIR` (or
+`HARBORRAG_PROJECT`); without either, the CLI walks up from the current directory to the
+nearest `harborrag.yaml` or checkout, whichever is closer. When that is a project
+directory other than the current directory and stderr is a terminal, it prints
+`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when you
+own it and it is not world-writable (the same rule as git's `safe.directory`), so a
+marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your run;
+`--project` is the explicit opt-in.
 
 In a project directory, settings are read in this order of precedence: shell
 environment, then the project `.env`, then `runtime:` in `harborrag.yaml`, then
@@ -506,16 +509,16 @@ its numbered citations; `-o json` prints the completion body.
 
 The CLI reads the corpus mode from the API's env file, so it answers from the same
 documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`. From a checkout the CLI reads exactly
-those two lines of `env/.env.api` (the file named by `API_ENV_FILE` when you set it),
-plus the `HARBORRAG_TENANT_ID` line as its default tenant, and nothing else in that
-file. An exported variable outranks the file. With `*` every tenant reads its whole
+`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*`.
+From a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
+by `API_ENV_FILE` when you set it), plus the `HARBORRAG_TENANT_ID` line as its default
+tenant. An exported variable outranks the file. With `*` every tenant reads its whole
 corpus; with one tenant named instead, only that tenant does and any other stays on
-`source_acl`, where a caller with no source permissions gets no sources. To return
-every tenant to `source_acl`, remove both lines and restart the API. An `env/.env.api` created from an older template has
-neither line: add them, then restart the API. `harborrag doctor` shows the
-`corpus mode` for the tenant the CLI acts in.
+`source_acl`, where a caller with no source permissions gets no sources. To return every
+tenant to `source_acl`, remove both lines and run `scripts/deployment/dev.sh api`, which
+recreates the container; a restart keeps the old values. An `env/.env.api` created from
+an older template has neither line: add them, then run the same command.
+`harborrag doctor` shows the `corpus mode` for the tenant the CLI acts in.
 
 Ask:
 
@@ -544,8 +547,8 @@ uv run harborrag doctor
 - the connector, parser and model catalogs and the chunking policy;
 - `HARBORRAG_LOCAL_SOURCE_ROOT`, the folder `local_file` connections must stay inside,
   and the URL and credential variables of enabled remote connectors;
-- the control plane, Postgres, Temporal, Qdrant, the graph database and the object
-  store, with the same checks as `/readyz`.
+- Postgres, Temporal, Qdrant and the graph database, with the same checks as `/readyz`;
+- the control plane and the object store, which `/readyz` does not check.
 
 It ends with the tenants that hold data. Trimmed, in a terminal:
 
@@ -573,10 +576,10 @@ What to expect from a checkout:
 - The `source path` line reads `HARBORRAG_LOCAL_SOURCE_ROOT` the way `local_file`
   connections do. While it is unset the line warns: the CLI and `connectors.yaml` accept
   any path, but the API refuses every `local_file` connection until the variable is set.
-  The hint names where to set it, in the API and worker environment and, for the CLI, on
-  its line in `env/.env.database`. When it names a directory that does not exist on this
-  machine, for example `/data/sources`, which only the containers have, the line also
-  warns, because the API and workers resolve it in their own filesystem.
+  With `-o json`, its hint names where to set it, in the API and worker environment and,
+  for the CLI, on its line in `env/.env.database`. When it names a directory that does
+  not exist on this machine, for example `/data/sources`, which only the containers have,
+  the line also warns, because the API and workers resolve it in their own filesystem.
 - The `corpus mode` line names the mode chat uses for the tenant the command acts in. It
   is `ok` for `tenant_shared` and warns for `source_acl`, where chat reads only the sources
   the caller has permissions for. See [Ask a grounded question](#ask-a-grounded-question).
@@ -584,8 +587,8 @@ What to expect from a checkout:
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.
 - The `connector credentials` line warns, and names the connectors, while an enabled
-  remote connector has blank variables. Its hint lists the blank variable names per
-  connector, never their values. The shipped catalog enables three, so a fresh
+  remote connector has blank variables. With `-o json`, its hint lists the blank variable
+  names per connector, never their values. The shipped catalog enables three, so a fresh
   checkout warns until you fill in `env/.env.connector` or set `enabled: false` on the
   connectors you do not use in `config/sources/connectors.yaml`. It does not fail
   `doctor`.

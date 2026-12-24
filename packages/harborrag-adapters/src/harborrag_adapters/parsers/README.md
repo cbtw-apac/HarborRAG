@@ -130,7 +130,7 @@ Inside this folder:
   and `engine.py` integrates only that engine and converts its output. A larger engine
   keeps helper modules beside them, such as `pdf/engines/docling/utils.py`. The family's
   router receives the engine through dependency injection.
-- An engine's `config.py` checks its option values with the rules in
+- An engine's `config.py` should check its option values with the rules in
   `common/option_rules.py`, so the YAML catalog loader can run the checks without
   importing the engine's library.
 - Move behaviour into `common/` only once at least two families use it. PDF page

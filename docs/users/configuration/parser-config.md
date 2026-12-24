@@ -61,8 +61,9 @@ or obfuscated files. Legacy 8-bit Vietnamese font text (TCVN3/ABC, VNI) is extra
 stored (Latin-1 look-alikes), not converted to Unicode. Content decides the parser: a
 `.doc`/`.ppt` that is really DOCX/PPTX goes to that engine; one that is really RTF,
 HTML or MHTML is rejected. `.doc` table cells ignore table formatting, so empty cells
-can shift a column. Templates (`.dot`, `.pot`) route here only by media type; those
-suffixes otherwise reach the plain-text parser (Graphviz, gettext).
+can shift a column. Templates (`.dot`, `.pot`) route here only by media type. With media
+type `text/plain` those suffixes reach the plain-text parser (Graphviz, gettext); otherwise
+they are unsupported.
 
 ## PDFs
 
