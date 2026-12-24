@@ -9,6 +9,7 @@ from harborrag_adapters.connectors.github.repository_paths import (
     commit_endpoint,
     content_endpoint,
     file_extension,
+    github_blob_url,
     normalize_repo_path,
     parse_github_repository_url,
     path_in_scope,
@@ -140,3 +141,21 @@ def test_path_in_scope_non_recursive_nested_path_returns_false() -> None:
 def test_path_matches_query_plain_pattern_matches_substring() -> None:
     assert path_matches_query("src/app.py", "app") is True
     assert path_matches_query("src/app.py", "missing") is False
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected_ref"),
+    [
+        pytest.param("main", "main", id="plain"),
+        pytest.param("feat/x", "feat/x", id="slash-kept"),
+        pytest.param("fix#12", "fix%2312", id="hash"),
+        pytest.param("what?now", "what%3Fnow", id="question-mark"),
+    ],
+)
+def test_github_blob_url_ref_stays_in_path(ref: str, expected_ref: str) -> None:
+    """A ref with ``#`` or ``?`` is encoded so it is not read as a fragment or query."""
+    url = github_blob_url(
+        web_url="https://github.com", owner="acme", repo="docs", ref=ref, path="guide.md"
+    )
+
+    assert url == f"https://github.com/acme/docs/blob/{expected_ref}/guide.md"
