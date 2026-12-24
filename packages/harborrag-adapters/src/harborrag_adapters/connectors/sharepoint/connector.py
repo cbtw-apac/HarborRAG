@@ -46,6 +46,7 @@ from .drive_paths import (
     is_drive_file,
     is_within_drive_path,
     item_mime_type,
+    item_name,
     stored_payload,
 )
 from .mappers import (
@@ -444,13 +445,19 @@ class SharePointConnector(BaseConnector):
             drive=drive,
             checksum=hashlib.sha256(content).hexdigest(),
         )
+        # The parser routes by the file name first and the MIME type second.
+        # Neither the webUrl nor Graph's mimeType is reliable for that: Office
+        # files open through `_layouts/15/Doc.aspx?...`, and Graph reports a
+        # `.csv` as `application/vnd.ms-excel`, which alone routes CSV bytes to
+        # the Excel engine. The drive item's own name carries the real suffix.
+        document_metadata = {**metadata.to_dict(), "filename": item_name(item)}
 
         return RawDocument(
             id=record.id,
             source=str(item.get("webUrl") or item_id),
             content=content,
             content_type=item_mime_type(item),
-            metadata=metadata.to_dict(),
+            metadata=document_metadata,
             raw=stored_payload(item),
         )
 
