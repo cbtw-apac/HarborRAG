@@ -149,6 +149,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         are judged alone.
         """
         self._ensure_connected()
+        self._attachment_skips.clear()
         query = query or ConnectorQuery()
         content_ids = self._content_ids_from_query(query)
         yielded = 0
@@ -208,6 +209,8 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
     ) -> ConnectorPage:
         """Use Confluence's Cloud cursor or Data Center offset directly."""
         self._ensure_connected()
+        if cursor is None:
+            self._attachment_skips.clear()
         query = query or ConnectorQuery()
         if self._content_ids_from_query(query):
             page = super().discover_page(query, cursor=cursor, page_size=page_size)

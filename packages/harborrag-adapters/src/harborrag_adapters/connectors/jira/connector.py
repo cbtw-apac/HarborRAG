@@ -156,6 +156,7 @@ class JiraConnector(BaseConnector):
     def discover(self, query: ConnectorQuery | None = None) -> Iterator[SourceRecord]:
         """Search JIRA issues or materialize explicitly requested issue keys."""
         self._ensure_connected()
+        self._attachment_skips.clear()
         query = query or ConnectorQuery()
         issue_keys = issue_keys_from_query(query)
         yielded = 0
@@ -203,6 +204,8 @@ class JiraConnector(BaseConnector):
     ) -> ConnectorPage:
         """Use Jira's native page token or offset without replaying prior pages."""
         self._ensure_connected()
+        if cursor is None:
+            self._attachment_skips.clear()
         query = query or ConnectorQuery()
         if issue_keys_from_query(query):
             page = super().discover_page(query, cursor=cursor, page_size=page_size)
