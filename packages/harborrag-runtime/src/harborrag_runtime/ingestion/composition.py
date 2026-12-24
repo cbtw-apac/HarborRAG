@@ -119,6 +119,8 @@ class IngestionRuntime:
     resource_targets: Mapping[str, str] = field(default_factory=dict)
     resource_hints: Mapping[str, str] = field(default_factory=dict)
     config: CachedConfigProvider | None = None
+    chunking_config: ChunkingConfig | None = None
+    chunking_strategies: tuple[ChunkStrategy, ...] = ()
     _started: bool = field(default=False, init=False)
 
     async def start(self) -> None:

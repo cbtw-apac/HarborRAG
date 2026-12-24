@@ -102,7 +102,10 @@ def _runtime() -> Any:
             preparation=SimpleNamespace(parse_and_normalize=_parsed, **stages),
             projections=SimpleNamespace(**stages),
         ),
-        sources=SimpleNamespace(retry_one=_retried),
+        sources=SimpleNamespace(
+            retry_one=_retried,
+            require_expected_processing=lambda *args, **kwargs: None,
+        ),
     )
 
 
@@ -117,7 +120,11 @@ async def test_document_activity_heartbeats_before_its_plan_lookup(
     async def plan_lookup(request: object) -> object:
         del request
         heartbeats_at_lookup.append(len(heartbeats))
-        return SimpleNamespace(request=SimpleNamespace(configuration_fingerprint="config-v1"))
+        return SimpleNamespace(
+            request=SimpleNamespace(
+                configuration_fingerprint="config-v1", processing=None, run_settings=None
+            )
+        )
 
     activities = IngestionActivities(cast(Any, _runtime()))
     activities._observability = cast(Any, _Observability())
