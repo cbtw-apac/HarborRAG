@@ -7,8 +7,10 @@ from typing import Any
 import pytest
 from confluence_test_helpers import (
     CLOUD_BASE,
+    CloudItemOptions,
     CloudPageOptions,
     FakeConfluenceClient,
+    add_cloud_blogpost,
     add_cloud_page,
     cloud_config,
     dc_config,
@@ -19,6 +21,7 @@ from harborrag_adapters.connectors.confluence.normalization import (
     ConfluencePageInput,
     ConfluencePageNormalizer,
 )
+from harborrag_adapters.connectors.exceptions import FetchError
 
 pytestmark = pytest.mark.unit
 
@@ -105,15 +108,81 @@ def test_dc_requests_contributor_expansion_and_never_infers_ownership() -> None:
     assert page.owner is None
 
 
-def test_cloud_v2_page_has_no_contributor_data() -> None:
-    """Cloud's v2 page endpoint carries no equivalent of v1's
-    history.contributors, so contributors degrade to unset."""
+def test_cloud_page_contributors_come_from_every_version() -> None:
+    """Cloud v2 has no contributor field, so each distinct version author counts once."""
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Runbook")
+    client.add_user("alice-1", "Alice")
+    client.add_user("bob-1", "Bob")
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(version_number=4))
+    client.add(
+        "v2:pages/1/versions",
+        {
+            "results": [{"authorId": "alice-1"}, {"authorId": "bob-1"}],
+            "_links": {"next": "/wiki/api/v2/pages/1/versions?cursor=tok"},
+        },
+        {"results": [{"authorId": "alice-1"}, {"authorId": None}], "_links": {}},
+    )
     api = ConfluenceContentAPI(client, cloud_config())
+
+    page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
+
+    assert page.contributors == ("Alice", "Bob")
+    assert [params for endpoint, params in client.calls if endpoint == "v2:pages/1/versions"] == [
+        {"sort": "modified-date", "limit": 250},
+        {"sort": "modified-date", "limit": 250, "cursor": "tok"},
+    ]
+
+
+def test_cloud_contributor_whose_lookup_fails_is_asked_for_once() -> None:
+    """Failed lookups are not cached, so repeated versions must not repeat the request."""
+    client = FakeConfluenceClient()
+    client.add_user_error("alice-1", FetchError("unavailable", status_code=503))
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(version_number=3))
+    client.add("v2:pages/1/versions", {"results": [{"authorId": "alice-1"}] * 3})
+    api = ConfluenceContentAPI(client, cloud_config())
+
     page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
 
     assert page.contributors == ()
+    assert len([endpoint for endpoint, _ in client.calls if endpoint == "user"]) == 1
+
+
+def test_cloud_blog_post_contributors_come_from_blog_post_versions() -> None:
+    """Blog posts keep their versions under their own endpoint."""
+    client = FakeConfluenceClient()
+    client.add_user("alice-1", "Alice")
+    add_cloud_blogpost(client, "1", "Weekly Update", CloudItemOptions(version_number=2))
+    client.add("v2:blogposts/1/versions", {"results": [{"authorId": "alice-1"}]})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
+
+    assert page.contributors == ("Alice",)
+
+
+def test_cloud_unedited_page_names_its_author_without_reading_versions() -> None:
+    """The page response already carries the author of its only version."""
+    client = FakeConfluenceClient()
+    client.add_user("alice-1", "Alice")
+    add_cloud_page(client, "1", "Runbook")
+    client.responses["v2:pages/1"][0]["version"]["authorId"] = "alice-1"
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
+
+    assert page.contributors == ("Alice",)
+    assert all(endpoint != "v2:pages/1/versions" for endpoint, _ in client.calls)
+
+
+def test_cloud_descriptor_does_not_read_versions() -> None:
+    """Discovery never uses contributors, so it must not pay a request for them."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(version_number=4))
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    api.get_content_descriptor("1")
+
+    assert all(endpoint != "v2:pages/1/versions" for endpoint, _ in client.calls)
 
 
 def test_cloud_v2_page_resolves_current_owner_display_name() -> None:

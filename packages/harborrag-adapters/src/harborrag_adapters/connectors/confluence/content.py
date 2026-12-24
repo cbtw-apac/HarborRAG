@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
-from harborrag_adapters.connectors.exceptions import FetchError, ItemNotFoundError
+from harborrag_adapters.connectors.exceptions import (
+    AuthorizationError,
+    FetchError,
+    ItemNotFoundError,
+)
 from harborrag_adapters.connectors.policies.validation import truncate_with_limit
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
@@ -32,6 +36,12 @@ _CLOUD_KIND_ENDPOINTS = {"page": "pages", "blogpost": "blogposts"}
 # cursor continuation -- unlike every other v2 list endpoint here, there is no
 # way to fetch an ancestor chain deeper than this in one connector.
 _CLOUD_ANCESTORS_LIMIT = 250
+
+_CLOUD_VERSIONS_LIMIT = 250
+"""Atlassian's documented maximum page size for the v2 versions endpoints."""
+
+_EMPTY_ADF = '{"type": "doc", "version": 1, "content": []}'
+"""The ADF document of a page that has a title and no text."""
 
 
 class ConfluenceContentAPI:
@@ -280,6 +290,9 @@ class ConfluenceContentAPI:
         (the same family as ``user/current``, already used for the
         credential check in ``connect()``), so it isn't affected by Cloud's
         v1 content API retirement.
+
+        An unknown account, or a token that may not read users, is a completed
+        answer: it is cached as nameless and the page still loads.
         """
         resolved_id = str(account_id or "").strip()
         if not resolved_id:
@@ -288,8 +301,7 @@ class ConfluenceContentAPI:
             return self._cloud_display_names[resolved_id]
         try:
             response = self.client.get_json("user", params={"accountId": resolved_id})
-        except ItemNotFoundError:
-            # A confirmed answer (no such account) -- caching it is correct.
+        except (ItemNotFoundError, AuthorizationError):
             self._cloud_display_names[resolved_id] = None
             return None
         except FetchError:
@@ -324,7 +336,7 @@ class ConfluenceContentAPI:
             cursor = extract_cursor(next_url)
             if not cursor:
                 return
-            next_params = {**(params or {}), "cursor": cursor, "limit": self.config.page_size}
+            next_params = {**next_params, "cursor": cursor}
 
     def _collect_v2[T](
         self,
@@ -457,10 +469,9 @@ class ConfluenceContentAPI:
         posts have no ancestors or children. ``history.createdDate`` survives
         (v2's ``createdAt``), and the creator/latest-editor/current-owner
         display names are resolved from v2's ``authorId``/``version.authorId``/
-        ``ownerId`` account IDs via ``_resolve_display_name`` -- but
-        contributor display names don't survive, since v2 carries no
-        equivalent of v1's ``history.contributors``, and callers already
-        tolerate a page with no contributors.
+        ``ownerId`` account IDs via ``_resolve_display_name``. Contributors
+        come from the version history, and only when ``with_body`` is true:
+        discovery never reads them.
         """
         params = {"body-format": "storage"} if with_body else None
         kind, item = self._resolve_cloud_content(content_id, params=params)
@@ -471,17 +482,15 @@ class ConfluenceContentAPI:
             # summary/descriptor paths (explicit-ID discovery, ``describe()``)
             # never look at it, so fully paginating it there would be pure
             # waste, one request per page of children, for every discovered ID.
-            children = (
-                list(self._paginate_v2(f"{kind_endpoint}/{content_id}/children"))
-                if with_body
-                else []
-            )
+            children = list(self._child_pages(content_id)) if with_body else []
         else:
             ancestors = []
             children = []
         labels = list(self._paginate_v2(f"{kind_endpoint}/{content_id}/labels"))
         version = item.get("version") or {}
-        body = item.get("body") or {}
+        contributors = (
+            self._cloud_contributors(kind_endpoint, content_id, version) if with_body else []
+        )
         return {
             "id": str(item.get("id") or content_id),
             "type": kind,
@@ -505,15 +514,36 @@ class ConfluenceContentAPI:
                 "createdDate": item.get("createdAt"),
                 "createdBy": self._author_block(item.get("authorId")),
                 "ownedBy": self._author_block(item.get("ownerId")),
+                "contributors": {"publishers": {"users": contributors}},
             },
             "ancestors": [_v1_page_ref(ancestor) for ancestor in ancestors],
             "children": {"page": {"results": [_v1_page_ref(child) for child in children]}},
-            "body": (
-                {"storage": {"value": body.get("storage", {}).get("value", "")}}
-                if with_body
-                else {}
-            ),
+            "body": _v1_page_body(item.get("body") or {}) if with_body else {},
         }
+
+    def _cloud_contributors(
+        self,
+        kind_endpoint: str,
+        content_id: str,
+        version: dict[str, Any],
+    ) -> list[dict[str, str]]:
+        """Return each distinct version author of a page or blog post, oldest first.
+
+        v2 has no equivalent of v1's ``history.contributors``, but every
+        version names its author. Content still at its first version is
+        answered from ``version`` without a request. Accounts are deduplicated
+        before the name lookup, which does not cache transient failures.
+        """
+        versions: Iterable[dict[str, Any]] = (
+            [version]
+            if version.get("number") == 1
+            else self._paginate_v2(
+                f"{kind_endpoint}/{content_id}/versions",
+                params={"sort": "modified-date", "limit": _CLOUD_VERSIONS_LIMIT},
+            )
+        )
+        account_ids = dict.fromkeys(str(entry.get("authorId") or "") for entry in versions)
+        return [self._author_block(account_id) for account_id in account_ids]
 
     def _fetch_comments_v2(self, content_id: str) -> list[dict[str, Any]]:
         """Fetch footer and inline comments and their replies via v2, shimmed to the v1 shape."""
@@ -561,7 +591,8 @@ class ConfluenceContentAPI:
         edited one, both come from the comment's first version instead,
         fetched separately via ``.../versions`` -- sorted oldest first by
         default, so ``limit=1`` gets it without walking the whole edit
-        history.
+        history. A comment deleted before that request keeps the returned
+        version's author and time.
         """
         version = comment.get("version") or {}
         version_number = version.get("number")
@@ -570,10 +601,13 @@ class ConfluenceContentAPI:
         comment_id = str(comment.get("id") or "")
         if not comment_id:
             return version.get("authorId"), version.get("createdAt")
-        response = self.client.get_json_v2(
-            f"{reply_prefix}/{comment_id}/versions",
-            params={"limit": 1},
-        )
+        try:
+            response = self.client.get_json_v2(
+                f"{reply_prefix}/{comment_id}/versions",
+                params={"limit": 1},
+            )
+        except ItemNotFoundError:
+            return version.get("authorId"), version.get("createdAt")
         results = response.get("results") or []
         if results:
             first_version = results[0]
@@ -605,12 +639,17 @@ class ConfluenceContentAPI:
             yield comment
             comment_id = comment.get("id")
             if comment_id:
-                stack.append(
-                    self._paginate_v2(
-                        f"{reply_prefix}/{comment_id}/children",
-                        params={"body-format": "storage"},
-                    )
-                )
+                stack.append(self._replies(reply_prefix, comment_id))
+
+    def _replies(self, reply_prefix: str, comment_id: str) -> Iterator[dict[str, Any]]:
+        """Yield a comment's direct replies, or none when it was deleted during the load."""
+        try:
+            yield from self._paginate_v2(
+                f"{reply_prefix}/{comment_id}/children",
+                params={"body-format": "storage"},
+            )
+        except ItemNotFoundError:
+            return
 
     def with_children(
         self,
@@ -697,10 +736,15 @@ class ConfluenceContentAPI:
         the real discovery path: every ID this walks was already recorded
         (and so already kind-resolved) before being handed back for its own
         children.
+
+        v2 lists archived children next to current ones and has no filter for
+        them, so they are dropped here.
         """
         if self._is_cloud():
             if self._cloud_kind_endpoint(parent_id) == _CLOUD_KIND_ENDPOINTS["page"]:
-                yield from self._paginate_v2(f"pages/{parent_id}/children")
+                for child in self._paginate_v2(f"pages/{parent_id}/children"):
+                    if child.get("status", "current") == "current":
+                        yield child
             return
         while True:
             response = self.client.get_json(
@@ -759,6 +803,18 @@ def _v1_page_ref(item: dict[str, Any]) -> dict[str, Any]:
         "title": item.get("title") or "",
         "type": item.get("type", "page"),
     }
+
+
+def _v1_page_body(body: dict[str, Any]) -> dict[str, Any]:
+    """Shim a v2 body into the v1 shape, with an empty ADF document for a page without text.
+
+    The normalizer rejects a blank storage body but accepts an empty ADF one.
+    A response with no storage value is incomplete, so it stays blank and is rejected.
+    """
+    storage = body.get("storage", {}).get("value")
+    if isinstance(storage, str) and not storage.strip():
+        return {"atlas_doc_format": {"value": _EMPTY_ADF}}
+    return {"storage": {"value": storage or ""}}
 
 
 def _v1_attachment_from_v2(attachment: dict[str, Any]) -> dict[str, Any]:

@@ -9,6 +9,7 @@ get their own set of tests further down.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import pytest
 from confluence_test_helpers import (
@@ -25,8 +26,16 @@ from confluence_test_helpers import (
 
 from harborrag_adapters.connectors.confluence import content as content_module
 from harborrag_adapters.connectors.confluence.content import ConfluenceContentAPI
+from harborrag_adapters.connectors.confluence.normalization import (
+    ConfluencePageNormalizer,
+    UnsupportedConfluenceBodyError,
+)
 from harborrag_adapters.connectors.confluence.query import CONTENT_EXPAND
-from harborrag_adapters.connectors.exceptions import FetchError, ItemNotFoundError
+from harborrag_adapters.connectors.exceptions import (
+    AuthorizationError,
+    FetchError,
+    ItemNotFoundError,
+)
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -414,6 +423,47 @@ def test_cloud_display_name_caches_confirmed_not_found():
     assert len([call for call in client.calls if call[0] == "user"]) == 1
 
 
+def test_cloud_display_name_caches_a_forbidden_lookup():
+    """A token that may not read users leaves the name unset and is not asked again."""
+    client = FakeConfluenceClient()
+    client.add_user_error("hidden-1", AuthorizationError("forbidden", status_code=403))
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    first = api._resolve_display_name("hidden-1")
+    second = api._resolve_display_name("hidden-1")
+
+    assert first is None
+    assert second is None
+    assert len([call for call in client.calls if call[0] == "user"]) == 1
+
+
+@pytest.mark.parametrize("body", ["", "  \n"])
+def test_cloud_page_without_text_still_normalizes(body: str):
+    """A page with only a title is indexed instead of failing as unsupported."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Section", CloudPageOptions(body=body))
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    document = ConfluencePageNormalizer().normalize_payload(
+        api.get_content("1"), source_url="https://example.atlassian.net/wiki/spaces/ENG/pages/1"
+    )
+
+    assert document.title == "Section"
+
+
+def test_cloud_response_without_a_body_is_not_taken_for_an_empty_page():
+    """An incomplete response must fail, or it would replace indexed text with nothing."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Section")
+    client.responses["v2:pages/1"][0]["body"] = {}
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    with pytest.raises(UnsupportedConfluenceBodyError):
+        ConfluencePageNormalizer().normalize_payload(
+            api.get_content("1"), source_url="https://example.atlassian.net/wiki/spaces/ENG/pages/1"
+        )
+
+
 def test_cloud_ancestors_are_hydrated_with_titles():
     # The ancestors endpoint itself returns only "id" (no "title"), unlike
     # v1's single expanded response -- without hydration, normalization's
@@ -473,6 +523,38 @@ def test_cloud_load_still_fetches_children():
 
     assert content["children"]["page"]["results"] == [{"id": "9", "title": "Child", "type": "page"}]
     assert any(call[0] == "v2:pages/1/children" for call in client.calls)
+
+
+def test_cloud_load_leaves_out_archived_children():
+    """v2 lists archived children next to current ones; only current ones are kept."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page")
+    client.responses["v2:pages/1/children"] = [_children_with_one_archived()]
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content("1")
+
+    assert [child["id"] for child in content["children"]["page"]["results"]] == ["2"]
+
+
+def test_cloud_child_page_ids_leave_out_archived_children():
+    """Child traversal must not queue an archived page for ingestion."""
+    client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
+    client.add("v2:pages/1/children", _children_with_one_archived())
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    assert list(api.child_page_ids("1", recursive=False, seen=set())) == ["2"]
+
+
+def _children_with_one_archived() -> dict[str, Any]:
+    return {
+        "results": [
+            {"id": "2", "title": "Live", "status": "current"},
+            {"id": "3", "title": "Old", "status": "archived"},
+        ],
+        "_links": {},
+    }
 
 
 def test_cloud_ancestors_request_uses_api_max_not_page_size():
@@ -650,6 +732,40 @@ def test_cloud_fetch_comments_includes_nested_replies():
     comments = api.fetch_comments("1")
 
     assert [(c["id"], c["parentId"]) for c in comments] == [("c1", None), ("c1-1", "c1")]
+
+
+def test_cloud_fetch_comments_continues_past_a_comment_deleted_during_the_load():
+    """A 404 on one comment's replies means no replies, not a missing page."""
+    client = FakeConfluenceClient()
+    stub_cloud_page_kind(client)
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1"}, {"id": "c2"}]})
+    client.add_not_found_v2("footer-comments/c1/children")
+    client.add("v2:footer-comments/c2/children", {"results": []})
+    client.add("v2:pages/1/inline-comments", {"results": []})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert [comment["id"] for comment in comments] == ["c1", "c2"]
+
+
+def test_cloud_edited_comment_deleted_during_the_load_keeps_its_latest_author():
+    """With the first version gone, the returned version is all that is known."""
+    client = FakeConfluenceClient()
+    client.add_user("editor-1", "Bob")
+    stub_cloud_page_kind(client)
+    version = {"number": 2, "authorId": "editor-1", "createdAt": "2024-06-01T00:00:00.000Z"}
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1", "version": version}]})
+    client.add_not_found_v2("footer-comments/c1/versions")
+    client.add_not_found_v2("footer-comments/c1/children")
+    client.add("v2:pages/1/inline-comments", {"results": []})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert [comment["history"] for comment in comments] == [
+        {"createdBy": {"displayName": "Bob"}, "createdDate": "2024-06-01T00:00:00.000Z"}
+    ]
 
 
 def test_cloud_fetch_comments_follows_cursor_across_pages():
