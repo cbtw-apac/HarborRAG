@@ -307,7 +307,11 @@ class ChangeFingerprintBuilder:
         *,
         snapshot: AdmissionSnapshot,
     ) -> str:
-        """Return the key that changes when the source reports a changed item."""
+        """Return the key that changes when the source reports a changed item.
+
+        The owner is part of the key only when the snapshot names one, so every key
+        stored for an item without an owner keeps its value.
+        """
         raw_value = {
             "source_version": snapshot.source_version,
             "comments": tuple(item.model_dump(mode="json") for item in snapshot.comments),
@@ -315,7 +319,7 @@ class ChangeFingerprintBuilder:
             "relations": tuple(item.model_dump(mode="json") for item in snapshot.relations),
         }
         reject_runtime_fields(raw_value)
-        value = {
+        value: dict[str, object] = {
             "source_version": raw_value["source_version"],
             "comments": tuple(
                 sorted(canonical_identity_payload(item) for item in raw_value["comments"])
@@ -327,6 +331,8 @@ class ChangeFingerprintBuilder:
                 sorted(canonical_identity_payload(item) for item in raw_value["relations"])
             ),
         }
+        if snapshot.owner_account_id is not None:
+            value["owner_account_id"] = snapshot.owner_account_id
         return encoded_identifier("admission-change", value)
 
     def canonical_content_hash(self, evidence: object) -> str:

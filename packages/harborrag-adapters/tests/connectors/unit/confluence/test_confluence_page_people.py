@@ -21,7 +21,11 @@ from harborrag_adapters.connectors.confluence.normalization import (
     ConfluencePageInput,
     ConfluencePageNormalizer,
 )
-from harborrag_adapters.connectors.exceptions import FetchError
+from harborrag_adapters.connectors.exceptions import (
+    AuthorizationError,
+    FetchError,
+    ItemNotFoundError,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -106,6 +110,41 @@ def test_dc_requests_contributor_expansion_and_never_infers_ownership() -> None:
     assert "history.ownedBy" not in expansions
     assert "history.contributors.publishers.users" in expansions
     assert page.owner is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ItemNotFoundError("unknown account", status_code=404),
+        AuthorizationError("may not read users", status_code=403),
+        FetchError("bad request", status_code=400),
+    ],
+)
+def test_an_owner_without_a_readable_name_is_not_shown_by_account_id(answer: Exception) -> None:
+    """The account ID serves change detection only; it never stands in for the name."""
+    client = FakeConfluenceClient()
+    client.add_user_error("account-ada", answer)
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(owner_id="account-ada"))
+    content = ConfluenceContentAPI(client, cloud_config()).get_content("1")
+
+    document = ConfluencePageNormalizer().normalize_payload(content, source_url=SOURCE_URL)
+
+    assert content["history"]["ownedBy"] == {"accountId": "account-ada"}
+    assert document.provenance.extra.get("page_owner") is None
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_a_page_does_not_load_while_its_owner_cannot_be_looked_up(status_code: int) -> None:
+    """Published without the owner, the page would count as unchanged and never get it."""
+    client = FakeConfluenceClient()
+    client.add_user_error("account-ada", FetchError("unavailable", status_code=status_code))
+    add_cloud_page(client, "1", "Runbook", CloudPageOptions(owner_id="account-ada"))
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    with pytest.raises(FetchError) as failed:
+        api.get_content("1")
+
+    assert failed.value.retryable
 
 
 def test_cloud_page_contributors_come_from_every_version() -> None:
