@@ -40,7 +40,7 @@ server, and give each deployment its own Temporal namespace.
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
-- A marker in a chat answer that looks like a citation but names no retrieved passage, such as an invented `[9]`, is removed and counted in `usage.citations_dropped`. 2.0.0 left it in the text. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+- A marker in a chat answer that looks like a citation but names no retrieved passage, such as an invented `[9]`, is removed and counted in `usage.citations_dropped`. 2.0.0 left it in the text. A bracket with the number 0, such as `[0, 1]`, is never a citation and stays. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157) [#256](https://github.com/cbtw-apac/HarborRAG/pull/256)
 
 #### harborrag-core
 
