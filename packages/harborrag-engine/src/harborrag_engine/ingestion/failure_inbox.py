@@ -288,12 +288,12 @@ async def _group_by_root(
     grouped: dict[str, list[str]] = {}
     for failure in failures:
         if failure.task_id not in roots:
-            roots[failure.task_id] = await _root_run(runs, failure.task_id)
+            roots[failure.task_id] = await root_run(runs, failure.task_id)
         grouped.setdefault(roots[failure.task_id], []).append(failure.document_id)
     return grouped
 
 
-async def _root_run(runs: FailureRuns, task_id: str) -> str:
+async def root_run(runs: FailureRuns, task_id: str) -> str:
     """Follow ``request.retry_of`` to the run that is not itself a retry."""
     seen = {task_id}
     current = task_id

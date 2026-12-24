@@ -61,6 +61,7 @@ def _reindex(*, document_id: str | None = None) -> ReindexInput:
 
 def _runtime() -> SimpleNamespace:
     return SimpleNamespace(
+        sources=SimpleNamespace(require_expected_processing=lambda *args, **kwargs: None),
         retention=None,
         cleanup=SimpleNamespace(
             run_scope=AsyncMock(

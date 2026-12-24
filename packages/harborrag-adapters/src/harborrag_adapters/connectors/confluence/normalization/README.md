@@ -9,8 +9,8 @@ caller of the page normalizer, and `discovery.py` uses `schemas.space_identity`.
 
 `ConfluencePageNormalizer.normalize(page)` in `page.py` is a pure transformation from a
 `ConfluencePageInput` (`schemas.py`) to the core `Document` contract. It tries the
-page's body representations in this order, moving on when one is missing or, for ADF,
-fails to parse:
+page's body representations in this order, moving on when one is missing or fails to
+parse:
 
 1. ADF, the Atlassian Document Format (`adf.py`).
 2. Storage format (`markup.py`).
@@ -25,10 +25,16 @@ Cloud pages use the current owner from `history.ownedBy`. If the response omits
 ownership, `page_owner` stays unset on chunks. Publisher display names are trimmed
 and deduplicated in API order. Text and table chunks carry the publisher list.
 
+Transferring a Cloud page does not change its version, so discovery (`discovery.py`) also
+puts the owner's account ID in the change key. The next run then reads the page again.
+If the owner's name cannot be looked up because of a temporary error, that read fails and
+is retried, and the published version stays active until it succeeds.
+Blog posts and Data Center pages have no owner.
+
 Fetch existing pages again from Confluence before running connector-free reindexing.
 Older canonical pages lack `page_contributors`, and their saved API responses may
-lack the required expansions. Reindexing rejects those pages. An empty list on a
-freshly normalized page is valid.
+lack the required expansions. Reindexing skips those pages until their next scan
+replaces them. An empty list on a freshly normalized page is valid.
 
 ## Page structure
 

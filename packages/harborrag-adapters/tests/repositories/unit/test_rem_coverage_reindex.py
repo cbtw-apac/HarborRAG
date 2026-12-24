@@ -15,6 +15,7 @@ from .ingestion_control_fixtures import (
     advance_to_verified,
     candidate,
     make_control_plane,
+    source_identity,
     sqlite_client,
 )
 
@@ -149,3 +150,34 @@ async def test_stale_scan_lists_active_documents_built_with_another_fingerprint(
 
         assert stale == one == (document_id,)
         assert other == fresh == ()
+
+
+async def test_stale_scan_continues_after_a_document_id(tmp_path: Path) -> None:
+    async with make_control_plane(tmp_path) as control:
+        for number in range(5):
+            version = candidate("release notes", source=source_identity(f"page-{number}"))
+            await advance_to_verified(control, version)
+            await control.publisher.publish(
+                document_id=str(version.document_id),
+                candidate_document_version_id=str(version.document_version_id),
+            )
+
+        async def stale(after: str | None, **filters: str) -> tuple[str, ...]:
+            return await control.reindex.stale_active_document_ids(
+                tenant_id="DEFAULT",
+                target_processing_fingerprint="fp-new",
+                after_document_id=after,
+                limit=2,
+                **filters,
+            )
+
+        first = await stale(None)
+        second = await stale(first[-1])
+        third = await stale(second[-1])
+        named = await stale(None, document_id=first[0])
+
+        assert [len(page) for page in (first, second, third)] == [2, 2, 1]
+        assert list(first + second + third) == sorted({*first, *second, *third})
+        assert await stale(third[-1]) == ()
+        assert named == (first[0],)
+        assert await stale(first[0], document_id=first[0]) == ()

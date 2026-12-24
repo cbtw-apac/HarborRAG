@@ -48,8 +48,9 @@ It leaves out:
 - Partial or empty answers.
 
 The model's context budget may keep fewer exchanges. If history cannot be read,
-the turn continues with an empty window and the log records identifiers, never
-message content.
+an `instant` turn continues with an empty window and the log records
+identifiers, never message content. A `classic` turn fails, because its scope
+check reads the history first.
 
 Retrieval always searches the raw question, in both modes. Chat completions do
 not run rolling summaries, query rewriting, long-term recall or fact
@@ -71,9 +72,7 @@ return an answer that history does not hold. A one-off question, asked without
 
 A session starts with no title. After its first stored exchange, the server
 titles it with up to ten words of the question, capped at 80 characters, with
-no model call. Competing workers cannot overwrite each other's title. A
-rename through the SDK, including clearing the title, always wins over the
-automatic title.
+no model call. Competing workers cannot overwrite each other's title.
 
 Messages from 1.x agent runs read back as plain user and assistant messages:
 their tool-call steps were removed on upgrade, and their empty assistant steps

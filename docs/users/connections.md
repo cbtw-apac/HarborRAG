@@ -392,8 +392,9 @@ and `--scheduled` or `--no-scheduled`.
 ## Start and control ingestions
 
 These routes need the `editor` role. A run reads the connection as it was when the run
-started; a change applies from the next run. A connection imported from
-`connectors.yaml` sits in project `default`, with its YAML key as `connection_id`.
+started; a change applies from the next run. A connection imported from `connectors.yaml`
+sits in project `default`, unless its entry sets `project_id`, with its YAML key as
+`connection_id`.
 
 ### `POST /v1/admin/ingestions`
 
@@ -505,14 +506,15 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   started or was lost, records it as `cancelled` at once, with `error_category`
   `workflow_not_found`. If a start of that workflow races the cancel, the run's first
   activity refuses the cancelled run, so it stays `cancelled`.
-- A run paused by HarborRAG still shows as Running in the Temporal UI. The Current
-  Details of its `harborrag-source:<ingestion_id>` workflow read
-  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
-  while it is paused, and `Cancelling at HarborRAG's request since <time>` while a
-  cancel is pending, with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are
-  empty while the run runs; its batch and document workflows have none. Pause and
-  resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
-  native pause can hang the run on Temporal 1.31.
+- With `workflow.native_pause` on, as in the shipped `config/temporal.yaml`, a run paused
+  by HarborRAG shows as Paused in the Temporal UI. With it off, the run shows as Running,
+  and the Current Details of its `harborrag-source:<ingestion_id>` workflow read
+  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`.
+  While a cancel is pending they read `Cancelling at HarborRAG's request since <time>`,
+  with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are empty while the run
+  runs; its batch and document workflows have none. Pause and resume a run here or with
+  `harborrag ingestions`, not in the Temporal UI, whose native pause can hang the run on
+  Temporal 1.31.
 
 With native pause enabled, you can also choose **Unpause** on the paused
 `harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
@@ -522,8 +524,23 @@ before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume en
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
 Starts a new run for the documents that failed in a `succeeded`, `failed` or `cancelled`
-run with `counters.failed` above 0 (otherwise `409 invalid_state`). Answers `202` with
+run and can be retried. It answers `409 invalid_state` when the run is still active or no
+failure can be retried, even with `counters.failed` above 0. Answers `202` with
 the new run and its `Location`.
+
+It also answers `409 invalid_state`, and starts nothing, when the run was processed with a
+different processing configuration from the one in use now. That happens after an upgrade
+that changes how documents are processed, or after a change to the deployment's parser,
+chunking or embedding configuration. A retry reuses the work the run stored, so it cannot
+switch to the new configuration. The message names the parts that differ, such as
+`chunk_strategy`. Start a new ingestion of the connection instead: it
+[reprocesses the documents](configuration/runtime-settings.md#what-reprocesses-on-the-next-sync)
+with the current configuration. Changing a runtime setting such as `chunking.max_tokens`
+does not block a retry, because the run keeps the settings it started with.
+
+The API compares the run with its own configuration, not with a worker's. After editing
+`parsers.yaml` or `chunking.yaml`, restart both the API and the workers. While they differ,
+the API can refuse a retry that a worker not yet restarted would still accept.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/events`
 
@@ -590,9 +607,11 @@ Retries unresolved failures. The body has exactly one of `ids` (failure IDs) or 
 (`connection_ref`, `error_category`, `stage`), else `422 validation_error`. It starts
 one retry run per original run and answers `202` with
 `{"ingestion_id", "ingestion_ids", "queued"}`: the first new run, every new run, and the
-number of documents queued. Runs that cannot be retried are skipped, and only started
-runs are reported. When no unresolved, retryable failure matches, no run starts and the
-answer is `409 invalid_state`, so a `202` always means at least one run started.
+number of documents queued. Runs that cannot be retried, including those processed with
+[a different processing configuration](#post-v1adminingestionsingestion_idretry-failures),
+are skipped, and only started runs are reported. When every matching run is refused, the
+answer is the first refusal. When no unresolved, retryable failure matches, no run starts
+and the answer is `409 invalid_state`, so a `202` always means at least one run started.
 
 ## Secrets
 
@@ -663,7 +682,8 @@ and `env/.env.api` (tests):
 HARBORRAG_CONNECTOR_ALLOWED_HOSTS=jira.acme.internal,10.20.0.0/16
 ```
 
-Each process reads these variables once, when it starts, so a change needs a restart.
+Each process reads these variables once, when it starts, so recreate the containers after a
+change.
 
 Connectors ignore `HTTP_PROXY` and `HTTPS_PROXY` and connect directly, so a proxy
 variable never switches these checks off. To send connector traffic through a proxy,
@@ -731,8 +751,9 @@ media type when the name has none, so `allowed_extensions: [pdf]` keeps a PDF ca
            "allowed_extensions": ["pdf", "docx"], "excluded_extensions": ["exe"]}
 ```
 
-Changing a filter keeps the connection's source scope. The next full sync removes
-documents for files the filter now drops; an incremental sync leaves them in place.
+Changing a filter keeps the connection's source scope. Documents for files the filter now
+drops are removed after two completed runs in a row, `incremental` or `force`. A run
+narrowed with `updated_after` never removes documents.
 
 ## Document limits
 

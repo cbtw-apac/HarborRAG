@@ -11,8 +11,8 @@ For the request and response contract, see [Chat](README.md).
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` | `120` | Deadline of one completion; past it the request fails with `504`. It also bounds a `stream: true` completion, whose answer is complete before the stream opens |
-| `HARBORRAG_API_STREAM_TIMEOUT_SECONDS` | `600` | Lifetime of a streamed response body |
+| `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` | `120` | Deadline of one completion; past it the request fails with `504`. For `stream: true` it bounds only admission and retrieval, before the stream opens |
+| `HARBORRAG_API_STREAM_TIMEOUT_SECONDS` | `600` | Deadline of a whole streamed completion, admission included; past it the stream ends with an `error` event. Also the lifetime of an ingestion event stream |
 
 Chat retrieval always runs hybrid search, which combines dense (embedding)
 and sparse (keyword) matching. `local_semantic` retrieval, with its bounded
@@ -108,7 +108,8 @@ check and the answer.
 
 ```json
 {"mode": "classic", "reasoning": "off", "steps": 1, "prompt_tokens": 3120,
- "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041}
+ "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041,
+ "citations_dropped": 0}
 ```
 
 The amounts above are illustrative. `cost_usd` takes LiteLLM's attached
@@ -120,8 +121,7 @@ for how LiteLLM prices a call.
 
 What `usage` leaves out and how calls are recorded:
 
-- Retrieval embeddings, reranking, infrastructure and separately invoked SDK
-  memory operations are not included.
+- Retrieval embeddings, reranking and infrastructure are not included.
 - The `classic` scope check is one bounded model call, recorded in the usage
   ledger with `finish_reason=query_scope_gate` even when it refuses the
   request; a refusal's `usage` is that call alone.

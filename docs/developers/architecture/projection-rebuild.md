@@ -72,6 +72,7 @@ covers the API itself. These logical indexes are current:
 | `evidence` | Ingestion: one point per evidence chunk |
 | `memories` | Long-term memory of earlier releases; 2.0.0 writes none |
 | `contextual-v2-<fingerprint>`, `parent-v2-<fingerprint>` | Semantic topology derived vectors, built by the topology runtime |
+| `entity-v2-<fingerprint>` | Searchable source-entity summary cards, written by the ingestion worker when `summarization.enabled` in `config/graph/build.yaml` and `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED` are both on |
 
 2.0.0 has no command, route or tool that previews or deletes the derived-vector and graph
 projections of retired topology builds. The runtime functions behind that work live in
@@ -144,8 +145,8 @@ its document therefore runs against every edge, which sets two traversal default
 
 - Path and subgraph queries default to direction `both`. An `outgoing` default could not walk
   from a chunk to its own document, which is the most common question asked of this graph.
-- Graph observation traverses undirected at depth 2, exactly far enough to reach a chunk's
-  `Structure` and then its `DocumentVersion`.
+- Graph observation, which the shipped runtime does not run, traverses undirected at depth 2,
+  exactly far enough to reach a chunk's `Structure` and then its `DocumentVersion`.
 
 Graphs written before 2.0.0a2 linked chunks with `(:Chunk)-[:SUPPORTS]->(:Structure)`. The
 graph tools no longer accept `supports` as a relation filter: use `has_chunk`, which points
@@ -166,7 +167,10 @@ This release has two ways to rebuild projections:
   [Ingestion modes](../../users/ingestion-modes.md) for the HTTP, CLI and SDK forms.
 - **Reindex without the connector.** The `harborrag.reindex` Temporal workflow rebuilds
   projections from canonical artifacts. No CLI command or HTTP route starts it yet; the
-  deployed ingestion smoke starts it through the runtime's Temporal client.
+  deployed ingestion smoke starts it through the runtime's Temporal client. It skips a
+  document that only the next scan of its source can update: a Confluence page stored
+  without `page_contributors`, or a document stored under its legacy ID. The job counts
+  these as skipped, not failed, and they do not use up its `limit`.
 
 To move a deployment between versions, follow [Upgrading](../../users/upgrading/README.md). Stored
 projections are not migrated between 2.0.0a1 and 2.0.0a2, so that upgrade is a reset followed

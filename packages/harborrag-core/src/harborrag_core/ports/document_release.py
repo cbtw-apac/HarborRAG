@@ -120,8 +120,20 @@ class ReindexJobPort(Protocol):
         tenant_id: str,
         target_processing_fingerprint: str,
         document_id: str | None = None,
+        after_document_id: str | None = None,
         limit: int = 10000,
-    ) -> tuple[str, ...]: ...
+    ) -> tuple[str, ...]:
+        """Return active documents built under another processing profile, in ID order.
+
+        Args:
+            tenant_id: Tenant that owns the documents.
+            target_processing_fingerprint: Fingerprint an up-to-date version has.
+            document_id: Return only this document, when it is stale.
+            after_document_id: Return only documents that sort after this ID. Pass the
+                last ID of one page to read the next.
+            limit: Maximum number of IDs to return.
+        """
+        ...
 
 
 class IngestionReliabilityPort(Protocol):
