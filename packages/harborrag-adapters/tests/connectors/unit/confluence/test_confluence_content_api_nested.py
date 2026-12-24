@@ -749,23 +749,25 @@ def test_cloud_fetch_comments_continues_past_a_comment_deleted_during_the_load()
     assert [comment["id"] for comment in comments] == ["c1", "c2"]
 
 
-def test_cloud_edited_comment_deleted_during_the_load_keeps_its_latest_author():
-    """With the first version gone, the returned version is all that is known."""
+@pytest.mark.parametrize("first_version", ["deleted", "not listed"])
+def test_cloud_edited_comment_without_its_first_version_has_no_creator(first_version: str):
+    """The returned version names the last editor, who must not be reported as the creator."""
     client = FakeConfluenceClient()
     client.add_user("editor-1", "Bob")
     stub_cloud_page_kind(client)
     version = {"number": 2, "authorId": "editor-1", "createdAt": "2024-06-01T00:00:00.000Z"}
     client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1", "version": version}]})
-    client.add_not_found_v2("footer-comments/c1/versions")
-    client.add_not_found_v2("footer-comments/c1/children")
+    if first_version == "deleted":
+        client.add_not_found_v2("footer-comments/c1/versions")
+    client.add("v2:footer-comments/c1/versions", {"results": []})
+    client.add("v2:footer-comments/c1/children", {"results": []})
     client.add("v2:pages/1/inline-comments", {"results": []})
     api = ConfluenceContentAPI(client, cloud_config())
 
     comments = api.fetch_comments("1")
 
-    assert [comment["history"] for comment in comments] == [
-        {"createdBy": {"displayName": "Bob"}, "createdDate": "2024-06-01T00:00:00.000Z"}
-    ]
+    assert [comment["history"] for comment in comments] == [{"createdBy": {}, "createdDate": None}]
+    assert comments[0]["version"] == {"number": 2, "when": "2024-06-01T00:00:00.000Z"}
 
 
 def test_cloud_fetch_comments_follows_cursor_across_pages():

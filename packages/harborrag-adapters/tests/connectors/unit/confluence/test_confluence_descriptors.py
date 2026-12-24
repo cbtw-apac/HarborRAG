@@ -25,10 +25,6 @@ def test_describe_dispatches_attachment_without_downloading_it() -> None:
         "v2:pages/1/footer-comments",
         {"results": [{"id": "c1", "version": {"number": 2}}], "_links": {}},
     )
-    client.add(
-        "v2:footer-comments/c1/versions",
-        {"results": [{"number": 1}], "_links": {}},
-    )
     client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
     client.add(
@@ -71,6 +67,34 @@ def test_describe_dispatches_attachment_without_downloading_it() -> None:
     attachment = connector.load(descriptor.bound_records[0])
     assert attachment.content == b"runbook"
     assert attachment.metadata["parent_source_item_id"] == record.id
+
+
+def test_describe_reads_only_comment_identities_and_versions() -> None:
+    """Admission compares versions, so bodies, creators and edit history are not requested."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page One")
+    edited = {"number": 2, "authorId": "editor-1", "createdAt": "2024-06-01T00:00:00.000Z"}
+    reply = {"number": 1, "authorId": "replier-1", "createdAt": "2024-06-02T00:00:00.000Z"}
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1", "version": edited}]})
+    client.add("v2:footer-comments/c1/children", {"results": [{"id": "c2", "version": reply}]})
+    client.add("v2:footer-comments/c2/children", {"results": []})
+    client.add("v2:pages/1/inline-comments", {"results": []})
+    connector = ConfluenceConnector(cloud_config(include_comments=True), client=client)
+
+    descriptor = connector.describe(
+        SourceRecord(id="confluence://ENG/1", source_type="text/html", locator="1")
+    )
+
+    assert [
+        (comment.source_item_id, comment.source_version)
+        for comment in descriptor.admission.comments
+    ] == [("c1", "2"), ("c2", "1")]
+    assert [(endpoint, params) for endpoint, params in client.calls if "comments" in endpoint] == [
+        ("v2:pages/1/footer-comments", {"limit": 2}),
+        ("v2:footer-comments/c1/children", {"limit": 2}),
+        ("v2:footer-comments/c2/children", {"limit": 2}),
+        ("v2:pages/1/inline-comments", {"limit": 2}),
+    ]
 
 
 def test_describe_reuses_descriptor_fields_returned_by_search() -> None:

@@ -27,6 +27,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
     client = FakeConfluenceClient()
     client.add_user("author-1", "Alice")
+    client.add_user("commenter-1", "Carol")
     add_cloud_page(
         client,
         "1",
@@ -42,7 +43,16 @@ def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
     )
     client.add(
         "v2:pages/1/footer-comments",
-        {"results": [{"id": "c1", "body": {"storage": {"value": "<p>Nice</p>"}}}], "_links": {}},
+        {
+            "results": [
+                {
+                    "id": "c1",
+                    "body": {"storage": {"value": "<p>Nice</p>"}},
+                    "version": {"number": 1, "authorId": "commenter-1"},
+                }
+            ],
+            "_links": {},
+        },
     )
     client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
     client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
@@ -86,6 +96,7 @@ def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
     assert document.metadata["breadcrumb"] == ["Root"]
     assert document.metadata["children"] == [{"id": "9", "title": "Child Page", "type": "page"}]
     assert document.metadata["comments"][0]["id"] == "c1"
+    assert document.metadata["comments"][0]["author"] == "Carol"
     processed_attachments = [
         attachment
         for attachment in document.metadata["attachments"]

@@ -40,6 +40,9 @@ _CLOUD_ANCESTORS_LIMIT = 250
 _CLOUD_VERSIONS_LIMIT = 250
 """Atlassian's documented maximum page size for the v2 versions endpoints."""
 
+_INLINE_COMMENTS = "inline-comments"
+"""The v2 endpoint prefix of inline comments; footer comments have their own."""
+
 _EMPTY_ADF = '{"type": "doc", "version": 1, "content": []}'
 """The ADF document of a page that has a title and no text."""
 
@@ -176,9 +179,13 @@ class ConfluenceContentAPI:
         self,
         content_id: str,
     ) -> list[dict[str, Any]]:
-        """Fetch comment identities and versions without requesting comment bodies."""
+        """Fetch comment identities and versions without requesting comment bodies.
+
+        On Cloud the creator and creation time are left unset too: each would
+        cost extra requests, and a failed one would stop discovery.
+        """
         if self._is_cloud():
-            return self._fetch_comments_v2(content_id)
+            return self._list_comment_descriptors_v2(content_id)
         return self._fetch_comments(content_id, expand="history,version")
 
     def _fetch_comments(
@@ -547,31 +554,44 @@ class ConfluenceContentAPI:
 
     def _fetch_comments_v2(self, content_id: str) -> list[dict[str, Any]]:
         """Fetch footer and inline comments and their replies via v2, shimmed to the v1 shape."""
-        kind_endpoint = self._cloud_kind_endpoint(content_id)
         comments: list[dict[str, Any]] = []
-        for comment_kind, root_endpoint, reply_prefix in (
-            ("PAGE_COMMENT", f"{kind_endpoint}/{content_id}/footer-comments", "footer-comments"),
-            ("INLINE_COMMENT", f"{kind_endpoint}/{content_id}/inline-comments", "inline-comments"),
-        ):
-            mapped = (
-                self._map_comment(item, comment_kind=comment_kind, reply_prefix=reply_prefix)
-                for item in self._walk_comment_tree(root_endpoint, reply_prefix)
+        mapped = (
+            self._map_comment(comment, reply_prefix)
+            for reply_prefix, comment in self._walk_comments(
+                content_id, params={"body-format": "storage"}
             )
-            if truncate_with_limit(comments, mapped, limit=self.config.max_comments):
-                return comments
+        )
+        truncate_with_limit(comments, mapped, limit=self.config.max_comments)
         return comments
 
-    def _map_comment(
+    def _list_comment_descriptors_v2(self, content_id: str) -> list[dict[str, Any]]:
+        """List the same comments from the listing requests alone, without their bodies."""
+        comments: list[dict[str, Any]] = []
+        mapped = (
+            _v1_comment_from_v2(comment, reply_prefix=reply_prefix, author={}, created_at=None)
+            for reply_prefix, comment in self._walk_comments(content_id, params=None)
+        )
+        truncate_with_limit(comments, mapped, limit=self.config.max_comments)
+        return comments
+
+    def _walk_comments(
         self,
-        comment: dict[str, Any],
+        content_id: str,
         *,
-        comment_kind: str,
-        reply_prefix: str,
-    ) -> dict[str, Any]:
+        params: dict[str, Any] | None,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Yield footer comments, then inline ones, each with its kind's v2 endpoint prefix."""
+        kind_endpoint = self._cloud_kind_endpoint(content_id)
+        for reply_prefix in ("footer-comments", _INLINE_COMMENTS):
+            root_endpoint = f"{kind_endpoint}/{content_id}/{reply_prefix}"
+            for comment in self._walk_comment_tree(root_endpoint, reply_prefix, params=params):
+                yield reply_prefix, comment
+
+    def _map_comment(self, comment: dict[str, Any], reply_prefix: str) -> dict[str, Any]:
         creator_id, created_at = self._resolve_comment_creation(comment, reply_prefix)
         return _v1_comment_from_v2(
             comment,
-            comment_kind=comment_kind,
+            reply_prefix=reply_prefix,
             author=self._author_block(creator_id),
             created_at=created_at,
         )
@@ -591,8 +611,8 @@ class ConfluenceContentAPI:
         edited one, both come from the comment's first version instead,
         fetched separately via ``.../versions`` -- sorted oldest first by
         default, so ``limit=1`` gets it without walking the whole edit
-        history. A comment deleted before that request keeps the returned
-        version's author and time.
+        history. When that version is unavailable, both are None: the returned
+        version would name the last editor as the creator.
         """
         version = comment.get("version") or {}
         version_number = version.get("number")
@@ -600,24 +620,23 @@ class ConfluenceContentAPI:
             return version.get("authorId"), version.get("createdAt")
         comment_id = str(comment.get("id") or "")
         if not comment_id:
-            return version.get("authorId"), version.get("createdAt")
+            return None, None
         try:
             response = self.client.get_json_v2(
                 f"{reply_prefix}/{comment_id}/versions",
                 params={"limit": 1},
             )
         except ItemNotFoundError:
-            return version.get("authorId"), version.get("createdAt")
-        results = response.get("results") or []
-        if results:
-            first_version = results[0]
-            return first_version.get("authorId"), first_version.get("createdAt")
-        return version.get("authorId"), version.get("createdAt")
+            return None, None
+        first_version: dict[str, Any] = next(iter(response.get("results") or []), {})
+        return first_version.get("authorId"), first_version.get("createdAt")
 
     def _walk_comment_tree(
         self,
         root_endpoint: str,
         reply_prefix: str,
+        *,
+        params: dict[str, Any] | None,
     ) -> Iterator[dict[str, Any]]:
         """Yield a kind's root comments depth-first, interleaved with their replies.
 
@@ -628,9 +647,7 @@ class ConfluenceContentAPI:
         ``max_comments`` still stops fetching early, without risking
         RecursionError on a deep reply chain.
         """
-        stack: list[Iterator[dict[str, Any]]] = [
-            self._paginate_v2(root_endpoint, params={"body-format": "storage"})
-        ]
+        stack: list[Iterator[dict[str, Any]]] = [self._paginate_v2(root_endpoint, params=params)]
         while stack:
             comment = next(stack[-1], None)
             if comment is None:
@@ -639,15 +656,18 @@ class ConfluenceContentAPI:
             yield comment
             comment_id = comment.get("id")
             if comment_id:
-                stack.append(self._replies(reply_prefix, comment_id))
+                stack.append(self._replies(reply_prefix, comment_id, params=params))
 
-    def _replies(self, reply_prefix: str, comment_id: str) -> Iterator[dict[str, Any]]:
+    def _replies(
+        self,
+        reply_prefix: str,
+        comment_id: str,
+        *,
+        params: dict[str, Any] | None,
+    ) -> Iterator[dict[str, Any]]:
         """Yield a comment's direct replies, or none when it was deleted during the load."""
         try:
-            yield from self._paginate_v2(
-                f"{reply_prefix}/{comment_id}/children",
-                params={"body-format": "storage"},
-            )
+            yield from self._paginate_v2(f"{reply_prefix}/{comment_id}/children", params=params)
         except ItemNotFoundError:
             return
 
@@ -840,7 +860,7 @@ def _v1_attachment_from_v2(attachment: dict[str, Any]) -> dict[str, Any]:
 def _v1_comment_from_v2(
     comment: dict[str, Any],
     *,
-    comment_kind: str,
+    reply_prefix: str,
     author: dict[str, str],
     created_at: str | None,
 ) -> dict[str, Any]:
@@ -863,7 +883,7 @@ def _v1_comment_from_v2(
         "body": {"storage": {"value": body.get("storage", {}).get("value", "")}},
         "history": {"createdBy": author, "createdDate": created_at},
         "version": {"number": version.get("number"), "when": version.get("createdAt")},
-        "extensions": {"location": "inline" if comment_kind == "INLINE_COMMENT" else "page"},
+        "extensions": {"location": "inline" if reply_prefix == _INLINE_COMMENTS else "page"},
         "parentId": comment.get("parentCommentId"),
     }
 
