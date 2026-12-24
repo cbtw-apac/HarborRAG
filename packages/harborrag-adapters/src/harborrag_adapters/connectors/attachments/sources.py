@@ -145,11 +145,10 @@ class AttachmentSourceGateway:
         download origin), not a deliberate skip, and still raises ``FetchError``.
         """
         if descriptor.status in ("skipped", "unsupported"):
-            error = UnsupportedDocumentError(
-                descriptor.reason or "attachment was not admitted for content capture"
+            raise UnsupportedDocumentError(
+                descriptor.reason or "attachment was not admitted for content capture",
+                skip_reason=descriptor.skip_reason or SKIP_REASON_UNSUPPORTED_EXTENSION,
             )
-            error.skip_reason = descriptor.skip_reason or SKIP_REASON_UNSUPPORTED_EXTENSION
-            raise error
         if descriptor.status != "admitted":
             raise FetchError("attachment was not admitted for content capture")
         trusted_url = self._trusted_url(descriptor.download_url)

@@ -1,11 +1,11 @@
 """Discovery-time skip reporting for attachments an AttachmentSourceGateway did not admit.
 
-   An unadmitted attachment never becomes a document, so without this it vanishes from a
-   run with no trace: ``counters.skipped`` stays at 0 and no reason is reported, even
-   though the attachment was deliberately left out by ``allowed_extensions`` or another
-   admission rule. Mirrors ``LocalSkipReport`` so attachment skips are counted and reported
-   through the same discovery-skip mechanism every other connector already uses.
-   """
+An unadmitted attachment never becomes a document, so without this it vanishes from a
+run with no trace: ``counters.skipped`` stays at 0 and no reason is reported, even
+though the attachment was deliberately left out by ``allowed_extensions`` or another
+admission rule. Mirrors ``LocalSkipReport`` so attachment skips are counted and reported
+through the same discovery-skip mechanism every other connector already uses.
+"""
 
 from __future__ import annotations
 
