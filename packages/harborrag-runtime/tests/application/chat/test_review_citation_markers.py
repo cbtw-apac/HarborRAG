@@ -1,4 +1,4 @@
-"""Renumbering touches only real citation markers, never code, years or subscripts."""
+"""Renumbering touches only real citation markers, never code, years, zeros or subscripts."""
 
 from __future__ import annotations
 
@@ -58,3 +58,24 @@ def test_citation_numbering_gives_the_same_text_however_the_answer_is_split(answ
     for first, second in combinations(range(len(answer) + 1), 2):
         pieces = [answer[:first], answer[first:second], answer[second:]]
         assert _numbered(pieces)[0] == whole, (first, second)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            "Scores lie in [0, 1] for all inputs [2].",
+            "Scores lie in [0, 1] for all inputs [1].",
+        ),
+        ("Ranges [0-10] apply.", "Ranges [0-10] apply."),
+        ("Offset [0] comes first.", "Offset [0] comes first."),
+        ("Take items[0] first [2].", "Take items[0] first [1]."),
+    ],
+    ids=["interval", "range", "bare-zero", "zero-subscript"],
+)
+def test_a_number_that_cannot_be_a_citation_is_kept_and_not_counted_however_it_is_split(
+    answer: str, expected: str
+) -> None:
+    for first, second in combinations(range(len(answer) + 1), 2):
+        text, numbering = _numbered([answer[:first], answer[first:second], answer[second:]])
+        assert (text, numbering.dropped) == (expected, 0), (first, second)
