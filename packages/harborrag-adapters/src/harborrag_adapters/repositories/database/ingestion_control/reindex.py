@@ -163,6 +163,7 @@ class ReindexJobRepository:
         tenant_id: str,
         target_processing_fingerprint: str,
         document_id: str | None = None,
+        after_document_id: str | None = None,
         limit: int = 10_000,
     ) -> tuple[str, ...]:
         if not 1 <= limit <= 100_000:
@@ -184,6 +185,8 @@ class ReindexJobRepository:
         )
         if document_id is not None:
             query = query.where(DOCUMENTS.c.document_id == document_id)
+        if after_document_id is not None:
+            query = query.where(DOCUMENTS.c.document_id > after_document_id)
         async with self._client.sessions() as session:
             result = await session.execute(query)
             return tuple(result.scalars().all())

@@ -63,8 +63,8 @@ authoritative source scan, and compares each record with the active document ver
 - New source record: process and publish it.
 - Changed source or canonical content: create and publish a new immutable version.
 - Changed retrieval metadata only, such as a Jira assignee, priority or status
-  category, or a local file's modification time under the default
-  `checksum_mode: stat`: create a new version that reuses the
+  category, the owner of a Confluence Cloud page, or a local file's modification
+  time under the default `checksum_mode: stat`: create a new version that reuses the
   stored evidence vectors and carries the new payload values.
 - Changed processing fingerprint: reprocess it, even in incremental mode.
 - Unchanged record: keep the active version and skip the expensive downstream work.
@@ -91,6 +91,10 @@ changed since a date-time, send `updated_after` in the HTTP body, or pass
 `2026-11-01T00:00:00Z`; see
 [`POST /v1/admin/ingestions`](connections.md#post-v1adminingestions). To narrow what a
 connection reads, change its `config`.
+
+For Confluence, `updated_after` selects pages by the date of their last edit. Changing only
+a page's owner is not an edit, so such a run can miss it. The next run without
+`updated_after` picks it up.
 
 ## Run a force ingestion
 

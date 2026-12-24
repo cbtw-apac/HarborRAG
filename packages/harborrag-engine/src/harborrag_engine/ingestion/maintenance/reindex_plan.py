@@ -8,6 +8,10 @@ from harborrag_core.domain.document import Document
 from harborrag_core.ingestion import ProcessingProfile
 
 
+class NextScanRequiredError(ValueError):
+    """A stored document that a reindex cannot update, but the next scan of its source does."""
+
+
 @dataclass(frozen=True, slots=True)
 class ReindexPlan:
     """Minimal connector-free rebuild selected from profile drift.
@@ -75,12 +79,14 @@ def processing_profile_from_canonical(document: Document) -> ProcessingProfile:
         The validated processing profile.
 
     Raises:
-        ValueError: The page needs a fresh fetch or its profile is missing or invalid.
+        NextScanRequiredError: A page stored without its contributors, which only a
+            fresh fetch provides.
+        ValueError: The stored profile is missing or invalid.
     """
     extra = document.provenance.extra
     # Current pages always record publishers, even when the API returns none.
     if document.content_type == "confluence_page" and "page_contributors" not in extra:
-        raise ValueError("legacy page metadata requires a fresh Confluence fetch")
+        raise NextScanRequiredError("legacy page metadata requires a fresh Confluence fetch")
     value = extra.get("processing_profile")
     if not isinstance(value, dict):
         raise ValueError("canonical artifact has no reusable processing profile")

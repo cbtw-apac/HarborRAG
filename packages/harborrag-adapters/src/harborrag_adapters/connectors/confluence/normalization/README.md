@@ -25,10 +25,16 @@ Cloud pages use the current owner from `history.ownedBy`. If the response omits
 ownership, `page_owner` stays unset on chunks. Publisher display names are trimmed
 and deduplicated in API order. Text and table chunks carry the publisher list.
 
+Transferring a Cloud page does not change its version, so discovery (`discovery.py`) also
+puts the owner's account ID in the change key. The next run then reads the page again.
+If the owner's name cannot be looked up because of a temporary error, that read fails and
+is retried, and the published version stays active until it succeeds.
+Blog posts and Data Center pages have no owner.
+
 Fetch existing pages again from Confluence before running connector-free reindexing.
 Older canonical pages lack `page_contributors`, and their saved API responses may
-lack the required expansions. Reindexing rejects those pages. An empty list on a
-freshly normalized page is valid.
+lack the required expansions. Reindexing skips those pages until their next scan
+replaces them. An empty list on a freshly normalized page is valid.
 
 ## Page structure
 
