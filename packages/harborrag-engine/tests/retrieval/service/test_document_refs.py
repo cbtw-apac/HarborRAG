@@ -217,6 +217,54 @@ async def test_a_parent_that_cannot_be_checked_is_withheld(permissions) -> None:
     assert ref.connection_id == "conn_1"
 
 
+PARENT_PAGE = "https://example.atlassian.net/wiki/spaces/ENG/pages/1"
+
+
+def _linked_attachment(index: int, parent_key: str):
+    locator = {"uri": f"{PARENT_PAGE}#attachment-{index}"}
+    return draft_from_payload(
+        _payload(
+            index,
+            document_kind="attachment",
+            parent_source_item_id=parent_key,
+            citation_locator=locator,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_keeps_the_parent_link_only_when_the_parent_is_readable() -> None:
+    parents = {"CPM-1": "doc_1", "CPM-9": "doc_hidden"}
+    lookup = _Lookup({f"doc_{i}": _identity(i, source_item_to_document=parents) for i in (2, 3)})
+    resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
+
+    shown, hidden = await resolver.resolve(
+        CONTEXT, [_linked_attachment(2, "CPM-1"), _linked_attachment(3, "CPM-9")]
+    )
+
+    assert (shown.parent_document_id, shown.url) == ("doc_1", PARENT_PAGE)
+    assert (hidden.parent_document_id, hidden.url) == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lookup",
+    [None, _Lookup({}), _Lookup({"doc_2": _identity(2)})],
+    ids=["no-lookup", "unknown-document", "parent-not-indexed"],
+)
+async def test_an_attachment_whose_parent_is_unresolved_has_no_link(lookup) -> None:
+    resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
+    [ref] = await resolver.resolve(CONTEXT, [_linked_attachment(2, "CPM-1")])
+    assert (ref.parent_document_id, ref.url) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_document_without_a_parent_keeps_its_link() -> None:
+    draft = draft_from_payload(_payload(1, citation_locator={"uri": PARENT_PAGE}))
+    [ref] = await DocumentRefResolver(None).resolve(CONTEXT, [draft])
+    assert ref.url == PARENT_PAGE
+
+
 @pytest.mark.parametrize(
     ("metadata", "source_key", "updated_at"),
     [
