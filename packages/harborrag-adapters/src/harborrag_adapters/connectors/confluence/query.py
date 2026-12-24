@@ -30,7 +30,9 @@ COMMENT_EXPAND = "body.storage,history"
 # retiring v1 content endpoints. ``search`` (the general CQL search, not
 # content-scoped) is still served, but it wraps each hit in a ``content``
 # envelope and expects expand paths prefixed with ``content.`` accordingly.
-CLOUD_SEARCH_EXPAND = ",".join(f"content.{field}" for field in DESCRIPTOR_EXPAND.split(","))
+CLOUD_SEARCH_EXPAND = ",".join(
+    f"content.{field}" for field in (*DESCRIPTOR_EXPAND.split(","), "history.ownedBy")
+)
 DEFAULT_PAGE_SIZE = 25
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")

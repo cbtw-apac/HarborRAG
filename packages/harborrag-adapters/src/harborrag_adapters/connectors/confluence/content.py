@@ -299,7 +299,24 @@ class ConfluenceContentAPI:
         v1 content API retirement.
 
         An unknown account, or a token that may not read users, is a completed
-        answer: it is cached as nameless and the page still loads.
+        answer: it is cached as nameless and the page still loads. Any other
+        failure leaves this one use without a name.
+        """
+        try:
+            return self._look_up_display_name(account_id)
+        except FetchError:
+            return None
+
+    def _look_up_display_name(self, account_id: object) -> str | None:
+        """Resolve an account ID like ``_resolve_display_name``, but raise on a failed lookup.
+
+        A failure (429, 5xx after retries, ...) is not a completed lookup --
+        caching it would pin this account as nameless for the connector's
+        lifetime instead of retrying it on the next page/comment that
+        references it.
+
+        Raises:
+            FetchError: The lookup failed without an answer about the account.
         """
         resolved_id = str(account_id or "").strip()
         if not resolved_id:
@@ -311,12 +328,6 @@ class ConfluenceContentAPI:
         except (ItemNotFoundError, AuthorizationError):
             self._cloud_display_names[resolved_id] = None
             return None
-        except FetchError:
-            # A transient failure (429, 5xx after retries, ...) is not a
-            # completed lookup -- caching it would pin this account as
-            # nameless for the connector's lifetime instead of retrying it
-            # on the next page/comment that references it.
-            return None
         name = response.get("displayName")
         resolved_name = name.strip() or None if isinstance(name, str) else None
         self._cloud_display_names[resolved_id] = resolved_name
@@ -326,6 +337,35 @@ class ConfluenceContentAPI:
         """Build a v1-shaped ``{"displayName": ...}`` object, or empty if unresolved."""
         name = self._resolve_display_name(account_id)
         return {"displayName": name} if name else {}
+
+    def _owner_block(self, account_id: object, *, with_name: bool) -> dict[str, str]:
+        """Build the v1-shaped owner of a page.
+
+        Change detection compares the account ID, so it is present even when the
+        account has no name. A page published without its owner's name would count
+        as unchanged from then on and never get it, so a lookup worth repeating
+        fails the load instead, and the page is read again.
+
+        Args:
+            account_id: The page's ``ownerId``.
+            with_name: Whether to look the name up; discovery compares only the ID.
+
+        Raises:
+            FetchError: The name lookup failed and may succeed when repeated.
+        """
+        owner_id = str(account_id or "").strip()
+        if not owner_id:
+            return {}
+        owner = {"accountId": owner_id}
+        if not with_name:
+            return owner
+        try:
+            name = self._look_up_display_name(owner_id)
+        except FetchError as error:
+            if error.retryable:
+                raise
+            return owner
+        return {**owner, "displayName": name} if name else owner
 
     def _paginate_v2(
         self,
@@ -476,9 +516,9 @@ class ConfluenceContentAPI:
         posts have no ancestors or children. ``history.createdDate`` survives
         (v2's ``createdAt``), and the creator/latest-editor/current-owner
         display names are resolved from v2's ``authorId``/``version.authorId``/
-        ``ownerId`` account IDs via ``_resolve_display_name``. Contributors
-        come from the version history, and only when ``with_body`` is true:
-        discovery never reads them.
+        ``ownerId`` account IDs via the ``user`` endpoint. Contributors come
+        from the version history. Contributors and the owner's name are
+        fetched only when ``with_body`` is true: discovery never reads them.
         """
         params = {"body-format": "storage"} if with_body else None
         kind, item = self._resolve_cloud_content(content_id, params=params)
@@ -520,7 +560,7 @@ class ConfluenceContentAPI:
             "history": {
                 "createdDate": item.get("createdAt"),
                 "createdBy": self._author_block(item.get("authorId")),
-                "ownedBy": self._author_block(item.get("ownerId")),
+                "ownedBy": self._owner_block(item.get("ownerId"), with_name=with_body),
                 "contributors": {"publishers": {"users": contributors}},
             },
             "ancestors": [_v1_page_ref(ancestor) for ancestor in ancestors],
