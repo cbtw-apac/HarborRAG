@@ -167,7 +167,10 @@ This release has two ways to rebuild projections:
   [Ingestion modes](../../users/ingestion-modes.md) for the HTTP, CLI and SDK forms.
 - **Reindex without the connector.** The `harborrag.reindex` Temporal workflow rebuilds
   projections from canonical artifacts. No CLI command or HTTP route starts it yet; the
-  deployed ingestion smoke starts it through the runtime's Temporal client.
+  deployed ingestion smoke starts it through the runtime's Temporal client. It skips a
+  document that only the next scan of its source can update: a Confluence page stored
+  without `page_contributors`, or a document stored under its legacy ID. The job counts
+  these as skipped, not failed, and they do not use up its `limit`.
 
 To move a deployment between versions, follow [Upgrading](../../users/upgrading/README.md). Stored
 projections are not migrated between 2.0.0a1 and 2.0.0a2, so that upgrade is a reset followed

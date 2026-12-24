@@ -5,7 +5,16 @@ from __future__ import annotations
 import json
 
 import pytest
-from confluence_test_helpers import FakeConfluenceClient, cloud_config, light_content
+from confluence_test_helpers import (
+    CloudPageOptions,
+    FakeConfluenceClient,
+    add_cloud_blogpost,
+    add_cloud_page,
+    cloud_config,
+    cloud_hit,
+    dc_config,
+    light_content,
+)
 
 from harborrag_adapters.connectors.confluence import ConfluenceConnector
 from harborrag_adapters.connectors.exceptions import (
@@ -23,15 +32,15 @@ def test_discover_paginates_and_filters_excluded_labels():
     """calls[0] is the auth pre-flight (user/current), calls[1] the first search page."""
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
+        "search",
         {
             "results": [
-                light_content("1", "Keep"),
-                light_content("2", "Skip", labels=["archived"]),
+                cloud_hit(light_content("1", "Keep")),
+                cloud_hit(light_content("2", "Skip", labels=["archived"])),
             ],
-            "_links": {"next": "/rest/api/content/search?cursor=abc"},
+            "_links": {"next": "/rest/api/search?cursor=abc"},
         },
-        {"results": [light_content("3", "Keep Also")], "_links": {}},
+        {"results": [cloud_hit(light_content("3", "Keep Also"))], "_links": {}},
     )
     connector = ConfluenceConnector(
         cloud_config(exclude_labels=["archived"]),
@@ -55,8 +64,8 @@ def test_discover_excludes_live_docs_even_when_content_types_is_page():
     live_doc["subtype"] = "live"
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
-        {"results": [light_content("1", "Keep"), live_doc], "_links": {}},
+        "search",
+        {"results": [cloud_hit(light_content("1", "Keep")), cloud_hit(live_doc)], "_links": {}},
     )
     connector = ConfluenceConnector(
         cloud_config(content_types=["page"], page_size=10),
@@ -79,7 +88,7 @@ def test_cql_from_query_treats_pattern_as_safe_text_search_not_raw_cql():
 
 def test_discover_supports_direct_content_ids_without_search():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Direct"))
+    add_cloud_page(client, "1", "Direct")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1", "2"]}, limit=1)))
@@ -89,9 +98,24 @@ def test_discover_supports_direct_content_ids_without_search():
     assert records[0].metadata["space_key"] == "ENG"
 
 
+def test_discover_direct_id_blog_post_has_no_children_to_traverse():
+    # Explicit-ID discovery defaults include_children to True; a blog post
+    # has no v2 children resource at all, so traversal must recognize its
+    # kind and skip it rather than requesting pages/{blogpost-id}/children
+    # (which doesn't exist) after already yielding the blog post itself.
+    client = FakeConfluenceClient()
+    add_cloud_blogpost(client, "1", "Weekly Update")
+    connector = ConfluenceConnector(cloud_config(), client=client)
+
+    records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
+
+    assert [record.locator for record in records] == ["1"]
+    assert all("pages/1/children" not in endpoint for endpoint, _ in client.calls)
+
+
 def test_discover_carries_exact_attachment_selection_to_admission() -> None:
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Direct"))
+    add_cloud_page(client, "1", "Direct")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     record = next(
@@ -113,7 +137,7 @@ def test_discover_carries_exact_attachment_selection_to_admission() -> None:
 
 def test_discover_rejects_direct_content_ids_outside_configured_space():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Direct", space_key="OPS"))
+    add_cloud_page(client, "1", "Direct", CloudPageOptions(space_id="other-space-id"))
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     with pytest.raises(DocumentProcessingError, match="outside configured space"):
@@ -129,13 +153,8 @@ def test_discover_rejects_query_space_override():
 
 def test_discover_can_expand_child_pages_for_direct_ids():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Parent"))
-    client.add("content/2", light_content("2", "Child"))
-    client.add(
-        "content/1/child/page",
-        {"results": [light_content("2", "Child")]},
-    )
-    client.add("content/2/child/page", {"results": []})
+    add_cloud_page(client, "1", "Parent", CloudPageOptions(children=["2"]))
+    add_cloud_page(client, "2", "Child")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     records = list(
@@ -152,15 +171,9 @@ def test_discover_includes_every_child_page_of_direct_ids():
     filter; the configured space bounds the walk.
     """
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Parent"))
-    client.add("content/2", light_content("2", "First child"))
-    client.add("content/3", light_content("3", "Second child"))
-    client.add(
-        "content/1/child/page",
-        {"results": [light_content("2", "First child"), light_content("3", "Second child")]},
-    )
-    client.add("content/2/child/page", {"results": []})
-    client.add("content/3/child/page", {"results": []})
+    add_cloud_page(client, "1", "Parent", CloudPageOptions(children=["2", "3"]))
+    add_cloud_page(client, "2", "First child")
+    add_cloud_page(client, "3", "Second child")
     connector = ConfluenceConnector(cloud_config(page_size=10), client=client)
 
     records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
@@ -170,7 +183,7 @@ def test_discover_includes_every_child_page_of_direct_ids():
 
 def test_discover_skips_child_pages_of_direct_ids_when_opted_out():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Parent"))
+    add_cloud_page(client, "1", "Parent")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     records = list(
@@ -180,13 +193,24 @@ def test_discover_skips_child_pages_of_direct_ids_when_opted_out():
     )
 
     assert [record.locator for record in records] == ["1"]
+    # The summary fetch behind direct-ID discovery never reads the child list,
+    # so it skips paginating it entirely.
     assert [endpoint for endpoint, _params in client.calls if endpoint != "user/current"] == [
-        "content/1"
+        "v2:pages/1",
+        "v2:pages/1/ancestors",
+        "v2:pages/1/labels",
+        "v2:spaces",
     ]
 
 
 def _parent_with_filtered_children(client: FakeConfluenceClient) -> None:
-    """Parent 1 -> archived 2 -> grandchild 3, and live doc 4 under 1."""
+    """Parent 1 -> archived 2 -> grandchild 3, and live doc 4 under 1.
+
+    Data Center, not Cloud: a live doc's only tell is v1's ``subtype: "live"``,
+    which Cloud's v2 page endpoints that back direct-ID discovery don't expose at
+    all, so this scenario can only be exercised against Data Center's unmigrated
+    v1 path.
+    """
     live_doc = light_content("4", "Live doc")
     live_doc["subtype"] = "live"
     client.add("content/1", light_content("1", "Parent"))
@@ -207,7 +231,7 @@ def test_discover_applies_label_and_live_doc_filters_to_direct_ids_and_children(
     client = FakeConfluenceClient()
     _parent_with_filtered_children(client)
     connector = ConfluenceConnector(
-        cloud_config(exclude_labels=["archived"], page_size=10), client=client
+        dc_config(exclude_labels=["archived"], page_size=10), client=client
     )
 
     records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
@@ -215,11 +239,25 @@ def test_discover_applies_label_and_live_doc_filters_to_direct_ids_and_children(
     assert [record.locator for record in records] == ["1", "3"]
 
 
+def test_discover_excludes_live_doc_reached_by_direct_id_on_cloud_when_v2_reports_subtype():
+    # Best-effort guard, not a confirmed one: unverified whether Cloud's v2
+    # pages/{id} actually exposes "subtype" for a real live doc, but the shim
+    # carries it through verbatim if present, so this at least proves
+    # explicit-ID discovery enforces the same rejection once it's there.
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Live Doc", CloudPageOptions(subtype="live"))
+    connector = ConfluenceConnector(cloud_config(content_types=["page"]), client=client)
+
+    records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))
+
+    assert records == []
+
+
 def test_discover_limit_counts_only_direct_id_records_that_pass_filters():
     client = FakeConfluenceClient()
     _parent_with_filtered_children(client)
     connector = ConfluenceConnector(
-        cloud_config(exclude_labels=["archived"], page_size=10), client=client
+        dc_config(exclude_labels=["archived"], page_size=10), client=client
     )
 
     records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]}, limit=2)))
@@ -229,7 +267,7 @@ def test_discover_limit_counts_only_direct_id_records_that_pass_filters():
 
 def test_direct_id_discovery_stops_before_child_traversal_at_limit():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Parent"))
+    add_cloud_page(client, "1", "Parent")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     records = list(
@@ -243,17 +281,22 @@ def test_direct_id_discovery_stops_before_child_traversal_at_limit():
     )
 
     assert [record.locator for record in records] == ["1"]
+    # The summary fetch behind direct-ID discovery never reads the child list,
+    # so it skips paginating it entirely.
     assert [endpoint for endpoint, _params in client.calls if endpoint != "user/current"] == [
-        "content/1"
+        "v2:pages/1",
+        "v2:pages/1/ancestors",
+        "v2:pages/1/labels",
+        "v2:spaces",
     ]
 
 
 def test_discover_stops_at_limit_during_search():
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
+        "search",
         {
-            "results": [light_content("1", "A"), light_content("2", "B")],
+            "results": [cloud_hit(light_content("1", "A")), cloud_hit(light_content("2", "B"))],
             "_links": {},
         },
     )
@@ -267,8 +310,8 @@ def test_discover_stops_at_limit_during_search():
 def test_discover_content_types_filter_accepts_list_value():
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
-        {"results": [light_content("1", "A")], "_links": {}},
+        "search",
+        {"results": [cloud_hit(light_content("1", "A"))], "_links": {}},
     )
     connector = ConfluenceConnector(cloud_config(page_size=10), client=client)
 
@@ -282,11 +325,11 @@ def test_discover_content_types_filter_accepts_list_value():
 def test_discover_labels_filter_uses_label_alias_and_matches_include_labels():
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
+        "search",
         {
             "results": [
-                light_content("1", "Match", labels=["runbook"]),
-                light_content("2", "NoMatch", labels=["draft"]),
+                cloud_hit(light_content("1", "Match", labels=["runbook"])),
+                cloud_hit(light_content("2", "NoMatch", labels=["draft"])),
             ],
             "_links": {},
         },
@@ -405,12 +448,12 @@ def test_discover_strips_json_envelope_from_credential_check_failure(monkeypatch
 def test_discover_page_verifies_credentials_only_once_across_pages():
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
+        "search",
         {
-            "results": [light_content("1", "A")],
-            "_links": {"next": "/rest/api/content/search?cursor=tok2"},
+            "results": [cloud_hit(light_content("1", "A"))],
+            "_links": {"next": "/rest/api/search?cursor=tok2"},
         },
-        {"results": [light_content("2", "B")], "_links": {}},
+        {"results": [cloud_hit(light_content("2", "B"))], "_links": {}},
     )
     connector = ConfluenceConnector(cloud_config(page_size=1), client=client)
 
@@ -422,7 +465,7 @@ def test_discover_page_verifies_credentials_only_once_across_pages():
 
 def test_content_ids_from_query_accepts_bare_string():
     client = FakeConfluenceClient()
-    client.add("content/1", light_content("1", "Direct"))
+    add_cloud_page(client, "1", "Direct")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     records = list(

@@ -128,7 +128,9 @@ If the worker reports that earlier chunk or representation artifacts are missing
 a metadata-only update, current releases fall back to fresh encoding; this reuse is an
 optimization and must not fail the ingestion. For a run an older worker created, let it
 finish, deploy the current worker, and retry its retryable document failures with
-`POST /v1/admin/ingestions/{ingestion_id}/retry-failures`.
+`POST /v1/admin/ingestions/{ingestion_id}/retry-failures`. If the retry answers
+`409 invalid_state` because the processing configuration changed, start a new ingestion of
+the connection instead.
 
 ### A stopped ingestion still answers `409 already_running`
 

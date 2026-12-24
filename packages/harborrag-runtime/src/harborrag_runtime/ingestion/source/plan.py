@@ -333,6 +333,11 @@ class SourcePlanRepository:
 
     @staticmethod
     def _dump(item: PlannedDocumentRelease) -> dict[str, object]:
+        """Return the stored form of one planned release.
+
+        An admission field without a value is left out, because a worker from before
+        the field refuses a plan that names it.
+        """
         request = item.request
         source = request.source
         return {
@@ -351,7 +356,7 @@ class SourcePlanRepository:
                     "checksum": source.checksum,
                 },
                 "source_identity": request.source_identity.model_dump(mode="json"),
-                "admission": request.admission.model_dump(mode="json"),
+                "admission": request.admission.model_dump(mode="json", exclude_none=True),
                 "processing": request.processing.model_dump(mode="json"),
                 "configuration_fingerprint": request.configuration_fingerprint,
                 "discovery_decision": (
