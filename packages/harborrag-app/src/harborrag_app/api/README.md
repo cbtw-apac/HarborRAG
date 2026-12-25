@@ -87,7 +87,7 @@ key check also reads.
 | Method | Path | Class and lowest role | Behavior |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | none | Liveness; calls no dependency |
-| `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
+| `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways. When `HARBORRAG_ACCESS_DB_URL` names another host or port than the control database, that server must answer too, as the check `access` |
 | `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
 | `POST` | `/v1/search` | `protected`, `reader` | The passages the key may read, best first, as `items` with `Cache-Control: no-store`; `project_ids` and `source_ids` narrow the search and answer `404 not_found` for anything outside the grants, `filters` only narrow, and a `facet.*` filter answers `403 graph_search_closed` |
 | `GET` | `/v1/evidence/{evidence_id}` | `protected`, `reader` | One passage by the `evidence_id` of a search hit, with the hit's fields except `score` and `relevance`, and `Cache-Control: no-store`; a passage outside the key's grants answers `404 not_found`, the same as an unknown ID, after the same single permission lookup, and `503 dependency_unavailable` while the permission store cannot be read |
