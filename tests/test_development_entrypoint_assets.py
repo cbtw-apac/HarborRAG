@@ -147,7 +147,7 @@ esac
     assert expected_docker_call in docker_calls
     if arguments == ("--build", "up"):
         assert "Building HarborRAG API image" in result.stdout
-        assert " up --build" in docker_calls
+        assert "docker-compose.yml up --build" in docker_calls
 
 
 def test_api_and_worker_reuse_local_images_unless_rebuild_is_requested() -> None:
@@ -816,6 +816,7 @@ def _copy_dev_checks(script: Path) -> None:
         ("", "", "LOCAL_SOURCE_PATH is not set"),
         ("LOCAL_SOURCE_PATH=", "", "LOCAL_SOURCE_PATH is not set"),
         ("LOCAL_SOURCE_PATH=./missing", "", "source directory does not exist"),
+        pytest.param(None, "", "source directory does not exist", id="docs-deleted"),
         ("LOCAL_SOURCE_PATH=./notes # local files", "notes", ""),
         ("LOCAL_SOURCE_PATH=./docs\n LOCAL_SOURCE_PATH = ./notes  ", "notes", ""),
         ("LOCAL_SOURCE_PATH=$(touch executed)", "", "source directory does not exist"),
@@ -834,7 +835,8 @@ def test_dev_up_resolves_the_same_mount_for_api_and_worker(
     if setting is not None:
         (tmp_path / "env/.env.connector").write_text(setting, encoding="utf-8")
     # A real docs folder must never hide an invalid or omitted setting.
-    (tmp_path / "docs").mkdir()
+    if setting is not None:
+        (tmp_path / "docs").mkdir()
     if expected_folder:
         (tmp_path / expected_folder).mkdir(exist_ok=True)
 
@@ -881,8 +883,8 @@ esac
     (api,) = [line for line in calls if "--project-name harborrag-api" in line]
     (worker,) = [line for line in calls if "--profile worker up" in line]
     assert "docker-compose.temporal.gpu.yml" in worker
-    # Without a folder the fallback must stay out of /data/sources, where it would be scanned.
-    expected_dir = str(tmp_path / expected_folder) if expected_folder else ""
+    # Without a folder, mount one every checkout has, and keep it out of /data/sources.
+    expected_dir = tmp_path / (expected_folder or "config")
     expected_name = "sources" if expected_folder else "local-source-missing"
     for call in (api, worker):
         assert call.endswith(f"source_dir={expected_dir} name={expected_name}")
@@ -891,6 +893,36 @@ esac
         assert "Nothing is mounted" in result.stderr
     else:
         assert "Nothing is mounted" not in result.stderr
+
+
+@pytest.mark.unit
+def test_sharepoint_login_needs_no_local_source_folder(tmp_path: Path) -> None:
+    """The one-off login container mounts a folder every checkout has, not docs/."""
+    bootstrap = _bootstrap_project(tmp_path, database_volume=False)()
+    assert bootstrap.returncode == 0, bootstrap.stderr
+    fake_bin = tmp_path / "fake-bin"
+    docker = fake_bin / "docker"
+    docker.write_text(
+        r"""#!/usr/bin/env sh
+case " $* " in
+  *" run "*) printf '%s %s' "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_NAME" > mount ;;
+esac
+""",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        ["bash", "scripts/deployment/dev.sh", "sharepoint-login", "--tenant", "acme"],
+        cwd=tmp_path,
+        env={"PATH": f"{fake_bin}:{os.environ['PATH']}"},
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    mount = (tmp_path / "mount").read_text(encoding="utf-8")
+    assert mount == f"{tmp_path / 'config'} local-source-missing"
 
 
 @pytest.mark.parametrize("grant_fails", [False, True])

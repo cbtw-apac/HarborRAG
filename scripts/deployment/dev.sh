@@ -17,8 +17,16 @@ API_IMAGE="${HARBORRAG_API_IMAGE:-harborrag-api-api}"
 TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}"
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
-# Only resolve_local_source_dir may choose the local source mount.
-unset HARBORRAG_LOCAL_SOURCE_DIR HARBORRAG_LOCAL_SOURCE_NAME
+
+# Mount config/, which every checkout has, at a path nothing reads. /data/sources then does
+# not exist, so only the local-file connector fails. The name is not a path, because Git Bash
+# rewrites values that look like one.
+disable_local_source_mount() {
+    export HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/config"
+    export HARBORRAG_LOCAL_SOURCE_NAME=local-source-missing
+}
+# Only resolve_local_source_dir may turn the mount on; commands that skip it need no folder.
+disable_local_source_mount
 
 usage() {
     cat <<'EOF'
@@ -242,15 +250,12 @@ api_compose() {
 
 # The API and the workers mount the same folder, so connection tests see what runs read.
 #
-# A missing or wrong LOCAL_SOURCE_PATH only warns. The Compose fallback folder then goes to
-# a path nothing reads, so /data/sources does not exist, the local-file connector fails to
-# build, and the other connectors still run. An empty folder at /data/sources would be unsafe:
-# an image built before the empty-root check would scan zero files, and two such runs in a row
-# retire the documents ingested earlier. The name is not a path, because Git Bash rewrites
-# values that look like one.
+# A missing or wrong LOCAL_SOURCE_PATH only warns and leaves the mount disabled, so the other
+# connectors still run. An empty folder at /data/sources would be unsafe: an image built
+# before the empty-root check would scan zero files, and two such runs in a row retire the
+# documents ingested earlier.
 resolve_local_source_dir() {
-    unset HARBORRAG_LOCAL_SOURCE_DIR
-    export HARBORRAG_LOCAL_SOURCE_NAME=local-source-missing
+    disable_local_source_mount
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
     local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"

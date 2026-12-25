@@ -192,14 +192,16 @@ Fix the setting or the folder, then run `scripts/deployment/dev.sh up` again bef
 
 If the mounted folder is empty, the local connector refuses to scan it so it cannot retire
 earlier documents by mistake. Put the files back in the same folder and start the ingestion
-again.
+again. To remove every document on purpose, leave one file the connector skips, such as
+`.keep`, and run the ingestion twice.
 
 Run `scripts/deployment/dev.sh down`, then `scripts/deployment/dev.sh up`, in these cases:
 
 - The folder was deleted and created again. The running containers still point to the
   deleted one, and `up` alone does not replace them.
-- The folder was missing when Docker restarted, for example after a reboot. The API and the
-  worker cannot start without it, so the other connectors stop too.
+- The folder was missing when Docker restarted, for example because a network drive was
+  mounted late after a reboot. The API and the worker cannot start without it, so chat,
+  search and the other connectors stop too.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.
