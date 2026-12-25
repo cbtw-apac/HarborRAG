@@ -20,7 +20,7 @@ from harborrag_adapters.parsers.common.validation import (
     wrap_parse_errors,
 )
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine
+from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine, single_line_cell
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
@@ -47,6 +47,7 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
 
     parser_name: ClassVar[str] = "excel"
     parser_engine: ClassVar[str] = "openpyxl/xlrd"
+    parser_version: ClassVar[str | None] = "1.1.0"
     suffixes: ClassVar[frozenset[str]] = frozenset({"xls", "xlsx", "xlsm", "xltx", "xltm"})
     content_types: ClassVar[frozenset[str]] = frozenset(
         {
@@ -184,7 +185,9 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                     )
                     rows: list[str] = []
                     for values in sheet.iter_rows(values_only=True):
-                        rendered = "\t".join(self._cell_to_text(value) for value in values).rstrip()
+                        rendered = "\t".join(
+                            single_line_cell(self._cell_to_text(value)) for value in values
+                        ).rstrip()
                         budget.consume_row(
                             len(values),
                             output_characters=len(rendered) + 1 if rendered.strip() else 0,
@@ -293,10 +296,12 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                     rows: list[str] = []
                     for row_index in range(sheet.nrows):
                         row = "\t".join(
-                            self._xls_cell_to_text(
-                                sheet.cell(row_index, column_index),
-                                workbook.datemode,
-                                xlrd,
+                            single_line_cell(
+                                self._xls_cell_to_text(
+                                    sheet.cell(row_index, column_index),
+                                    workbook.datemode,
+                                    xlrd,
+                                )
                             )
                             for column_index in range(sheet.ncols)
                         ).rstrip()

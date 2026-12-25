@@ -19,7 +19,7 @@ from harborrag_adapters.parsers.common.validation import (
     guard_input_size,
 )
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
-from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine
+from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine, single_line_cell
 from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
     ExcelSpreadsheetEngine,
 )
@@ -74,12 +74,6 @@ def _file_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
         return _header_dialect(lines, tsv=tsv)
     dialect.doublequote = True
     return dialect
-
-
-def _cell_text(cell: str) -> str:
-    """Return a cell on one line, since tabs and line breaks delimit the table."""
-
-    return " ".join(cell.strip().splitlines()).replace("\t", " ")
 
 
 class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
@@ -163,7 +157,7 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
                     }
                 )
                 continue
-            rendered = "\t".join(_cell_text(cell) for cell in row).rstrip()
+            rendered = "\t".join(single_line_cell(cell.strip()) for cell in row).rstrip()
             budget.consume_output(len(rendered) + 1)
             rendered_rows.append(rendered)
 
