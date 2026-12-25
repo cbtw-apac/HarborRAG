@@ -19,5 +19,11 @@
   ],
   "tests/acceptance/api/e2e/jira/HARBORRAG-1352-jira-ingestion.spec.ts::Step 3 Run detail and documents: unsupported file is skipped, every supported file succeeds": [
     "HARBORRAG-1583"
+  ],
+  "tests/acceptance/api/e2e/confluence/HARBORRAG-1364-confluence-ingestion.spec.ts::Step 4 Qdrant chunks carry the Confluence metadata of the run snapshot, page by page and attachment by attachment": [
+    "HARBORRAG-1607"
+  ],
+  "tests/acceptance/api/e2e/confluence/HARBORRAG-1364-confluence-ingestion.spec.ts::Step 4b HARBORRAG-1608: attachment chunks carry created_at and last_modified": [
+    "HARBORRAG-1608"
   ]
 }

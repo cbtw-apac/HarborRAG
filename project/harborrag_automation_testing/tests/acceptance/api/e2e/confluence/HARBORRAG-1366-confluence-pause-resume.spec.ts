@@ -472,9 +472,7 @@ test.describe('HARBORRAG-1366 Confluence -> ingestion pause, resume and cancel E
     const editedVersions = new Map<string, number>();
     for (const nn of EDITED_NUMBERS) editedVersions.set(pageIdOf(nn), (await writer.getPage(pageIdOf(nn))).version);
     await waitUntil('the edited run pages in Confluence search', async () => {
-      const results = (
-        await new ConfluenceService(request).searchContent(`label = "${E2E_LABEL}" and space = "${CONFLUENCE_SPACE}" and type = page`, { limit: 50 })
-      ).results;
+      const results = await new ConfluenceService(request).findPagesByLabel(CONFLUENCE_SPACE, E2E_LABEL);
       return [...editedVersions].every(([id, version]) => results.some((page) => String(page.id) === id && page.version?.number === version));
     });
 

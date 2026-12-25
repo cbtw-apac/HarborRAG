@@ -17,7 +17,17 @@ export const ALLOWED_EXTENSIONS_CONFLUENCE = [
   'html'
 ];
 
-export type ConfluenceAttachment = { id: string; title: string; mediaType: string; fileSize: number; version: number };
+export type ConfluenceAttachment = {
+  id: string;
+  title: string;
+  mediaType: string;
+  fileSize: number;
+  version: number;
+  /** When the attachment was first uploaded (Confluence createdAt). */
+  createdAt: string;
+  /** Date of its latest version (Confluence version.createdAt): the last_modified an attachment chunk should carry. */
+  updatedAt: string;
+};
 
 /** Lower-case extension of a file name, without the dot ('' when there is none). */
 export function extensionOf(fileName: string): string {

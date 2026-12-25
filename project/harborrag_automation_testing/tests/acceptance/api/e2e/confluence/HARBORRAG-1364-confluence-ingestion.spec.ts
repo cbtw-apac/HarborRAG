@@ -28,8 +28,9 @@
 //   - the logical_id of a confluence_page node is the page ID, and of a confluence_attachment node the attachment ID
 //   - the keywords of the 15 supported files are the ones of the Jira attachments issue (same file names, assumed same content)
 //   - the edge list of E2E-CONF-05 is not in the ticket body; step 12 checks only parent_of and the row keyword
-// Not checked, because the backend does not write them to Qdrant or the graph (see the review): author, children,
-// depth, comments in the Qdrant payload. The audit log entry of step 5 of the ticket has no reader in src/ yet.
+// Not checked, because the backend does not write them to Qdrant or the graph (see the review): author of body chunks
+// (the body chunks carry page_owner and page_contributors instead, HARBORRAG-1607), children, depth, comments in the
+// Qdrant payload. The audit log entry of step 5 of the ticket has no reader in src/ yet.
 
 import { test, expect, request as playwrightRequest, type APIRequestContext } from '@playwright/test';
 import { call } from '../../../../../src/api/clients/V2ApiClient';
@@ -51,10 +52,10 @@ import { config, missingEnv } from '../../../../../src/config/env';
 import { skipIfEnvMissing } from '../../../../../src/fixtures/EnvGuard';
 import { IngestionGraphReader } from '../../../../../src/services/falkor/IngestionGraphReader';
 import { graphDataReader } from '../../../../../src/services/falkor/GraphDataReader';
-import { AtlassianClient } from '../../../../../src/services/atlassian/AtlassianClient';
 import { ConfluenceService } from '../../../../../src/services/atlassian/ConfluenceService';
 import { confluenceConnectionBody } from '../../../../../src/services/atlassian/ConfluenceConnection';
 import { splitConfluenceAttachments, type ConfluenceAttachment } from '../../../../../src/services/atlassian/ConfluenceAttachments';
+import { readConfluencePage, type ConfluencePageSnapshot } from '../../../../../src/services/atlassian/ConfluencePageSnapshot';
 import { McpClient } from '../../../../../src/services/mcp/McpClient';
 import { graphRelationTypes, graphTriplets, listDocuments, listSources } from '../../../../../src/services/mcp/McpReaders';
 import { hitsOf, vectorSearch } from '../../../../../src/services/mcp/McpVectorSearch';
@@ -113,21 +114,7 @@ const TEMPORAL_ENV = ['TEMPORAL_UI_URL', 'HARBORRAG_TEMPORAL_NAMESPACE'];
 const MCP_ENV = ['HARBORRAG_MCP_URL', 'HARBORRAG_MCP_READER_KEY'];
 
 // One run = one content tenant and one graph tenant, both unique per run.
-type PageSnapshot = {
-  id: string;
-  title: string;
-  version: number;
-  spaceKey: string;
-  spaceId: string;
-  author: string | null;
-  createdAt: string;
-  updatedAt: string;
-  labels: string[];
-  ancestorIds: string[];
-  commentCount: number;
-  commentAuthors: string[];
-  attachments: ConfluenceAttachment[];
-};
+type PageSnapshot = ConfluencePageSnapshot;
 
 /** IDs of the run pages, found by label and title in step 2. */
 type RunRoles = { rich: string; child: string; comments: string; sso: string };
@@ -164,8 +151,7 @@ const expectedDocuments = (): number => runPageIds().length + SUPPORTED_ATTACHME
 
 /** Finds the run pages: the pages with the run label in the space, one per role title. */
 async function discoverRunPages(request: APIRequestContext): Promise<RunRoles> {
-  const cql = `label = "${E2E_LABEL}" and space = "${CONFLUENCE_SPACE}" and type = page`;
-  const found = (await new ConfluenceService(request).searchContent(cql, { limit: 50 })).results;
+  const found = await new ConfluenceService(request).findPagesByLabel(CONFLUENCE_SPACE, E2E_LABEL);
   if (found.length !== 4) throw new Error(`expected 4 pages with label ${E2E_LABEL} in ${CONFLUENCE_SPACE}, found ${found.length}`);
   const idOf = (title: string): string => {
     const hits = found.filter((page) => page.title === title);
@@ -193,52 +179,6 @@ function attachmentsOfRun(): { supported: ConfluenceAttachment[]; unsupported: C
   return splitConfluenceAttachments(requireSnapshot().flatMap((page) => page.attachments));
 }
 
-/** Reads one page, its labels, ancestors, comments and attachments from Confluence (the state the snapshot records). */
-async function readPage(request: APIRequestContext, pageId: string): Promise<PageSnapshot> {
-  const base = confluenceUrl!.replace(/\/$/, '');
-  const client = new AtlassianClient(request);
-  const page = await client.json<{
-    id: string;
-    title: string;
-    version?: { number?: number; when?: string };
-    space?: { key?: string; id?: number | string };
-    history?: { createdDate?: string; createdBy?: { displayName?: string } };
-    metadata?: { labels?: { results?: Array<{ name: string }> } };
-    ancestors?: Array<{ id: string }>;
-  }>(
-    await client.get(`${base}/rest/api/content/${pageId}`, { expand: 'version,space,history.createdBy,metadata.labels,ancestors' }),
-    `page ${pageId}`
-  );
-  const comments = await client.json<{ size?: number; results: Array<{ history?: { createdBy?: { displayName?: string } } }> }>(
-    await client.get(`${base}/rest/api/content/${pageId}/child/comment`, { limit: 250, depth: "all", expand: "history.createdBy" }),
-    `comments of ${pageId}`
-  );
-  const attachments = await client.json<{
-    results: Array<{ id: string; title: string; metadata?: { mediaType?: string }; extensions?: { fileSize?: number }; version?: { number?: number } }>;
-  }>(await client.get(`${base}/rest/api/content/${pageId}/child/attachment`, { limit: 250 }), `attachments of ${pageId}`);
-  return {
-    id: pageId,
-    title: page.title,
-    version: page.version?.number ?? 0,
-    spaceKey: page.space?.key ?? '',
-    spaceId: String(page.space?.id ?? ''),
-    // The backend stores the creator's display name, else the last editor's (mappers.py _author); here the creator.
-    author: page.history?.createdBy?.displayName ?? null,
-    createdAt: page.history?.createdDate ?? '',
-    updatedAt: page.version?.when ?? '',
-    labels: (page.metadata?.labels?.results ?? []).map((label) => label.name).sort(),
-    ancestorIds: (page.ancestors ?? []).map((ancestor) => String(ancestor.id)),
-    commentCount: comments.results.length,
-    commentAuthors: comments.results.map((comment) => comment.history?.createdBy?.displayName ?? '').filter((name) => name !== ''),
-    attachments: attachments.results.map((a) => ({
-      id: a.id,
-      title: a.title,
-      mediaType: a.metadata?.mediaType ?? '',
-      fileSize: a.extensions?.fileSize ?? 0,
-      version: a.version?.number ?? 0
-    }))
-  };
-}
 
 /** The attachment ID that a Qdrant or graph node names: Confluence attachments are keyed by their numeric ID. */
 const attachmentIdOf = (attachment: ConfluenceAttachment): string => String(attachment.id);
@@ -311,7 +251,7 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
     state.roles = await discoverRunPages(request);
     saveState();
     state.snapshot = [];
-    for (const pageId of runPageIds()) state.snapshot.push(await readPage(request, pageId));
+    for (const pageId of runPageIds()) state.snapshot.push(await readConfluencePage(request, confluenceUrl!, pageId));
     expect(state.snapshot.map((page) => page.spaceKey), 'every run page is in the configured space').toEqual(runPageIds().map(() => CONFLUENCE_SPACE));
     expect(snapshotOf(richPage()).labels, 'the rich page carries the run label').toContain(E2E_LABEL);
     saveState();
@@ -440,7 +380,8 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
     expect.soft(chunkIds.size, 'chunk_id is unique per point').toBe(points.length);
 
     // Page chunks (document_kind confluence_page, payload keys written by the backend): page_id is one of the run pages,
-    // and every page of the run has chunks whose metadata equals the snapshot: space_id, author, labels, last_modified.
+    // and every page of the run has chunks whose metadata equals the snapshot: space_id, author (comments), page owner and
+    // contributors (body chunks), labels, last_modified.
     const pagePoints = points.filter((point) => String(point.payload?.document_kind) === 'confluence_page');
     const pageIds = new Set(pagePoints.map((point) => String(point.payload?.page_id)));
     expect.soft([...pageIds].sort(), 'page_id of the page chunks equals the content ID of each run page').toEqual([...runPageIds()].sort());
@@ -455,8 +396,8 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
         expect.soft(String(payload.space_id), `${label} space_id`).toBe(page.spaceId);
         expect.soft(String(payload.page_id), `${label} page_id`).toBe(pageId);
         expect.soft(payload.document_kind, `${label} document_kind`).toBe('confluence_page');
-        // author: a comment chunk carries its comment's author, a body chunk carries the page's author.
-        // Attachment chunks are not checked for author.
+        // author: a comment chunk carries its comment's author. Body chunks (text, table) carry the page's owner and
+        // contributors instead, as page_owner and page_contributors (HARBORRAG-1607). Attachment chunks are not checked.
         const isComment = Array.isArray(payload.chunk_kind) && payload.chunk_kind.includes('comment');
         // created_at: a body chunk carries the page's creation date; a comment chunk carries its comment's date.
         if (isComment) {
@@ -467,10 +408,24 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
         if (isComment) {
           expect.soft(page.commentAuthors, `${label} comment author is one of the comment authors of the page`).toContain(payload.author);
         } else {
-          expect.soft(payload.author, `${label} body chunk author equals the page author`).toBe(page.author);
+          // Owner and contributors are expected on text, table and code chunks. Code chunks do not carry them yet
+          // (backend limits page_owner / page_contributors to text and table), so this check fails on code until it changes.
+          // page_owner is the page's current owner (history.ownedBy), not its creator.
+          expect.soft(payload.page_owner ?? null, `${label} body chunk page_owner equals the page owner`).toBe(page.owner);
+          expect
+            .soft(payload.page_contributors ?? [], `${label} body chunk page_contributors equals the page publishers`)
+            .toEqual(page.contributors);
         }
         expect.soft([...((payload.labels as string[]) ?? [])].sort(), `${label} labels`).toEqual(page.labels);
-        expect.soft(Date.parse(String(payload.last_modified)), `${label} last_modified`).toBe(Date.parse(page.updatedAt));
+        // last_modified: a body chunk carries the page's current version date; a comment chunk carries the latest version
+        // date of its comment (or reply), which Confluence keeps per comment version.
+        if (isComment) {
+          expect
+            .soft(page.commentLastModified.map((date) => Date.parse(date)), `${label} last_modified is the latest version of a comment`)
+            .toContain(Date.parse(String(payload.last_modified)));
+        } else {
+          expect.soft(Date.parse(String(payload.last_modified)), `${label} last_modified`).toBe(Date.parse(page.updatedAt));
+        }
         // status is set by the connector on comments only (document_transform.py); page body chunks carry none.
         if (isComment) {
           expect.soft(isFilled(payload.status), `${label} comment status is filled`).toBe(true);
@@ -495,21 +450,33 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
     }
   });
 
-  // Known bug HARBORRAG-1608: attachment chunks have no created_at / last_modified. test.fail() marks the test as expected to
-  // fail, so it stays green while the bug is open, and reports "unexpected pass" once the backend adds the fields.
-  test('Step 4b known bug HARBORRAG-1608: attachment chunks carry created_at and last_modified', { tag: '@step-4' }, async () => {
-    test.fail(true, 'HARBORRAG-1608: attachment chunks miss created_at and last_modified in the evidence payload');
+  // Open bug HARBORRAG-1608: attachment chunks have no created_at / last_modified in the evidence payload. This is a normal
+  // test: it fails while the bug is open.
+  test('Step 4b HARBORRAG-1608: attachment chunks carry created_at and last_modified', { tag: '@step-4' }, async () => {
     skipIfEnvMissing('QDRANT_URL');
     test.skip(state.finalStatus !== 'succeeded', 'step 2 must succeed first');
 
     const points = await scrollAll(`harborrag_${state.tenant}_evidence`, { must: [{ key: 'connector_type', match: { value: 'confluence' } }] });
     const attachmentPoints = points.filter((point) => String(point.payload?.document_kind) === 'attachment');
     expect(attachmentPoints.length, 'attachment chunks exist for this run').toBeGreaterThan(0);
+
+    // Each attachment chunk names its attachment in source_item_id (confluence://<space>/<page>/attachments/att<id>).
+    // Its created_at must be the attachment's upload date and its last_modified the date of its latest version, as
+    // Confluence reports them in the run snapshot.
+    const attachmentsById = new Map(requireSnapshot().flatMap((page) => page.attachments).map((attachment) => [attachment.id, attachment]));
     for (const point of attachmentPoints) {
       const payload = point.payload ?? {};
       const label = `${String(payload.document_title)} chunk ${String(payload.chunk_id)}`;
-      expect(Number.isNaN(Date.parse(String(payload.created_at))), `${label} created_at is a date`).toBe(false);
-      expect(Number.isNaN(Date.parse(String(payload.last_modified))), `${label} last_modified is a date`).toBe(false);
+      const attachmentId = /\/attachments\/att(\d+)$/.exec(String(payload.source_item_id ?? ''))?.[1];
+      const attachment = attachmentId ? attachmentsById.get(attachmentId) : undefined;
+      expect(attachment, `${label} belongs to an attachment of the run`).toBeDefined();
+      if (!attachment) continue;
+      expect(Date.parse(String(payload.created_at)), `${label} created_at equals the attachment upload date`).toBe(
+        Date.parse(attachment.createdAt)
+      );
+      expect(Date.parse(String(payload.last_modified)), `${label} last_modified equals the attachment's latest version date`).toBe(
+        Date.parse(attachment.updatedAt)
+      );
     }
   });
 
@@ -684,6 +651,8 @@ test.describe('HARBORRAG-1364 Confluence -> ingestion E2E', { tag: ['@HARBORRAG-
 
     test('Step 11 graph run: the content and graph ingestion of the rich page and child page succeed in the graph tenant', async ({ request }) => {
       skipIfEnvMissing(...TEMPORAL_ENV);
+      // The ingestion poll allows 15 minutes; the test must not stop before that.
+      test.setTimeout(15 * 60_000 + 60_000);
       await ensureProject(request, state.graphTenant, state.graphProject, `E2E Confluence 1364 graph ${runId}`);
       await ensureConnection(
         request,
