@@ -357,9 +357,10 @@ works without a bridge or a token.
 1. Install Node.js 20.18.1 or later on the system that runs Claude Desktop. On
    Windows, install it in Windows itself; Node.js inside WSL is not enough.
 2. Open `claude_desktop_config.json` as described in
-   [Claude Desktop](#claude-desktop) and add this entry. It is the same on
-   macOS, Linux and Windows. Replace `<token>` with your token and keep the word
-   `Bearer`.
+   [Claude Desktop](#claude-desktop) and add the entry for your platform.
+
+   On macOS or Linux, replace `<token>` with your token and keep the word
+   `Bearer`:
 
    ```json
    {
@@ -384,12 +385,43 @@ works without a bridge or a token.
    }
    ```
 
+   On Windows, replace `<Paste token>` with your token alone, without the word
+   `Bearer`:
+
+   ```json
+   {
+     "mcpServers": {
+       "harborrag": {
+         "command": "cmd",
+         "args": [
+           "/c",
+           "npx",
+           "-y",
+           "mcp-remote@latest",
+           "http://127.0.0.1:8010/mcp",
+           "--allow-http",
+           "--header",
+           "Authorization: Bearer ${HARBORRAG_TOKEN}"
+         ],
+         "env": {
+           "HARBORRAG_TOKEN": "<Paste token>"
+         }
+       }
+     }
+   }
+   ```
+
 3. Fully quit and reopen Claude Desktop.
 
-Keep `Authorization:${AUTH_HEADER}` as it is, with no space after the colon. On
-Windows, a space inside `args` can stop the bridge from starting. The version is
-pinned because the bridge handles your token, so review a newer release before
-you change it.
+Windows needs `cmd /c` because `npx` is a script there (`npx.cmd`), which an app
+may not be able to start directly. Keep `${AUTH_HEADER}` and `${HARBORRAG_TOKEN}`
+as they are: the bridge fills them in from `env`. Keep the URL on `127.0.0.1` too.
+With `--allow-http`, the bridge would also send your token unencrypted to another
+machine.
+
+`mcp-remote@latest` runs the newest release of the bridge. The bridge handles your
+token, so to review a release before you use it, replace `latest` with a version
+number, such as `0.19.1`.
 
 ### Claude Code over HTTP
 
@@ -517,7 +549,7 @@ not serve.
 | Stdio server missing or exits | From the checkout root, run `scripts/deployment/mcp.sh --check`. If it lists tools, check the client log for an incorrect command path or lack of Docker access. Restart the client after changing its configuration. |
 | The macOS app reports `docker: command not found` | Run `command -v docker` in Terminal. Include its directory in the launcher’s `PATH` in the client settings, or use the HTTP setup with the server started from Terminal. |
 | Windows reports a missing command or file, or Claude Desktop on Windows shows `Server disconnected` with the stdio entry | Check that `command` is `wsl.exe` and not the path to `mcp.sh`. Run the PowerShell `wsl.exe` check above. Match the distribution name and the absolute path from inside that distribution, then restart the client. |
-| Claude Desktop shows `Server disconnected` with the [HTTP entry](#claude-desktop-over-http) | The bridge exits when it cannot connect. On the system that runs Claude Desktop, check that `http://127.0.0.1:8010/healthz` responds and that `npx --version` works in a terminal. Then [check the token](#get-the-bearer-token): when the server refuses it, the client log shows `401` and `invalid_token`. Check that the header argument has no space. |
+| Claude Desktop shows `Server disconnected` with the [HTTP entry](#claude-desktop-over-http) | The bridge exits when it cannot connect. On the system that runs Claude Desktop, check that `http://127.0.0.1:8010/healthz` responds and that `npx --version` works in a terminal. Then [check the token](#get-the-bearer-token): when the server refuses it, the client log shows `401` and `invalid_token` with the macOS and Linux entry, or `Dynamic Client Registration rejected (HTTP 404)` with the Windows entry. On Windows, also check that `command` is `cmd`. |
 | HTTP connection refused | Confirm the wrapper started and `http://127.0.0.1:8010/healthz` responds on the client machine. See [startup diagnostics](server-operations.md#checks-before-the-http-server-starts). |
 | HTTP rejects authentication | Check that the client sends `Authorization: Bearer <token>` to `/mcp` and that the credential matches the server's auth mode. [Check the token](#get-the-bearer-token) outside the client. If the client reads `HARBORRAG_MCP_TOKEN`, start it from the shell where you set that variable. |
 | The tool connects but `sources` is empty | Check that the tenant matches your credential and that the source is published and readable under the [corpus access policy](server-operations.md#shared-corpus-access). |
