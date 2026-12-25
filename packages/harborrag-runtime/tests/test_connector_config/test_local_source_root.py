@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 
 import pytest
 
+from harborrag_core.ingestion.policies import IngestionFailureClassifier
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, validate
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
@@ -122,6 +125,23 @@ def test_mount_guard_rejects_only_an_empty_or_unavailable_root(
     root.mkdir()
     (root / "note.md").write_text("restored", encoding="utf-8")
     _check_connector(str(root))
+
+
+def test_mount_guard_leaves_a_brief_io_error_retryable(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share that drops for a moment must not become a permanent configuration error."""
+    monkeypatch.setenv("HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT", "true")
+
+    def fail_read(_path: object) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "scandir", fail_read)
+    with pytest.raises(OSError) as caught:
+        _check_connector(str(root))
+
+    assert caught.value.errno == errno.EIO
+    assert IngestionFailureClassifier().classify("DISCOVER", caught.value).retryable
 
 
 def test_empty_directory_is_valid_without_the_mount_guard(

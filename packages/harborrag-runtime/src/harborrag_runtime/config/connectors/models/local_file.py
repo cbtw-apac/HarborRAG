@@ -44,10 +44,12 @@ def check_local_source_mount(source_path: object) -> None:
     """Reject an empty replacement mount before a scan can retire earlier documents.
 
     Check only the root itself. Empty subfolders are valid, and saving a connection
-    does not require access to the worker's file system.
+    does not require access to the worker's file system. Any other ``OSError``, such as
+    a network share that drops for a moment, passes through so the run can retry it.
 
     Raises:
-        ValueError: The deployment requires a populated root and it is empty or unreadable.
+        ValueError: The deployment requires a populated root and it is empty, missing,
+            not a directory or not permitted.
 
     """
     if os.environ.get("HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT") != "true":
@@ -61,7 +63,7 @@ def check_local_source_mount(source_path: object) -> None:
         with os.scandir(root) as entries:
             if next(entries, None) is None:
                 raise ValueError("local source root is empty")
-    except OSError as error:
+    except (FileNotFoundError, NotADirectoryError, PermissionError) as error:
         raise ValueError("local source root is unavailable") from error
 
 
