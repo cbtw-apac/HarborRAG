@@ -104,6 +104,13 @@ class ConnectionScheduleService:
     async def page(self, tenant_id: str, query: ScheduleQuery) -> dict[str, Any]:
         """Return a page of the tenant's schedules, newest first, each with its latest slot.
 
+        Args:
+            tenant_id: Tenant whose schedules are listed.
+            query: Filters, page size and cursor.
+
+        Returns:
+            The schedule views as ``items``, and ``next_cursor``, ``None`` on the last page.
+
         Raises:
             HarborValidationError: ``query.cursor`` is malformed.
         """
@@ -117,6 +124,12 @@ class ConnectionScheduleService:
 
     async def get(self, key: ScheduleKey) -> tuple[dict[str, Any], int]:
         """Return a schedule with its last 20 slots, and its version.
+
+        Args:
+            key: The schedule to read.
+
+        Returns:
+            The schedule view and its version.
 
         Raises:
             ScheduleNotFoundError: No such schedule in the tenant.
@@ -191,6 +204,9 @@ class ConnectionScheduleService:
     async def delete(self, key: ScheduleKey) -> None:
         """Remove a schedule's timer, then the schedule; a run it started keeps going.
 
+        Args:
+            key: The schedule to remove.
+
         Raises:
             ScheduleNotFoundError: No such schedule in the tenant.
             HarborUnavailableError: The timer engine cannot be reached.
@@ -204,6 +220,11 @@ class ConnectionScheduleService:
         """Pause a schedule; pausing a paused one returns it unchanged.
 
         A run in progress keeps going.
+
+        Args:
+            key: The schedule to pause.
+            reason: Why it is paused; without one a standard text is stored.
+            actor: Subject recorded as the one who paused it.
 
         Returns:
             The schedule view and its version.
@@ -225,6 +246,10 @@ class ConnectionScheduleService:
         The timer is set again from the stored schedule, which recreates one that went
         missing, for example after a Temporal namespace reset.
 
+        Args:
+            key: The schedule to resume.
+            actor: Subject recorded as the author of the change.
+
         Returns:
             The schedule view and its version.
 
@@ -242,6 +267,9 @@ class ConnectionScheduleService:
         The slot is recorded as manual, and the run's outcome counts toward the
         auto-pause. Once the run is started the call no longer fails: a slot that
         cannot be stored, or a run that cannot be followed, is only logged.
+
+        Args:
+            key: The schedule whose input the run uses.
 
         Returns:
             The queued run as the spec's ``Ingestion`` object.
@@ -269,6 +297,9 @@ class ConnectionScheduleService:
 
     async def remove_for_connection(self, key: ConnectionKey) -> None:
         """Remove every schedule of a connection before its data goes; safe to repeat.
+
+        Args:
+            key: The connection being removed.
 
         Raises:
             HarborUnavailableError: The timer engine cannot be reached.
@@ -408,8 +439,9 @@ class ConnectionScheduleService:
         A failed run adds one to ``consecutive_failures``, a successful run resets it,
         and a cancelled run leaves it. So does a run submitted before the schedule was
         created: it belongs to a deleted schedule with the same ID. Reaching
-        ``pause_after_failures`` pauses the schedule as ``system``. Safe to repeat: a run is counted once, and a repeat still
-        pauses the schedule when the first call counted the run but failed before it could.
+        ``pause_after_failures`` pauses the schedule as ``system``. Safe to repeat: a run is
+        counted once, and a repeat still pauses the schedule when the first call counted the
+        run but failed before it could.
         """
         task = await (await self._runs()).get(ingestion_id)
         if task is None or task.request.get("tenant_id") != key.tenant_id:
@@ -807,6 +839,13 @@ def _expected_version(current: Schedule | None, conditions: WriteConditions) -> 
 
     The repository checks again atomically; checking here keeps a write that will be
     refused from touching the timer.
+
+    Args:
+        current: The stored schedule, or ``None`` when the ID is free.
+        conditions: The preconditions the caller sent.
+
+    Returns:
+        The version the write must find, or ``None`` when the caller asked for none.
 
     Raises:
         ScheduleIdTakenError: ``create_only`` and the schedule exists.
