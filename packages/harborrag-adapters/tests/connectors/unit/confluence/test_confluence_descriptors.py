@@ -15,6 +15,107 @@ from harborrag_adapters.connectors.confluence import ConfluenceConnector
 from harborrag_adapters.connectors.exceptions import DocumentProcessingError
 from harborrag_core.chunking import RelationType
 from harborrag_core.domain.source import SourceRecord
+from harborrag_core.ingestion.connector_contracts import ConnectorQuery
+
+
+def _register_rejected_attachment_page(
+    client: FakeConfluenceClient, content_id: str, attachment_id: str
+) -> None:
+    # Registered twice: the generic BaseConnector.discover_page pagination
+    # fallback replays discover() from scratch for every page, including the
+    # trailing call that only probes whether another page exists.
+    add_cloud_page(client, content_id, f"Page {content_id}")
+    add_cloud_page(client, content_id, f"Page {content_id}")
+    client.add(f"v2:pages/{content_id}/footer-comments", {"results": [], "_links": {}})
+    client.add(f"v2:pages/{content_id}/inline-comments", {"results": [], "_links": {}})
+    client.add(
+        f"v2:pages/{content_id}/attachments",
+        {
+            "results": [
+                {
+                    "id": attachment_id,
+                    "title": "runbook.yml",
+                    "mediaType": "application/x-yaml",
+                    "fileSize": 7,
+                    "downloadLink": f"/download/attachments/{content_id}/runbook.yml",
+                    "version": {"number": 4},
+                }
+            ],
+            "_links": {},
+        },
+    )
+
+
+def test_discover_page_probing_for_more_does_not_drop_earlier_pages_skips() -> None:
+    """A full page's skips must survive the follow-up ``discover_page`` probe.
+
+    ``ConfluenceConnector.discover_page`` falls back to ``BaseConnector``'s
+    generic pagination for explicit content IDs, which replays ``discover()``
+    from scratch for *every* page -- including the trailing call that only
+    checks whether another page exists. If ``discover()`` reset the skip
+    report on every call, that trailing probe would wipe out the skips
+    ``describe()`` recorded for the page just returned, even though the probe
+    itself found nothing to skip.
+    """
+    client = FakeConfluenceClient()
+    _register_rejected_attachment_page(client, "1", "a1")
+    _register_rejected_attachment_page(client, "2", "a2")
+    connector = ConfluenceConnector(
+        cloud_config(include_comments=True, include_attachments=True, allowed_extensions=["md"]),
+        client=client,
+    )
+    query = ConnectorQuery(filters={"content_ids": ["1", "2"]})
+
+    page = connector.discover_page(query, cursor=None, page_size=2)
+    for record in page.records:
+        connector.describe(record)
+    assert page.next_cursor is not None
+    connector.discover_page(query, cursor=page.next_cursor, page_size=2)
+
+    assert {skip.item_id for skip in connector.skipped} == {"a1", "a2"}
+
+
+def test_describe_counts_a_rejected_attachment_as_skipped_with_a_reason() -> None:
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(ancestors=["0"]))
+    client.add(
+        "v2:pages/1/footer-comments",
+        {"results": [], "_links": {}},
+    )
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    client.add(
+        "v2:pages/1/attachments",
+        {
+            "results": [
+                {
+                    "id": "a1",
+                    "title": "runbook.yml",
+                    "mediaType": "application/x-yaml",
+                    "fileSize": 7,
+                    "downloadLink": "/download/attachments/1/runbook.yml",
+                    "version": {"number": 4},
+                }
+            ],
+            "_links": {},
+        },
+    )
+    connector = ConfluenceConnector(
+        cloud_config(include_comments=True, include_attachments=True, allowed_extensions=["md"]),
+        client=client,
+    )
+    record = SourceRecord(
+        id="confluence://ENG/1",
+        source_type="text/html",
+        locator="1",
+        metadata={"include_attachments": True},
+    )
+
+    descriptor = connector.describe(record)
+
+    assert descriptor.bound_records == ()
+    (skip,) = connector.skipped
+    assert skip.item_id == "a1"
+    assert skip.reason == "unsupported_extension"
 
 
 def test_describe_dispatches_attachment_without_downloading_it() -> None:

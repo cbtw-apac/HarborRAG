@@ -29,6 +29,7 @@ from harborrag_core.ingestion.connector_contracts import (
     ConnectorCapabilities,
     ConnectorPage,
     ConnectorQuery,
+    ConnectorSkip,
 )
 
 from .client import JiraClient, _RequestsJiraClient
@@ -102,7 +103,7 @@ class JiraConnector(BaseConnector):
             logger_=logger,
             extension_filter=config.attachment_filter(),
         )
-        attachment_sources = AttachmentSourceGateway(
+        self._attachment_sources = AttachmentSourceGateway(
             download_fn=self.client.download_bytes,
             policy=AttachmentSourcePolicy(
                 base_url=self.base_url,
@@ -113,13 +114,22 @@ class JiraConnector(BaseConnector):
             ),
             logger_=logger,
         )
-        self._attachment_loader = AttachmentDocumentLoader(attachment_sources)
+        self._attachment_loader = AttachmentDocumentLoader(self._attachment_sources)
         self._descriptors = JiraDescriptorBuilder(
             issues=self._issues,
-            attachments=attachment_sources,
+            attachments=self._attachment_sources,
             config=config,
             base_url=self.base_url,
         )
+
+    def bind_run_id(self, run_id: str) -> None:
+        """Tag this connector's attachment skip warnings with the caller's run ID."""
+        self._attachment_sources.skip_report.run_id = run_id
+
+    @property
+    def skipped(self) -> tuple[ConnectorSkip, ...]:
+        """Report attachments discovery left out instead of admitting."""
+        return self._attachment_sources.skip_report.skipped
 
     def close(self) -> None:
         """Release the client session when the connector owns one."""
@@ -141,7 +151,17 @@ class JiraConnector(BaseConnector):
         verify_credentials(lambda: self.client.get_json("myself"), provider="JIRA")
 
     def discover(self, query: ConnectorQuery | None = None) -> Iterator[SourceRecord]:
-        """Search JIRA issues or materialize explicitly requested issue keys."""
+        """Search JIRA issues or materialize explicitly requested issue keys.
+
+        Does not reset the attachment skip report: for explicit issue keys,
+        ``discover_page`` replays this method once per page via
+        ``BaseConnector``'s generic pagination fallback, including a trailing
+        call that only probes whether another page exists. Resetting here
+        would wipe out the skips ``describe()`` recorded for the page just
+        returned. ``discover_page`` resets once instead, when ``cursor`` is
+        ``None``. The trade-off: a caller that invokes ``discover()`` directly
+        on a reused connector accumulates skips across calls.
+        """
         self._ensure_connected()
         query = query or ConnectorQuery()
         issue_keys = issue_keys_from_query(query)
@@ -190,6 +210,8 @@ class JiraConnector(BaseConnector):
     ) -> ConnectorPage:
         """Use Jira's native page token or offset without replaying prior pages."""
         self._ensure_connected()
+        if cursor is None:
+            self._attachment_sources.skip_report.reset()
         query = query or ConnectorQuery()
         if issue_keys_from_query(query):
             page = super().discover_page(query, cursor=cursor, page_size=page_size)
