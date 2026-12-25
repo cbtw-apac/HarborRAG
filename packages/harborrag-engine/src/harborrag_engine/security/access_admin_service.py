@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
+from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
 from harborrag_core.ports.access import AccessAdminStore, LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import (
     GRANT_ID_PREFIX,
@@ -703,9 +703,10 @@ class AccessAdminService:
         """List the grants of the actor's tenant that the actor's admin grants cover.
 
         Grants of a group holding an ALL grant are listed only to an ALL admin. Store pages
-        are read at ``MAX_ADMIN_PAGE_LIMIT`` until the page is full or the grants run out,
-        so a page is short only at the end. Each group on the way costs one lookup of its
-        grants, unless the actor is an ALL admin.
+        are read at ``MAX_ADMIN_PAGE_LIMIT`` until one covered grant more than the page holds
+        is found or the grants run out. So a page is short only at the end, and its cursor
+        says nothing about grants the actor may not see. Each group on the way costs one
+        lookup of its grants, unless the actor is an ALL admin.
 
         Args:
             actor: Caller with at least one admin grant in its tenant.
@@ -716,7 +717,7 @@ class AccessAdminService:
                 Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
-            One page by grant ID, with ``next_cursor`` set when more covered grants may follow.
+            One page by grant ID, with ``next_cursor`` set when more covered grants follow.
 
         Raises:
             HarborNotFoundError: The actor holds no grant reaching its tenant, or ``group_id``
@@ -733,13 +734,13 @@ class AccessAdminService:
         if group_id is not None:
             await visible.require_group(group_id)
         listed: list[Grant] = []
-        async with aclosing(self._store_grants(tenant, group_id, after)) as rows:
-            async for grant, rows_follow in rows:
+        async with aclosing(self._store_grants(tenant, group_id, after)) as grants:
+            async for grant in grants:
                 if not await visible.shows(grant):
                     continue
-                listed.append(grant)
                 if len(listed) == limit:
-                    return AdminPage(tuple(listed), grant.grant_id if rows_follow else None)
+                    return AdminPage(tuple(listed), listed[-1].grant_id)
+                listed.append(grant)
         return AdminPage(tuple(listed), None)
 
     async def list_keys(
@@ -795,8 +796,8 @@ class AccessAdminService:
 
     async def _store_grants(
         self, tenant_id: TenantId, group_id: GroupId | None, after: str | None
-    ) -> AsyncGenerator[tuple[Grant, bool]]:
-        """Yield the tenant's grants after ``after``, each with whether more rows follow it.
+    ) -> AsyncGenerator[Grant]:
+        """Yield the tenant's grants after ``after``, reading store pages as they are needed.
 
         Args:
             tenant_id: Tenant whose grants to read.
@@ -804,8 +805,7 @@ class AccessAdminService:
             after: Grant ID to read after, exclusive; ``None`` for the first grant.
 
         Yields:
-            tuple[Grant, bool]: Each grant by ID, and whether the store holds more rows
-            after it.
+            Grant: Each grant, by ID.
 
         Raises:
             HarborAuthorizationUnavailableError: A store page's cursor does not move past the
@@ -817,8 +817,8 @@ class AccessAdminService:
             )
             if page.next_cursor is not None and after is not None and page.next_cursor <= after:
                 raise HarborAuthorizationUnavailableError(_STUCK_PAGE_MESSAGE)
-            for index, grant in enumerate(page.items):
-                yield grant, index + 1 < len(page.items) or page.next_cursor is not None
+            for grant in page.items:
+                yield grant
             if page.next_cursor is None:
                 return
             after = page.next_cursor
@@ -852,12 +852,17 @@ class AccessAdminService:
         """Apply and audit one change as the actor, at ``at`` or now.
 
         A store error about an ID taken from the path, named by ``path_fields``, becomes
-        the one not-found error.
+        the one not-found error. An actor whose key the store finds refused by now gets the
+        same error as from ``_fresh_grants``.
         """
         when = self._clock() if at is None else at
-        with path_ids_not_found(path_fields):
-            applied = await self._store.apply(change, actor=_audit_actor(actor), at=when)
-        return applied
+        try:
+            with path_ids_not_found(path_fields):
+                return await self._store.apply(change, actor=_audit_actor(actor), at=when)
+        except HarborAuthError as error:
+            if error.forbidden:
+                raise
+            raise invalid_credentials() from None
 
     async def _tenant_admin_by_email(self, tenant_id: TenantId, email: str) -> Caller:
         """Return the tenant's user with this email who may manage the whole tenant.
