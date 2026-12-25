@@ -7,10 +7,17 @@ import logging
 from collections.abc import Callable
 
 from harborrag_core.contracts.errors import HarborUnavailableError
-from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
+from harborrag_core.ingestion.run_contracts import (
+    PreparedSourceSubmission,
+    RunSettings,
+    SourceSubmission,
+)
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.observability.log_events import FailureKind, log_failure
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.importing import import_connectors_once
+from harborrag_runtime.config.connectors.models import source_types
+from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
 from harborrag_runtime.ingestion.connections import ConnectionResolver, ResolvedConnection
@@ -58,6 +65,48 @@ class ConnectionSourceInputBuilder:
         await self._import_once(settings)
         connection = await self.resolve(submission)
         return self._prepare(settings, submission, connection=connection)
+
+    async def expected_processing(
+        self,
+        settings: RuntimeSettings,
+        submission: SourceSubmission,
+        *,
+        configuration_fingerprint: str,
+        run_settings: RunSettings | None,
+    ) -> ProcessingProfileInput:
+        """Build the processing profile this deployment would give a stored run now.
+
+        The run's own connection revision and pinned settings are used, as a worker uses them.
+        An edited, invalid or deleted connection therefore does not change the answer.
+
+        Args:
+            settings: Runtime settings of this deployment.
+            submission: Names the run, its tenant and its connection.
+            configuration_fingerprint: Fingerprint of the connection revision the run stored.
+            run_settings: The settings the run pinned when it started, or ``None`` for none.
+
+        Returns:
+            The profile the deployment's own source preparation builds now.
+
+        Raises:
+            ConnectorConfigurationError: The connection revision is not stored.
+        """
+        revisions = self._control_plane().connection_revisions
+        snapshot = (
+            await revisions.get(
+                tenant_id=submission.tenant_id, fingerprint=configuration_fingerprint
+            )
+            if revisions is not None
+            else None
+        )
+        if snapshot is None:
+            raise ConnectorConfigurationError(
+                f"connection revision {configuration_fingerprint!r} is unknown"
+            )
+        connection = ResolvedConnection(
+            snapshot, source_types.get(snapshot.source_type), run_settings
+        )
+        return self._prepare(settings, submission, connection=connection).processing
 
     async def _import_once(self, settings: RuntimeSettings) -> None:
         """Run the one-time ``connectors.yaml`` import before this process's first submit.

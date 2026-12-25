@@ -74,6 +74,8 @@ PAYLOAD_DESCRIPTOR_FIELDS = (
     "item_type",
     "labels",
     "components",
+    "page_owner",
+    "page_contributors",
     "fields",
 )
 CONNECTORS = (
@@ -139,6 +141,7 @@ def _plan(
     connector: ConnectorType = ConnectorType.JIRA,
     *,
     source_version: str = "1",
+    owner_account_id: str | None = None,
 ) -> PlannedDocumentVersion:
     return CanonicalVersionPlanner().plan(
         document=document,
@@ -150,7 +153,9 @@ def _plan(
             source_scope_id="DEMO",
             binding=SourceBinding(kind="ROOT"),
         ),
-        admission=AdmissionSnapshot(source_version=source_version),
+        admission=AdmissionSnapshot(
+            source_version=source_version, owner_account_id=owner_account_id
+        ),
         processing=PROCESSING,
     )
 
@@ -287,6 +292,27 @@ def test_a_creation_time_change_is_metadata_changed(connector: ConnectorType) ->
     document.provenance.created_at = datetime(2025, 12, 1, tzinfo=UTC)
 
     assert _decision(first, _plan(document, connector)) == SourceAdmissionDecision.METADATA_CHANGED
+
+
+def test_an_owner_change_alone_is_fetched_and_then_metadata_changed() -> None:
+    first, later = (
+        _plan(
+            _document(ConnectorType.CONFLUENCE, extra={"page_owner": name}),
+            ConnectorType.CONFLUENCE,
+            owner_account_id=account_id,
+        )
+        for name, account_id in (("Ada Lovelace", "account-ada"), ("Grace Hopper", "account-grace"))
+    )
+    reported = later.candidate.fingerprints
+
+    before_fetch = SourceAdmissionPolicy().before_fetch(
+        active=_active(first),
+        admission_change_key=reported.admission_change_key,
+        processing_fingerprint=reported.processing_fingerprint,
+    )
+
+    assert before_fetch == SourceAdmissionDecision.UPDATED
+    assert _decision(first, later) == SourceAdmissionDecision.METADATA_CHANGED
 
 
 def test_a_touched_local_file_is_metadata_changed() -> None:

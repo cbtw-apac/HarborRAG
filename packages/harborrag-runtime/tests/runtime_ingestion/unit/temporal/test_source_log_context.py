@@ -59,6 +59,9 @@ class _CancelledSources:
         del task_id
         return True
 
+    def require_expected_processing(self, processing: object, run_settings: object) -> None:
+        del processing, run_settings
+
 
 class _Plans:
     async def find(self, **kwargs: object) -> None:

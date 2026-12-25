@@ -3,8 +3,11 @@ from __future__ import annotations
 import pytest
 from confluence_test_helpers import (
     CLOUD_BASE,
+    CloudPageOptions,
     FakeConfluenceClient,
+    add_cloud_page,
     cloud_config,
+    cloud_hit,
     full_content,
 )
 
@@ -16,36 +19,28 @@ from harborrag_core.domain.source import SourceRecord
 
 def test_describe_dispatches_attachment_without_downloading_it() -> None:
     client = FakeConfluenceClient()
-    content = full_content()
     attachment_url = f"{CLOUD_BASE}/download/attachments/1/runbook.md"
-    client.add("content/1", content)
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(ancestors=["0"]))
     client.add(
-        "content/1/child/comment",
-        {
-            "results": [
-                {
-                    "id": "c1",
-                    "version": {"number": 2},
-                    "history": {},
-                }
-            ],
-            "size": 1,
-        },
+        "v2:pages/1/footer-comments",
+        {"results": [{"id": "c1", "version": {"number": 2}}], "_links": {}},
     )
+    client.add("v2:footer-comments/c1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
     client.add(
-        "content/1/child/attachment",
+        "v2:pages/1/attachments",
         {
             "results": [
                 {
                     "id": "a1",
                     "title": "runbook.md",
-                    "metadata": {"mediaType": "text/markdown"},
-                    "extensions": {"fileSize": 7},
-                    "_links": {"download": "/download/attachments/1/runbook.md"},
+                    "mediaType": "text/markdown",
+                    "fileSize": 7,
+                    "downloadLink": "/download/attachments/1/runbook.md",
                     "version": {"number": 4},
                 }
             ],
-            "size": 1,
+            "_links": {},
         },
     )
     client.downloads[attachment_url] = b"runbook"
@@ -74,11 +69,39 @@ def test_describe_dispatches_attachment_without_downloading_it() -> None:
     assert attachment.metadata["parent_source_item_id"] == record.id
 
 
+def test_describe_reads_only_comment_identities_and_versions() -> None:
+    """Admission compares versions, so bodies, creators and edit history are not requested."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Page One")
+    edited = {"number": 2, "authorId": "editor-1", "createdAt": "2024-06-01T00:00:00.000Z"}
+    reply = {"number": 1, "authorId": "replier-1", "createdAt": "2024-06-02T00:00:00.000Z"}
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1", "version": edited}]})
+    client.add("v2:footer-comments/c1/children", {"results": [{"id": "c2", "version": reply}]})
+    client.add("v2:footer-comments/c2/children", {"results": []})
+    client.add("v2:pages/1/inline-comments", {"results": []})
+    connector = ConfluenceConnector(cloud_config(include_comments=True), client=client)
+
+    descriptor = connector.describe(
+        SourceRecord(id="confluence://ENG/1", source_type="text/html", locator="1")
+    )
+
+    assert [
+        (comment.source_item_id, comment.source_version)
+        for comment in descriptor.admission.comments
+    ] == [("c1", "2"), ("c2", "1")]
+    assert [(endpoint, params) for endpoint, params in client.calls if "comments" in endpoint] == [
+        ("v2:pages/1/footer-comments", {"limit": 2}),
+        ("v2:footer-comments/c1/children", {"limit": 2}),
+        ("v2:footer-comments/c2/children", {"limit": 2}),
+        ("v2:pages/1/inline-comments", {"limit": 2}),
+    ]
+
+
 def test_describe_reuses_descriptor_fields_returned_by_search() -> None:
     client = FakeConfluenceClient()
     client.add(
-        "content/search",
-        {"results": [full_content()], "_links": {}},
+        "search",
+        {"results": [cloud_hit(full_content())], "_links": {}},
     )
     connector = ConfluenceConnector(cloud_config(), client=client)
 
@@ -86,17 +109,13 @@ def test_describe_reuses_descriptor_fields_returned_by_search() -> None:
     descriptor = connector.describe(record)
 
     assert descriptor.admission.source_version == "3"
-    assert [endpoint for endpoint, _ in client.calls if endpoint != "user/current"] == [
-        "content/search"
-    ]
+    assert [endpoint for endpoint, _ in client.calls if endpoint != "user/current"] == ["search"]
     assert "_confluence_discovery_descriptor" not in descriptor.source.metadata
 
 
 def test_describe_rejects_content_outside_configured_space() -> None:
     client = FakeConfluenceClient()
-    content = full_content()
-    content["space"] = {"key": "OTHER"}
-    client.add("content/1", content)
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(space_id="other-space-id"))
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     with pytest.raises(DocumentProcessingError, match="outside configured space"):
@@ -123,7 +142,7 @@ def test_describe_rejects_cached_descriptor_content_outside_configured_space() -
 
 def test_describe_respects_record_attachment_and_comment_flags() -> None:
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
+    add_cloud_page(client, "1", "Page One")
     connector = ConfluenceConnector(
         cloud_config(include_comments=True, include_attachments=True),
         client=client,
@@ -141,4 +160,11 @@ def test_describe_respects_record_attachment_and_comment_flags() -> None:
     assert descriptor.admission.comments == ()
     assert descriptor.admission.attachments == ()
     assert descriptor.bound_records == ()
-    assert [endpoint for endpoint, _ in client.calls] == ["content/1"]
+    # describe() never reads the child list -- only load() does -- so the
+    # lightweight descriptor fetch skips paginating it entirely.
+    assert [endpoint for endpoint, _ in client.calls] == [
+        "v2:pages/1",
+        "v2:pages/1/ancestors",
+        "v2:pages/1/labels",
+        "v2:spaces",
+    ]

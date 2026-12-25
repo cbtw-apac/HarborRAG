@@ -13,7 +13,7 @@ from .validation import validate_confluence_chunk
 # Stamped on every document at admission and read back only from the canonical
 # document (reindex), so a per-chunk copy is dead weight.
 _DOCUMENT_ONLY_FIELDS = frozenset({"processing_profile"})
-# The page's owner and contributors are added to table and text chunks by the
+# The page's owner and contributors are added to table, text and code chunks by the
 # record factory, so the copy every chunk gets from provenance leaves them out.
 _PAGE_PEOPLE_FIELDS = frozenset({"page_owner", "page_contributors"})
 
@@ -22,7 +22,7 @@ class ConfluenceChunkingStrategy:
     """Enrich canonical page units with Confluence structural identity."""
 
     name = "confluence"
-    version = "4"
+    version = "6"
     record_validator = staticmethod(validate_confluence_chunk)
 
     def __init__(self, token_counter: TokenCounter) -> None:

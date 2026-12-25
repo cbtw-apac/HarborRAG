@@ -227,3 +227,27 @@ def test_confluence_acquire_sleeps_when_requests_arrive_faster_than_budget(monke
     client.get_json("content/search")
 
     assert any(seconds > 0 for seconds in sleeps)
+
+
+def test_confluence_get_json_v2_shares_rest_rate_limit_scope(monkeypatch):
+    # /api/v2/ JSON requests must throttle in the same "rest" lane as
+    # /rest/api/ requests, not the separate lane reserved for actual
+    # attachment byte downloads -- otherwise v2 traffic (pages, comments,
+    # attachments listing, spaces) gets its own unthrottled budget.
+    import time
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    client = _confluence_client()
+    client.config.requests_per_minute = 1
+    client.session = FakeSession(
+        responses=[
+            FakeResponse(status_code=200, _json={"a": 1}),
+            FakeResponse(status_code=200, _json={"b": 2}),
+        ]
+    )
+    client.get_json("content/search")
+    client.get_json_v2("pages/1")
+
+    assert any(seconds > 0 for seconds in sleeps)
