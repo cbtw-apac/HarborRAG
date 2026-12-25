@@ -12,10 +12,13 @@ from harborrag_core.chunking import ConnectorType
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (
     AdmissionSnapshot,
+    DocumentIngestionOutcome,
     ProcessingProfile,
+    PublicationResult,
     SourceAdmissionDecision,
     SourceIdentity,
 )
+from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome, DocumentReleaseRequest
 from harborrag_engine.ingestion.source.models import PlannedDocumentRelease
 from harborrag_runtime.ingestion.source.documents import SourceDocumentService
@@ -55,87 +58,59 @@ def _planned_with_metadata(metadata: dict[str, Any]) -> PlannedDocumentRelease:
     )
 
 
-@pytest.mark.asyncio
-async def test_published_result_title_falls_back_to_the_source_record_name() -> None:
-    """SharePoint's ``SourceRecord`` carries only ``name``/``path``, no ``title``/``filename``."""
-    recorded = AsyncMock()
-    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
-    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
-
-    await service.record_published_document(
-        "task-1",
-        _planned_with_metadata({"name": "Report.pdf", "path": "/Shared Documents/Report.pdf"}),
-        DocumentReleaseOutcome(
-            document_id="document-1",
-            document_version_id="version-1",
-            decision=SourceAdmissionDecision.NEW,
+@pytest.mark.parametrize(
+    ("metadata", "title"),
+    [
+        pytest.param(
+            {"title": "Quarterly report", "filename": "Quarterly.docx", "name": "Other.pdf"},
+            "Quarterly report",
+            id="title-first",
         ),
-    )
-
-    result = recorded.await_args.args[0]
-    assert result.result["title"] == "Report.pdf"
-
-
-@pytest.mark.asyncio
-async def test_published_result_title_falls_back_to_the_file_name_in_the_path() -> None:
-    """GitHub's ``SourceRecord`` names its file only in ``path``."""
-    recorded = AsyncMock()
-    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
-    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
-
-    await service.record_published_document(
-        "task-1",
-        _planned_with_metadata({"path": "docs/guide.pdf"}),
-        DocumentReleaseOutcome(
-            document_id="document-1",
-            document_version_id="version-1",
-            decision=SourceAdmissionDecision.NEW,
+        pytest.param(
+            {"filename": "Quarterly.docx", "name": "Other.pdf"},
+            "Quarterly.docx",
+            id="filename-before-name",
         ),
-    )
-
-    result = recorded.await_args.args[0]
-    assert result.result["title"] == "guide.pdf"
-
-
-@pytest.mark.asyncio
-async def test_published_result_title_is_none_without_a_title_or_file_name() -> None:
-    recorded = AsyncMock()
-    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
-    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
-
-    await service.record_published_document(
-        "task-1",
-        _planned_with_metadata({}),
-        DocumentReleaseOutcome(
-            document_id="document-1",
-            document_version_id="version-1",
-            decision=SourceAdmissionDecision.NEW,
+        pytest.param(
+            {"title": " ", "filename": "Report.docx", "name": "Other.pdf"},
+            "Report.docx",
+            id="blank-title-skipped",
         ),
-    )
-
-    result = recorded.await_args.args[0]
-    assert result.result["title"] is None
-
-
-@pytest.mark.parametrize("unusable", ["   ", "", False])
+        pytest.param({"title": "", "name": "Report.pdf"}, "Report.pdf", id="empty-title-skipped"),
+        pytest.param(
+            {"title": False, "name": "Report.pdf"}, "Report.pdf", id="false-title-skipped"
+        ),
+        pytest.param(
+            {"name": "Report.pdf", "path": "/Shared Documents/Report.pdf"},
+            "Report.pdf",
+            id="sharepoint-file",
+        ),
+        pytest.param({"path": "docs/guide.pdf"}, "guide.pdf", id="github-file"),
+        pytest.param({}, None, id="nothing-readable"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_published_result_title_skips_an_unusable_candidate_for_the_next_one(
-    unusable: object,
+async def test_published_result_records_the_first_readable_title(
+    metadata: dict[str, Any], title: str | None
 ) -> None:
-    """A blank or false ``title`` (e.g. an empty Graph field) must not block the fallback."""
     recorded = AsyncMock()
     control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
     service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
 
     await service.record_published_document(
         "task-1",
-        _planned_with_metadata({"title": unusable, "name": "Report.pdf"}),
+        _planned_with_metadata(metadata),
         DocumentReleaseOutcome(
             document_id="document-1",
             document_version_id="version-1",
             decision=SourceAdmissionDecision.NEW,
+            publication=PublicationResult(
+                document_id=DocumentId("document-1"),
+                active_document_version_id=DocumentVersionId("version-1"),
+            ),
         ),
     )
 
     result = recorded.await_args.args[0]
-    assert result.result["title"] == "Report.pdf"
+    assert result.status == DocumentIngestionOutcome.PUBLISHED.value
+    assert result.result["title"] == title

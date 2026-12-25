@@ -139,7 +139,7 @@ class FailureInboxService:
             stage: Keep one spec stage; ``capture`` includes failures with no known stage.
             error_category: Keep one error category; ``unknown`` means no error code.
             resolved: List resolved failures instead of unresolved ones.
-            q: Case-insensitive substring of document ID, item ID or error code.
+            q: Case-insensitive substring of document ID, item ID, title or error code.
             cursor: ``next_cursor`` of the previous page, for the same filters.
             limit: Page size.
             include_total: Also count every matching failure.

@@ -83,6 +83,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-app
 
 - The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one.
+- CLI tables and chat answers no longer pass control characters on to the terminal, so a document title or citation from a source cannot send it escape codes. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 
 #### harborrag-mcp-server
 

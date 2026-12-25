@@ -71,7 +71,7 @@ class FailureInboxRepository:
             error_category: Keep failures with this ``safe_error_code``.
             internal_stages: Keep failures at these internal pipeline stages.
             resolved: List resolved failures instead of unresolved ones.
-            q: Case-insensitive substring of document ID, source item ID or error code.
+            q: Case-insensitive substring of document ID, source item ID, title or error code.
             before: ``(failed_at, task_id, document_id)`` of the last item already seen.
             limit: Page size, 1 to 200.
             include_total: Set ``total`` to the number of matching items.
