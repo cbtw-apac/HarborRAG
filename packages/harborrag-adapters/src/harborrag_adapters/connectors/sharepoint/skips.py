@@ -15,7 +15,6 @@ Typical usage example:
 from __future__ import annotations
 
 import logging
-from collections import Counter
 
 from harborrag_adapters.connectors.exceptions import (
     AuthorizationError,
@@ -24,11 +23,12 @@ from harborrag_adapters.connectors.exceptions import (
     ItemNotFoundError,
     RateLimitError,
 )
+from harborrag_adapters.connectors.skips import ConnectorSkipRecorder
 from harborrag_core.ingestion import SourceRetriesExhaustedError, UnsupportedDocumentError
-from harborrag_core.ingestion.connector_contracts import ConnectorSkip
 from harborrag_core.observability.log_events import log_event
 
 logger = logging.getLogger("harborrag.adapters.connectors.sharepoint")
+_EVENT_NAME = "sharepoint.item_skipped"
 
 NOT_IN_ALLOWLIST = "NOT_IN_ALLOWLIST"
 UNSUPPORTED_EXTENSION = "UNSUPPORTED_EXTENSION"
@@ -197,8 +197,12 @@ def listing_skip_reason(error: Exception) -> str | None:
     return reason if reason in {ACCESS_DENIED, DELETED} else None
 
 
-class SharePointSkipRecorder:
+class SharePointSkipRecorder(ConnectorSkipRecorder):
     """Collect the items one discovery traversal skipped, and log each by ID.
+
+    Shares its recording logic with every other connector's skip report; only the
+    log event name (``sharepoint.item_skipped``) and logger stay SharePoint's own,
+    since dashboards and alerts are already wired to them.
 
     Args:
         run_id: Run ID that tags every skip log entry. The connector may
@@ -209,55 +213,7 @@ class SharePointSkipRecorder:
     """
 
     def __init__(self, run_id: str | None = None) -> None:
-        self.run_id = run_id
-        self._skips: dict[tuple[str, str], ConnectorSkip] = {}
-
-    @property
-    def skipped(self) -> tuple[ConnectorSkip, ...]:
-        """Skips in the order they were recorded."""
-        return tuple(self._skips.values())
-
-    def counts_by_reason(self) -> dict[str, int]:
-        """Return how many items were skipped for each reason."""
-        return dict(Counter(skip.reason for skip in self._skips.values()))
-
-    def reset(self) -> None:
-        """Forget skips from a previous traversal."""
-        self._skips.clear()
-
-    def record(
-        self,
-        reason: str,
-        detail: str,
-        *,
-        item_id: str | None = None,
-        url: str | None = None,
-        path: str | None = None,
-    ) -> None:
-        """Record one skip and log its reason and item ID.
-
-        Recording the same item and reason again does nothing.
-
-        Args:
-            reason: Skip reason code.
-            detail: Why the item was skipped, kept on the ``ConnectorSkip`` only.
-            item_id: Graph ID of the item, if known.
-            url: The item's ``webUrl``, kept on the ``ConnectorSkip`` only.
-            path: The item's drive path, or the rejected tenant or site, kept on
-                the ``ConnectorSkip`` only.
-        """
-        identity = item_id or url or path or detail
-        key = (identity, reason)
-        if key in self._skips:
-            return
-        self._skips[key] = ConnectorSkip(
-            path=path or url or item_id or "",
-            reason=reason,
-            detail=detail,
-            item_id=item_id,
-            url=url,
-        )
-        log_skip(reason, item_id=item_id, run_id=self.run_id)
+        super().__init__(run_id, logger_=logger, event_name=_EVENT_NAME)
 
 
 def log_skip(reason: str, *, item_id: str | None = None, run_id: str | None = None) -> None:
@@ -270,7 +226,7 @@ def log_skip(reason: str, *, item_id: str | None = None, run_id: str | None = No
     """
     log_event(
         logger,
-        "sharepoint.item_skipped",
+        _EVENT_NAME,
         level=logging.WARNING,
         run_id=run_id,
         skip_reason=reason,

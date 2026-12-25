@@ -17,6 +17,7 @@ server, and give each deployment its own Temporal namespace.
 - Manage ingestion schedules with `harborrag schedules`. Use `get --etag-only` and `update --if-match` to protect changes against concurrent edits. [#176](https://github.com/cbtw-apac/HarborRAG/pull/176)
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Read each document's `title`, such as its file name, page title or issue summary, in the failure inbox and in an ingestion's documents, and find failures by title with `q`. Files from SharePoint, GitHub and local folders have no title in ingestions run before the upgrade. `document_ref` stays the source's own ID. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 #### harborrag-adapters
@@ -33,6 +34,10 @@ server, and give each deployment its own Temporal namespace.
 - Cite and group chunks using the [document reference](docs/users/detailed-guides/mcp-server/README.md#document-references) returned by `vector_search`, `fetch_evidence` and `get_document_context`. Clients with strict result schemas should accept the nullable `document` field. [#211](https://github.com/cbtw-apac/HarborRAG/pull/211)
 
 ### Changed
+
+#### Deployment
+
+- **Breaking.** `dev.sh` skips the local source mount when the configured folder is missing or unset. Existing checkouts that relied on the fallback need `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. New checkouts set it explicitly. The local connector refuses to scan an empty mounted root. See the [upgrade steps](docs/users/upgrading/2.0.1.md#1-before-you-upgrade). [#200](https://github.com/cbtw-apac/HarborRAG/pull/200)
 
 #### harborrag-app
 
@@ -68,6 +73,7 @@ server, and give each deployment its own Temporal namespace.
 - A model `api_base` on `host.docker.internal`, `gateway.docker.internal`, `host.lima.internal` or `host.containers.internal` may use plain HTTP, as one on `localhost` may, so a worker in a container reaches Ollama on the developer's machine without turning off `security.require_https_for_remote_endpoints`. The error for another plain-HTTP endpoint names that setting and `security.allowed_base_url_hosts`. [#173](https://github.com/cbtw-apac/HarborRAG/pull/173)
 - `dev.sh sharepoint-login --tenant <id>` signs the worker in for a SharePoint device-code connection in a tenant other than `DEFAULT`. Before, the worker's sign-in was always stored for `DEFAULT`, so ingestion of such a connection failed. When no sign-in is found, the error names the connection's tenant and the command to run.
 - An incremental ingestion reads a Confluence Cloud page again when only its owner changed. The first run after the upgrade reads each page with an owner once. Stop pre-2.0.1 workers first, because they cannot read a run plan that names an owner. [#257](https://github.com/cbtw-apac/HarborRAG/pull/257)
+- Code blocks on Confluence pages and in comments are indexed. Pages read in storage format, which is every Cloud page since the move to the v2 API and every Data Center page, lost the text of `code` and `noformat` macros, including those inside table cells, and the custom text of links. The next incremental run reads each page again. [#261](https://github.com/cbtw-apac/HarborRAG/pull/261)
 
 #### harborrag-runtime
 
@@ -81,6 +87,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-app
 
 - The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one.
+- CLI tables and chat answers no longer pass control characters on to the terminal, so a document title or citation from a source cannot send it escape codes. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 
 #### harborrag-mcp-server
 

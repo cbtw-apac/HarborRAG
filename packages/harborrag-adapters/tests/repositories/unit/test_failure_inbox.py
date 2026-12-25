@@ -242,6 +242,61 @@ async def test_filters_narrow_by_source_stage_and_text(inbox: Inbox) -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_matches_the_readable_title_not_just_the_opaque_source_item_id(
+    inbox: Inbox,
+) -> None:
+    control_plane, seed = inbox
+    await seed.task("run-sp")
+    await seed.result(
+        "run-sp",
+        "doc-sp",
+        "failed",
+        400,
+        {
+            **_failed("parse_failed"),
+            "source_item_id": "sharepoint://site/drive/item-id",
+            "title": "Report.pdf",
+        },
+    )
+
+    by_title = await _page(control_plane, q="report.pdf")
+
+    assert [item.document_id for item in by_title.items] == ["doc-sp"]
+
+
+@pytest.mark.parametrize("field", ["title", "source_item_id"])
+@pytest.mark.parametrize(
+    ("stored", "q"),
+    [("ÉTÉ.pdf", "ÉTÉ.pdf"), ("été.pdf", "ÉTÉ.pdf"), ("été.pdf", "été.PDF")],
+)
+@pytest.mark.asyncio
+async def test_search_matches_accented_names(inbox: Inbox, field: str, stored: str, q: str) -> None:
+    control_plane, seed = inbox
+    await seed.task("run-accent")
+    await seed.result(
+        "run-accent", "doc-accent", "failed", 400, {**_failed("parse_failed"), field: stored}
+    )
+
+    found = await _page(control_plane, q=q)
+
+    assert [item.document_id for item in found.items] == ["doc-accent"]
+
+
+@pytest.mark.asyncio
+async def test_search_reads_wildcards_literally(inbox: Inbox) -> None:
+    control_plane, seed = inbox
+    await seed.task("run-wild")
+    for document_id, title in (("doc-literal", "50%_Off.pdf"), ("doc-other", "50 is Off.pdf")):
+        await seed.result(
+            "run-wild", document_id, "failed", 400, {**_failed("parse_failed"), "title": title}
+        )
+
+    found = await _page(control_plane, q="50%_O")
+
+    assert [item.document_id for item in found.items] == ["doc-literal"]
+
+
+@pytest.mark.asyncio
 async def test_keyset_pages_walk_every_item_newest_first(inbox: Inbox) -> None:
     control_plane, _ = inbox
 

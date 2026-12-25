@@ -117,6 +117,8 @@ in `env/.env.models`, and uncomments the `HARBORRAG_CONTROL_DB_URL` line in
 
 - Back up `HARBORRAG_SECRETS_ENCRYPTION_KEY` from `env/.env.database`. The API and the worker
   encrypt stored connection secrets with it, and cannot read them without it.
+- For step 8, keep `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. Add it if your
+  existing file relied on the old fallback. Relative paths start at the repository root.
 - For this Compose stack, use a URL-safe PostgreSQL password. The stack inserts the same
   password into the database and its connection URLs. The CLI reads the control database URL
   and `HARBORRAG_SECRETS_ENCRYPTION_KEY` from the same environment file.
@@ -182,9 +184,24 @@ every required check passes, 6 when only service checks fail, and 1 when a confi
 check fails; `-o json` prints the same report as JSON. In a fresh checkout,
 `connector credentials` warns until `env/.env.connector` holds the credentials of the
 enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE_ROOT`
-names a container path such as `/data/sources`. Warnings do not change the exit code, and
-the stack does not need those values for `harborrag-workspace`: `dev.sh` mounts `docs/`
-into the worker when `LOCAL_SOURCE_PATH` is unset.
+names a container path such as `/data/sources`. Warnings do not change the exit code.
+
+If `LOCAL_SOURCE_PATH` is blank, missing or points to a folder that does not exist,
+`dev.sh` warns and mounts nothing at `/data/sources`. The other connectors can still run.
+Fix the setting or the folder, then run `scripts/deployment/dev.sh up` again before step 8.
+
+If the mounted folder is empty, the local connector refuses to scan it so it cannot retire
+earlier documents by mistake. Put the files back in the same folder and start the ingestion
+again. To remove every document on purpose, leave one file the connector skips, such as
+`.keep`, and run the ingestion twice.
+
+Run `scripts/deployment/dev.sh down`, then `scripts/deployment/dev.sh up`, in these cases:
+
+- The folder was deleted and created again. The running containers still point to the
+  deleted one, and `up` alone does not replace them.
+- The folder was missing when Docker restarted, for example because a network drive was
+  mounted late after a reboot. The API and the worker cannot start without it, so chat,
+  search and the other connectors stop too.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.
