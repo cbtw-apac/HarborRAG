@@ -249,8 +249,9 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" \
 ```
 
 The answer is `204`. The schedule, its slots and its Temporal Schedule are removed; a run
-the schedule started keeps going. Deleting a connection, or a project with
-`cascade=true`, removes the connection's schedules before its data.
+the schedule started keeps going. A slot that was still waiting starts no run, not even
+when you create another schedule with the same ID meanwhile. Deleting a connection, or a
+project with `cascade=true`, removes the connection's schedules before its data.
 
 ## How a schedule runs
 

@@ -297,8 +297,9 @@ class ConnectionScheduleService:
 
         A slot that comes while the connection has a run is skipped, or with
         ``if_running: queue`` waits when no other slot does. A waiting slot that
-        finds the connection busy again keeps waiting without a new record. A due
-        slot that fires later than its catch-up window and jitter allow, as after an
+        finds the connection busy again keeps waiting without a new record. Once its
+        schedule is deleted it is ignored, also when another schedule has the ID by then.
+        A due slot that fires later than its catch-up window and jitter allow, as after an
         outage of every API replica, is ignored without a record. A slot whose run the
         connection's stored settings refuse is skipped with no reason and counts as a
         failed run toward ``pause_after_failures``.
@@ -314,7 +315,11 @@ class ConnectionScheduleService:
             What the slot did and the run involved.
         """
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
-        if schedule is None or schedule.paused is not None:
+        if (
+            schedule is None
+            or schedule.paused is not None
+            or (attempt is SlotAttempt.AFTER_WAIT and _took_over_the_id(schedule, due_at))
+        ):
             await self._release_queue(key, due_at, attempt)
             return SlotStart("ignored")
         if attempt is SlotAttempt.DUE and _fired_too_late(schedule, due_at, fired_at):
@@ -350,7 +355,8 @@ class ConnectionScheduleService:
         ``start_failed``, which does not count toward ``pause_after_failures``, because
         an outage says nothing about the connection. The slot then gives back the waiting
         place it may hold, since nothing waits for its turn any more. Recording comes
-        first: a start still running cannot take the place for a recorded slot.
+        first: a start still running cannot take the place for a recorded slot. A slot
+        whose schedule was deleted is not recorded, also when another schedule has the ID.
 
         Args:
             key: The schedule whose slot came due.
@@ -360,7 +366,8 @@ class ConnectionScheduleService:
             What the slot turned out to have done.
         """
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
-        if schedule is None:
+        if schedule is None or _took_over_the_id(schedule, due_at):
+            await self.release_waiting_slot(key, due_at)
             return SlotStart("ignored")
         recent = await self._schedules().recent_slots(
             tenant_id=key.tenant_id, schedule_ids=[key.schedule_id], limit=RECENT_SLOT_LIMIT
@@ -838,6 +845,11 @@ def _schedule_from(
         created_by=actor,
         updated_by=actor,
     )
+
+
+def _took_over_the_id(schedule: Schedule, due_at: datetime) -> bool:
+    """Whether the slot due at ``due_at`` is one of a deleted schedule with the same ID."""
+    return due_at < schedule.created_at
 
 
 def _fired_too_late(schedule: Schedule, due_at: datetime, fired_at: datetime | None) -> bool:
