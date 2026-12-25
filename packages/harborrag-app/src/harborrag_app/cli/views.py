@@ -93,7 +93,7 @@ def render_doctor(data: Mapping[str, object]) -> None:
     for hint in hints:
         console.print(Text(f"→ {hint}", style="yellow"))
     tenants = data.get("tenants")
-    names = ", ".join(str(name) for name in tenants) if isinstance(tenants, list) else ""
+    names = ", ".join(_scalar(name) for name in tenants) if isinstance(tenants, list) else ""
     console.print(Text(f"Tenants with data: {names or _EMPTY}"))
 
 
@@ -186,7 +186,7 @@ def _secret(status: Mapping[str, object]) -> str:
     if not status.get("set"):
         return "not set"
     last4 = status.get("last4")
-    return f"set {_MASK}{last4}" if last4 else "set"
+    return f"set {_MASK}{_scalar(last4)}" if last4 else "set"
 
 
 def _scalar(value: object) -> str:

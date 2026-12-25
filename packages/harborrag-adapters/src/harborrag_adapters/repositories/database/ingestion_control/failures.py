@@ -215,6 +215,14 @@ def _text(ranked: Subquery, key: str) -> ColumnElement[Any]:
     return accessor
 
 
+def _contains(column: ColumnElement[Any], q: str) -> ColumnElement[bool]:
+    """Whether ``column`` contains ``q`` in any case.
+
+    ``q`` is tried as typed and lowercased, because SQLite lowercases ASCII letters only.
+    """
+    return or_(*(column.icontains(text, autoescape=True) for text in dict.fromkeys((q, q.lower()))))
+
+
 def _category(ranked: Subquery) -> ColumnElement[Any]:
     return func.coalesce(_text(ranked, "safe_error_code"), _UNKNOWN_CATEGORY)
 
@@ -258,10 +266,10 @@ def _item_conditions(
     if q:
         conditions.append(
             or_(
-                ranked.c.document_id.icontains(q, autoescape=True),
-                _text(ranked, "source_item_id").icontains(q, autoescape=True),
-                _text(ranked, "safe_error_code").icontains(q, autoescape=True),
-                _text(ranked, "title").icontains(q, autoescape=True),
+                _contains(ranked.c.document_id, q),
+                _contains(_text(ranked, "source_item_id"), q),
+                _contains(_text(ranked, "safe_error_code"), q),
+                _contains(_text(ranked, "title"), q),
             )
         )
     return conditions

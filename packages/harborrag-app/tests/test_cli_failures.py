@@ -211,6 +211,14 @@ def test_a_title_cannot_send_escape_codes_to_the_terminal(
     assert not {"\x1b", "\x07", "\x9b"} & set(output)
 
 
+def test_a_secret_suffix_cannot_send_escape_codes_to_the_terminal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    render("get_connection", {"token": {"set": True, "last4": "\x1b[1m"}})
+
+    assert capsys.readouterr().out.strip().endswith("token: set ****[1m")
+
+
 def test_a_chat_answer_keeps_its_line_breaks(capsys: pytest.CaptureFixture[str]) -> None:
     render("create_chat_completion", {"answer": "First line.\n\n- second\x1b[31m"})
 
