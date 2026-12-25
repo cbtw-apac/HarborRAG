@@ -50,6 +50,9 @@ services:
       # The API receives embedding credentials only for synchronous vector search.
       LOCAL_SOURCE_PATH: /data/sources
       HARBORRAG_LOCAL_SOURCE_ROOT: /data/sources
+      # Refuse to scan an empty root: Docker Desktop can recreate a vanished bind source
+      # even with create_host_path off.
+      HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT: "true"
       CONFLUENCE_BASE_URL: ${CONFLUENCE_BASE_URL:-}
       CONFLUENCE_SPACE_KEY: ${CONFLUENCE_SPACE_KEY:-}
       CONFLUENCE_EMAIL: ${CONFLUENCE_EMAIL:-}
@@ -65,8 +68,16 @@ services:
       - "127.0.0.1:${HARBORRAG_API_OPS_PORT:-9465}:9465"
     volumes:
       - ../../config:/app/config:ro
-      # /data/sources comes from docker-compose.local-source.yml, which dev.sh adds only
-      # when the LOCAL_SOURCE_PATH folder exists.
+      # Read-only mount of the LOCAL_SOURCE_PATH folder in env/.env.connector. When that
+      # folder is missing, dev.sh moves the target, so /data/sources does not exist and
+      # only the local connector fails. The docs/ fallback serves a hand-run compose.
+      - type: bind
+        source: ${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}
+        target: ${HARBORRAG_LOCAL_SOURCE_TARGET:-/data/sources}
+        read_only: true
+        bind:
+          # A vanished source must never become a successful empty scan.
+          create_host_path: false
     init: true
     stop_grace_period: 30s
     networks:

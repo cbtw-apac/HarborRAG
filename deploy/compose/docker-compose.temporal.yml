@@ -195,6 +195,9 @@ services:
       HARBORRAG_GRAPH_BUILD_CONFIG_PATH: /app/config/graph/build.yaml
       LOCAL_SOURCE_PATH: /data/sources
       HARBORRAG_LOCAL_SOURCE_ROOT: /data/sources
+      # Refuse to scan an empty root: Docker Desktop can recreate a vanished bind source
+      # even with create_host_path off.
+      HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT: "true"
       HARBORRAG_CONTROL_DB_URL: postgresql+asyncpg://${POSTGRES_USER:?set POSTGRES_USER in the database environment file}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the database environment file}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in the database environment file}
       # Compose interpolates profile-disabled services while loading the project.
       # Keep server-only Temporal startup independent of worker secrets; RuntimeSettings
@@ -251,9 +254,16 @@ services:
       # restart, not an image rebuild.
       - ../../config:/app/config:ro
       - harborrag_model_cache:/var/lib/harborrag/.cache/huggingface
-      # /data/sources comes from docker-compose.temporal.local-source.yml, which
-      # scripts/deployment/dev.sh adds only when the LOCAL_SOURCE_PATH folder in
-      # env/.env.connector exists.
+      # Read-only mount of the LOCAL_SOURCE_PATH folder in env/.env.connector. When that
+      # folder is missing, dev.sh moves the target, so /data/sources does not exist and
+      # only the local connector fails. The docs/ fallback serves a hand-run compose.
+      - type: bind
+        source: ${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}
+        target: ${HARBORRAG_LOCAL_SOURCE_TARGET:-/data/sources}
+        read_only: true
+        bind:
+          # A vanished source must never become a successful empty scan.
+          create_host_path: false
       # SharePoint device-code sign-in (`dev.sh sharepoint-login`). Owned by the worker
       # user, not bind-mounted from the host: the refresh token rotates on every run and
       # the host's owner-only token file is unreadable to uid 10001.

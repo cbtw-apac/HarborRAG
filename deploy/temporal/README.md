@@ -137,8 +137,9 @@ first start and
 for starting one service at a time. The Temporal frontend is published on `localhost:7233`
 and the UI on <http://localhost:8080> by default. The local connector reads the folder that
 `LOCAL_SOURCE_PATH` names in `env/.env.connector`. New checkouts set it to `./docs`.
-If the setting or folder is missing, `dev.sh` warns and skips the mount. Other connectors
-can still run. The local connector also refuses to scan an empty mounted root.
+If the setting or folder is missing, `dev.sh` warns and mounts nothing at `/data/sources`.
+Other connectors can still run. The local connector also refuses to scan an empty mounted
+root.
 
 ## Troubleshoot the connection
 

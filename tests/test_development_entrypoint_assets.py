@@ -853,7 +853,10 @@ printf '%s\n' "$PWD/notes"
         r"""#!/usr/bin/env sh
 case " $* " in
   *" config --services "*) printf 'api\n' ;;
-  *" up "*) printf '%s source_dir=%s\n' "$*" "$HARBORRAG_LOCAL_SOURCE_DIR" >> docker.log ;;
+  *" up "*)
+    printf '%s source_dir=%s target=%s\n' "$*" \
+      "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_TARGET" >> docker.log
+    ;;
 esac
 """,
         encoding="utf-8",
@@ -865,6 +868,7 @@ esac
         env={
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "HARBORRAG_LOCAL_SOURCE_DIR": str(tmp_path / "stale"),
+            "HARBORRAG_LOCAL_SOURCE_TARGET": "/data/stale",
         },
         capture_output=True,
         check=False,
@@ -877,10 +881,11 @@ esac
     (api,) = [line for line in calls if "--project-name harborrag-api" in line]
     (worker,) = [line for line in calls if "--profile worker up" in line]
     assert "docker-compose.temporal.gpu.yml" in worker
-    for call, suffix in [(api, ""), (worker, ".temporal")]:
-        assert (f"docker-compose{suffix}.local-source.yml" in call) == bool(expected_folder)
-        expected_dir = str(tmp_path / expected_folder) if expected_folder else ""
-        assert call.endswith(f"source_dir={expected_dir}")
+    # Without a folder the fallback must stay out of /data/sources, where it would be scanned.
+    expected_dir = str(tmp_path / expected_folder) if expected_folder else ""
+    expected_target = "/data/sources" if expected_folder else "/data/local-source-missing"
+    for call in (api, worker):
+        assert call.endswith(f"source_dir={expected_dir} target={expected_target}")
     if warning:
         assert warning in result.stderr
         assert "Nothing is mounted" in result.stderr
@@ -941,9 +946,7 @@ esac
     calls = docker_log.read_text(encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert "HarborRAG API is healthy" in result.stdout
-    assert calls.index("docker-compose.local-source.yml up") < calls.index(
-        "exec -T -e POSTGRES_MCP_PASSWORD"
-    )
+    assert calls.index("docker-compose.yml up") < calls.index("exec -T -e POSTGRES_MCP_PASSWORD")
     # The MCP restart hint belongs to an explicit mcp-access, not to every API start.
     assert "mcp.sh --http" not in result.stdout
     if grant_fails:

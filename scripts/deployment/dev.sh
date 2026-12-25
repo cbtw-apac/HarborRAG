@@ -17,8 +17,8 @@ API_IMAGE="${HARBORRAG_API_IMAGE:-harborrag-api-api}"
 TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}"
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
-# Only a folder validated by this script may enable a source override.
-unset HARBORRAG_LOCAL_SOURCE_DIR
+# Only resolve_local_source_dir may choose the local source mount.
+unset HARBORRAG_LOCAL_SOURCE_DIR HARBORRAG_LOCAL_SOURCE_TARGET
 
 usage() {
     cat <<'EOF'
@@ -214,9 +214,6 @@ temporal_compose() {
     if [[ "${WORKER_DEVICE}" == "gpu" ]]; then
         compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.gpu.yml")
     fi
-    if [[ -n "${HARBORRAG_LOCAL_SOURCE_DIR:-}" ]]; then
-        compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.local-source.yml")
-    fi
     docker compose \
         --env-file "${ROOT_DIR}/${DATABASE_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${TEMPORAL_ENV_FILE}" \
@@ -232,10 +229,6 @@ api_compose() {
     require_file "${API_ENV_FILE}" "API environment"
     export HARBORRAG_API_ENV_FILE="${ROOT_DIR}/${API_ENV_FILE}"
     export HARBORRAG_MODEL_ENV_FILE="${ROOT_DIR}/${MODEL_ENV_FILE}"
-    local -a compose_files=(--file "${ROOT_DIR}/deploy/compose/docker-compose.yml")
-    if [[ -n "${HARBORRAG_LOCAL_SOURCE_DIR:-}" ]]; then
-        compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.local-source.yml")
-    fi
     docker compose \
         --project-name harborrag-api \
         --env-file "${ROOT_DIR}/${DATABASE_ENV_FILE}" \
@@ -243,25 +236,27 @@ api_compose() {
         --env-file "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${MODEL_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${API_ENV_FILE}" \
-        "${compose_files[@]}" \
+        --file "${ROOT_DIR}/deploy/compose/docker-compose.yml" \
         "$@"
 }
 
 # The API and the workers mount the same folder, so connection tests see what runs read.
 #
-# A missing or wrong LOCAL_SOURCE_PATH only warns and leaves HARBORRAG_LOCAL_SOURCE_DIR
-# unset, so nothing is mounted: /data/sources does not exist, the local-file connector fails
-# to build, and connectors that need no local files still start. An empty placeholder would
-# let a scan complete with zero files and retire documents ingested earlier.
+# A missing or wrong LOCAL_SOURCE_PATH only warns. The Compose fallback folder then goes to
+# a path nothing reads, so /data/sources does not exist, the local-file connector fails to
+# build, and the other connectors still run. An empty folder at /data/sources would be unsafe:
+# an image built before the empty-root check would scan zero files and retire the documents
+# ingested earlier.
 resolve_local_source_dir() {
     unset HARBORRAG_LOCAL_SOURCE_DIR
+    export HARBORRAG_LOCAL_SOURCE_TARGET=/data/local-source-missing
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
     local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
 
     if [[ -z "${local_source_path}" ]]; then
         echo "WARNING: LOCAL_SOURCE_PATH is not set in ${CONNECTOR_ENV_FILE}." \
-            "Nothing is mounted; the local-file connector fails until it is set." >&2
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is set." >&2
         return 0
     fi
     local source_dir
@@ -271,7 +266,7 @@ resolve_local_source_dir() {
         if command -v wslpath >/dev/null 2>&1; then
             if ! source_dir="$(wslpath -u "${local_source_path}")"; then
                 echo "WARNING: Cannot convert LOCAL_SOURCE_PATH in ${CONNECTOR_ENV_FILE}." \
-                    "Nothing is mounted; check the Windows drive path." >&2
+                    "Nothing is mounted at /data/sources; check the Windows drive path." >&2
                 return 0
             fi
         else
@@ -284,11 +279,11 @@ resolve_local_source_dir() {
     fi
     if [[ ! -d "${source_dir}" ]]; then
         echo "WARNING: Local connector source directory does not exist: ${source_dir}." \
-            "Nothing is mounted; the local-file connector fails until it is fixed." >&2
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is fixed." >&2
         return 0
     fi
-    HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
-    export HARBORRAG_LOCAL_SOURCE_DIR
+    export HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
+    export HARBORRAG_LOCAL_SOURCE_TARGET=/data/sources
 }
 
 prepare_worker_mount() {

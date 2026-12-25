@@ -187,10 +187,19 @@ enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE
 names a container path such as `/data/sources`. Warnings do not change the exit code.
 
 If `LOCAL_SOURCE_PATH` is blank, missing or points to a folder that does not exist,
-`dev.sh` warns and skips the mount. The other connectors can still run. If the mounted
-folder is empty, the local connector refuses to scan it so it cannot retire earlier
-documents by mistake. Restore the folder and run `scripts/deployment/dev.sh up` again
-before step 8.
+`dev.sh` warns and mounts nothing at `/data/sources`. The other connectors can still run.
+Fix the setting or the folder, then run `scripts/deployment/dev.sh up` again before step 8.
+
+If the mounted folder is empty, the local connector refuses to scan it so it cannot retire
+earlier documents by mistake. Put the files back in the same folder and start the ingestion
+again.
+
+Run `scripts/deployment/dev.sh down`, then `scripts/deployment/dev.sh up`, in these cases:
+
+- The folder was deleted and created again. The running containers still point to the
+  deleted one, and `up` alone does not replace them.
+- The folder was missing when Docker restarted, for example after a reboot. The API and the
+  worker cannot start without it, so the other connectors stop too.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.

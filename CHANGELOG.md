@@ -37,7 +37,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### Deployment
 
-- **Breaking.** `dev.sh` skips the local source mount when the configured folder is missing or unset. Existing checkouts that relied on the fallback need `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. New checkouts set it explicitly. The [Compose overrides](docs/users/upgrading/2.0.1.md#1-before-you-upgrade) protect against a scan of an empty mounted root. [#200](https://github.com/cbtw-apac/HarborRAG/pull/200)
+- **Breaking.** `dev.sh` skips the local source mount when the configured folder is missing or unset. Existing checkouts that relied on the fallback need `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. New checkouts set it explicitly. The local connector refuses to scan an empty mounted root. See the [upgrade steps](docs/users/upgrading/2.0.1.md#1-before-you-upgrade). [#200](https://github.com/cbtw-apac/HarborRAG/pull/200)
 
 #### harborrag-app
 

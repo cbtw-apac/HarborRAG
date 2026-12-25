@@ -384,25 +384,19 @@ def _service(path: str, name: str) -> dict[str, Any]:
 
 @pytest.mark.unit
 @pytest.mark.parametrize(("suffix", "service"), [("", "api"), (".temporal", "temporal-worker")])
-def test_local_source_mount_is_optional_and_never_creates_a_directory(
+def test_local_source_mount_is_read_only_and_never_creates_a_directory(
     suffix: str, service: str
 ) -> None:
-    """Require an explicit read-only source and keep missing folders absent."""
+    """Mount one source that dev.sh can move away, and refuse to scan an empty root."""
     base = _service(f"deploy/compose/docker-compose{suffix}.yml", service)
-    override = _service(f"deploy/compose/docker-compose{suffix}.local-source.yml", service)
 
     assert base["environment"]["LOCAL_SOURCE_PATH"] == "/data/sources"
-    assert override["environment"]["HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT"] == "true"
-    for volume in base["volumes"]:
-        if isinstance(volume, str):
-            assert ":/data/sources" not in volume
-        else:
-            assert volume["target"] != "/data/sources"
+    assert base["environment"]["HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT"] == "true"
 
-    (mount,) = override["volumes"]
+    (mount,) = [volume for volume in base["volumes"] if isinstance(volume, dict)]
     assert mount["type"] == "bind"
-    assert mount["source"].startswith("${HARBORRAG_LOCAL_SOURCE_DIR:?")
-    assert mount["target"] == base["environment"]["LOCAL_SOURCE_PATH"]
+    assert mount["source"] == "${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}"
+    assert mount["target"] == "${HARBORRAG_LOCAL_SOURCE_TARGET:-/data/sources}"
     assert mount["read_only"] is True
     assert mount["bind"]["create_host_path"] is False
 
