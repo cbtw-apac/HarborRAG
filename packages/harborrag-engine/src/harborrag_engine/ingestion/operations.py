@@ -56,7 +56,7 @@ ACTION_WAIT_SECONDS: dict[str, int] = {"pause": 10, "resume": 10, "cancel": 30}
 ACTION_POLL_SECONDS = 0.5
 _ALLOWED_FROM: dict[str, frozenset[str]] = {
     "pause": frozenset({"queued", "running"}),
-    "resume": frozenset({"paused", "running"}),
+    "resume": frozenset({"queued", "paused", "running"}),
     "cancel": frozenset({"queued", "running", "paused"}),
     "retry-failures": frozenset({"succeeded", "failed", "cancelled"}),
 }
@@ -167,8 +167,8 @@ def _keys(
 class IngestionActions(Protocol):
     """The workflow actions on a run."""
 
-    async def settle_if_ended(self, task_id: str) -> bool:
-        """Record a workflow's end if its run is still active."""
+    async def reconcile_task(self, task: IngestionTask) -> IngestionTask:
+        """Return the run with its workflow's current pause or terminal state."""
 
     async def pause(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Ask the run's workflow to pause."""
@@ -310,15 +310,11 @@ class IngestionOperations:
         return await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=True)
 
     async def _get(self, *, tenant_id: str, ingestion_id: str, settle: bool) -> dict[str, Any]:
-        """Read a run, optionally settling a workflow that ended outside HarborRAG."""
+        """Read a run, optionally reconciling changes made outside HarborRAG."""
         runs = await self._runs()
         task = await _tenant_run(runs, tenant_id=tenant_id, ingestion_id=ingestion_id)
-        if (
-            settle
-            and task.status not in TERMINAL_STATES
-            and await self._actions.settle_if_ended(ingestion_id)
-        ):
-            task = await _tenant_run(runs, tenant_id=tenant_id, ingestion_id=ingestion_id)
+        if settle and task.status not in TERMINAL_STATES:
+            task = await self._actions.reconcile_task(task)
         connection = await self._connections().get_by_source_key(
             tenant_id=tenant_id, source_key=str(task.request.get("connection_id"))
         )
@@ -401,7 +397,8 @@ class IngestionOperations:
             IngestionNotFoundError: No such run in the tenant.
             IngestionActionStateError: The run's status does not allow ``action``,
                 ``action`` pauses or resumes a retry run, which can only be cancelled,
-                or it resumes a running run that holds no pause.
+                or it resumes a queued or running run that holds no pause.
+            IngestionAlreadyPausedError: ``action`` pauses a run paused in Temporal.
         """
         current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
         _require_allowed(action, current)
