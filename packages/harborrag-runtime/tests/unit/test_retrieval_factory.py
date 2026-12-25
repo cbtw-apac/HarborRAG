@@ -15,7 +15,7 @@ from harborrag_adapters.repositories.database.ingestion_control.source_scans imp
 from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.ingestion.source_catalog import ReadableSource, SourceCatalogQuery
 from harborrag_core.invariants import HarborInvariantError
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.ids import DocumentId, TenantId
 from harborrag_core.security import AccessContext, AccessScope
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_core.topology.derived import ContextualIndexProfile
@@ -403,6 +403,40 @@ async def test_app_resources_open_their_own_access_pool_when_lent_none(
     _access_opener().assert_called_once()
     access.start.assert_awaited_once()
     access.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+@pytest.mark.parametrize("lent", [True, False], ids=["lent", "own"])
+async def test_app_resources_look_up_documents_with_the_access_service_they_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lent: bool
+) -> None:
+    """A lent access service looks documents up alone; without one, retrieval's does.
+
+    The API lends one, so reading a session's history after a restart needs no Qdrant, graph
+    or object store.
+
+    Mutants killed: the lookup always made through retrieval, so a history read fails while
+    a search store is down; a process that was lent no service left without a lookup.
+    """
+    providers = _providers(monkeypatch)
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+    service = Mock(spec=AccessService)
+    document_id, scope = DocumentId("document-1"), AccessScope.whole_tenant(_TENANT)
+    service.readable_documents.return_value = frozenset({document_id})
+    if lent:
+        resources.lend_access(service)
+    else:
+        providers.access.service = service
+
+    readable = await resources.readable_documents(scope, {document_id})
+    await resources.aclose()
+
+    assert readable == {document_id}
+    service.readable_documents.assert_awaited_once_with(scope, {document_id})
+    assert providers.vectors.connect.await_count == (0 if lent else 1)
 
 
 @pytest.mark.acl

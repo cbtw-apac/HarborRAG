@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from harborrag_core.ports.conversation import ConversationHistoryRepository
     from harborrag_runtime.memory.access import MemoryAccess
     from harborrag_runtime.memory.administration import MemoryAdministrationService
+    from harborrag_runtime.memory.messages import AnswerReader
 
 
 class ConversationDirectoryService:
@@ -93,19 +94,19 @@ class ConversationDirectoryService:
         *,
         cursor: str | None = None,
         limit: int = 20,
-        reader_fingerprint: str,
+        reader: AnswerReader,
     ) -> dict[str, object]:
         """Return one page of a session's history, newest first.
 
         One extra message is read so the last page never advertises a cursor
-        that would only lead to an empty page. An answer stored under another scope
-        fingerprint than ``reader_fingerprint``, or under none, is redacted.
+        that would only lead to an empty page. An answer ``reader`` may not see now is
+        redacted, after one document lookup for the whole page.
 
         Args:
             access: The caller's own conversation key, with its session.
             cursor: ``next_cursor`` of the previous page.
             limit: Page size.
-            reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
+            reader: The caller as a reader of stored answers.
 
         Returns:
             ``items`` of messages and ``next_cursor``, ``None`` on the last page.
@@ -113,6 +114,7 @@ class ConversationDirectoryService:
         Raises:
             HarborNotFoundError: The session does not exist or is not the caller's.
             HarborValidationError: The cursor is malformed or not from this session.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         identity = self._identity(access)
         if not await self._repository.exists(identity):
@@ -126,12 +128,11 @@ class ConversationDirectoryService:
             raise HarborValidationError(str(exc), {"field": "cursor"}) from exc
         page = found[:limit]
         has_more = len(found) > limit
+        withheld = await reader.withheld([item for item in page if item.role == "assistant"])
         return {
             "items": [
                 conversation_message_data(
-                    message,
-                    session_id=identity.session_id,
-                    reader_fingerprint=reader_fingerprint,
+                    message, session_id=identity.session_id, redacted=message in withheld
                 )
                 for message in page
             ],

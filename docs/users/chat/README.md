@@ -17,8 +17,8 @@ Chat reads only what the key's grants cover. A grant on the tenant, a project or
 source lets chat read it, and a project or connection outside the grants answers
 `404 not_found`, the same as one that does not exist. A session's history shows an
 answer only while the key may read exactly what it could read in the tenant when the
-answer was made; any other answer comes back redacted, as
-[Browse sessions and history](memory.md#browse-sessions-and-history) describes.
+answer was made, and every document the answer cites; any other answer comes back
+redacted, as [Redacted answers](memory.md#redacted-answers) describes.
 
 ## Before you start
 
@@ -188,7 +188,7 @@ the same pipeline.
 | `409` | `session_busy` | Another answer is being written in the session, or the first request with this `Idempotency-Key` is still running |
 | `409` | `no_indexed_content` | Nothing is published in the connections the turn may read; no model is called |
 | `409` | `invalid_state` | The request with this `Idempotency-Key` failed; retry with a new key |
-| `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body or other grants |
+| `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body, or after what the key may read has changed |
 | `429` | `rate_limited` | A rate or concurrency limit refused the request; see [Request rates and concurrency](limits.md#request-rates-and-concurrency) |
 | `503` | `llm_unavailable` | No chat model is configured, the provider is down, or it answered nothing; nothing is stored |
 | `503` | `dependency_unavailable` | A store or retrieval is down; `details.dependency` names it when known. If the answer was generated but could not be stored, nothing is returned or stored |
@@ -200,9 +200,9 @@ A completion in a busy session is refused at once rather than queued.
 
 Send an `Idempotency-Key` header, 1 to 128 characters, to make a retry safe:
 within 24 hours the same key and body return the stored answer with no second model
-call, as long as the key may still read the same part of the tenant. Once a grant added
-or revoked changes that part, the same key and body are `422 validation_error` on field
-`Idempotency-Key`.
+call, as long as the key may still read the same part of the tenant and every document
+the answer cites. Once a grant or a removed document changes that, the same key and body
+are `422 validation_error` on field `Idempotency-Key`.
 When a key stays free after a failure and when it needs replacing
 is in [Retry without duplicates](limits.md#retry-without-duplicates).
 
@@ -289,7 +289,7 @@ paths. See [Chat models](models.md) for the catalog and per-tenant models.
 | --- | --- | --- |
 | POST | `/v1/chat/sessions` | Create a session, optionally titled and scoped to one project |
 | GET | `/v1/chat/sessions` | List your chat sessions, newest first; `q` searches titles |
-| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; an answer made under other access than the key has now comes back redacted |
+| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; an answer made under other access than the key has now, or that cites a document the key can no longer read, comes back redacted |
 
 The session routes take the key's own tenant, or the one `X-Tenant-Id` names when the
 key's grants span every tenant. Create a session scoped to a project:

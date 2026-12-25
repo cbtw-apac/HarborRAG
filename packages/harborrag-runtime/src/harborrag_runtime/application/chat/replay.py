@@ -2,7 +2,8 @@
 
 A retry with the same ``Idempotency-Key`` and the same body within 24 hours gets the
 stored completion back without a second model call. The key is scoped to the caller's
-tenant and end user.
+tenant and end user, and a completion that cites a document its caller can no longer read
+is not replayed.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import logging
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
+from pydantic import BaseModel, ValidationError
+
 from harborrag_core.contracts.errors import (
     CompletionInProgressError,
     HarborConflictError,
@@ -20,10 +23,55 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.observability.log_events import FailureKind, log_failure
 from harborrag_core.ports.completion_requests import CompletionRequestStore
+from harborrag_core.schemas.ids import DocumentId
+from harborrag_runtime.memory.messages import AnswerReader, CitedDocument
 
 from .completion import Completion, RetrievalFound, TurnCompleted, TurnEvent
 
 logger = logging.getLogger("harborrag.runtime.application.chat.replay")
+
+
+class _StoredCitations(BaseModel):
+    """The part of a stored completion body that decides whether it may be replayed.
+
+    Attributes:
+        citations: The answer's citations; empty for a body in an older format without any.
+    """
+
+    citations: list[CitedDocument] = []
+
+
+async def check_replay(body: str, reader: AnswerReader) -> None:
+    """Refuse to replay a stored completion that cites a document its caller cannot read now.
+
+    A body in an older format without citations passes, because the transport refuses its
+    format.
+
+    Args:
+        body: The stored completion, claimed under the reader's scope fingerprint.
+        reader: The caller as a reader of stored answers.
+
+    Raises:
+        HarborValidationError: A cited document was removed or left the caller's scope, or
+            the citations do not tell which documents they cite (field ``Idempotency-Key``).
+        HarborAuthorizationUnavailableError: The permission store could not be read.
+    """
+    cited = _cited_documents(body)
+    if cited is None or not cited <= await reader.lookup(reader.scope, cited):
+        raise HarborValidationError(
+            "The answer stored for this Idempotency-Key cites a document you can no longer read; "
+            "use a new key",
+            {"field": "Idempotency-Key"},
+        )
+
+
+def _cited_documents(body: str) -> frozenset[DocumentId] | None:
+    """Return the documents a stored completion cites, or ``None`` when it does not tell."""
+    try:
+        citations = _StoredCitations.model_validate_json(body).citations
+    except ValidationError:
+        return None
+    return frozenset(citation.document_id for citation in citations)
 
 
 @dataclass(slots=True)

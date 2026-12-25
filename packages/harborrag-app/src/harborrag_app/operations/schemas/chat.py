@@ -99,7 +99,8 @@ class Message(ApiModel):
     redacted: bool = Field(
         default=False,
         description="true for an answer made under other access than the key has in the "
-        "tenant now, or before access control; its content is empty and it has no citations",
+        "tenant now, or before access control, or that cites a document the key can no longer "
+        "read; its content is empty and it has no citations",
     )
 
 

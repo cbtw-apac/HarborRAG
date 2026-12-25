@@ -19,6 +19,7 @@ from harborrag_core.ports.usage import ModelUsageRepository
 from harborrag_engine.chat.scope import RetrievalScope
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
+from harborrag_runtime.memory.messages import AnswerReader
 from harborrag_runtime.sdk import HarborRAG
 
 from ..memory.context import empty_memory_context, recent_memory_context
@@ -76,12 +77,12 @@ class TurnScope:
     Attributes:
         retrieval: The caller's scope narrowed to the turn's projects and connections,
             which retrieval searches.
-        fingerprint: ``caller_scope_fingerprint`` of the caller. The turn's answer is
-            stored under it, and only stored answers made under it reach the prompt.
+        reader: The caller as a reader of stored answers. The turn's answer is stored under
+            its fingerprint, and no answer withheld from it reaches a prompt.
     """
 
     retrieval: RetrievalScope
-    fingerprint: str
+    reader: AnswerReader
 
 
 async def prepare_turn(
@@ -95,9 +96,9 @@ async def prepare_turn(
     """Load the last three exchanges, search the raw query, and build the request.
 
     Context is loaded before the current question is persisted, so the prompt
-    contains that question once; a one-off question has none. An answer in those
-    exchanges made under another fingerprint than ``scope.fingerprint`` stays out of the
-    prompt, while its question goes in. Retrieval reads only ``scope.retrieval.access``,
+    contains that question once; a one-off question has none. An exchange whose answer is
+    withheld from ``scope.reader`` stays out of the prompt, its question included.
+    Retrieval reads only ``scope.retrieval.access``,
     within ``scope.retrieval.filters``, at the ``retrieval.top_k`` and
     ``retrieval.rerank`` of the identity's project. It searches passages flat: chat never
     observes the graph or adds graph guidance, whatever ``chat_retrieval_graph_search``
@@ -117,9 +118,7 @@ async def prepare_turn(
         The model request, the passages it holds, and the replayed history.
     """
     context = (
-        await recent_memory_context(
-            resources.memory, identity, query, reader_fingerprint=scope.fingerprint
-        )
+        await recent_memory_context(resources.memory, identity, query, reader=scope.reader)
         if identity.session_id is not None
         else empty_memory_context(query)
     )

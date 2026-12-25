@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from harborrag_runtime.memory.messages import caller_scope_fingerprint
+from harborrag_runtime.memory.messages import AnswerReader
 from harborrag_runtime.memory.presenters import memory_data
 
 from ..schemas import AppResponse
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from harborrag_runtime.memory.access import MemoryAccess
     from harborrag_runtime.memory.administration import MemoryAdministrationService
     from harborrag_runtime.memory.directory import ConversationDirectoryService
+    from harborrag_runtime.memory.messages import DocumentLookup
 
 
 class MemoryAdminClientMixin:
@@ -30,6 +31,7 @@ class MemoryAdminClientMixin:
 
     _memory_admin: MemoryAdministrationService
     _conversation_directory: ConversationDirectoryService
+    _document_lookup: DocumentLookup
 
     async def list_memories(
         self,
@@ -104,8 +106,9 @@ class MemoryAdminClientMixin:
     ) -> AppResponse:
         """Return one page of one session's history, newest first.
 
-        An answer made under another scope than the caller's scope in the tenant now is
-        redacted: no text, no citations and ``redacted`` true.
+        An answer made under another scope than the caller's scope in the tenant now, or
+        that cites a document the caller can no longer read, is redacted: no text, no
+        citations and ``redacted`` true.
 
         Args:
             access: The caller's own conversation key, with its session.
@@ -119,6 +122,7 @@ class MemoryAdminClientMixin:
         Raises:
             HarborNotFoundError: The session does not exist or is not the caller's.
             HarborValidationError: The cursor is malformed or not from this session.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         return AppResponse(
             ok=True,
@@ -126,7 +130,7 @@ class MemoryAdminClientMixin:
                 access,
                 cursor=cursor,
                 limit=limit,
-                reader_fingerprint=caller_scope_fingerprint(caller, access.tenant_id),
+                reader=AnswerReader.for_caller(caller, access.tenant_id, self._document_lookup),
             ),
         )
 

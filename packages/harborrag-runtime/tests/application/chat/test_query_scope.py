@@ -9,6 +9,8 @@ import pytest
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.models.chat import HarborChatMessage, HarborChatResponse, HarborChatUsage
 from harborrag_core.ports.conversation import ConversationTurn
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.context import AccessScope
 from harborrag_runtime.application.chat.preparation import ChatTurnResources
 from harborrag_runtime.application.chat.query_scope import (
     ScopeCheck,
@@ -18,12 +20,18 @@ from harborrag_runtime.application.chat.query_scope import (
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.memory.messages import AnswerReader
 
 pytestmark = pytest.mark.unit
 
-FINGERPRINT = "a1" * 32
+SCOPE = AccessScope.whole_tenant(TenantId("ACME"))
+FINGERPRINT = SCOPE.fingerprint()
 """The reader's scope fingerprint now; an answer stored under it reaches the scope check."""
 OTHER_FINGERPRINT = "b2" * 32
+REMOVED = "document-removed"
+"""The only document the reader cannot read now."""
+UNCITED = "[]"
+"""The stored citations of an answer that cites nothing."""
 SESSION_ACCESS = MemoryAccess("ACME", "credential", "human", session_id="session-1")
 
 
@@ -42,7 +50,9 @@ def resources(answer, *, failure=None):
     )
     chat = SimpleNamespace(complete=AsyncMock(return_value=response, side_effect=failure))
     memory = SimpleNamespace(
-        recent=AsyncMock(return_value=(ConversationTurn("My name is A", "Hi A", FINGERPRINT),))
+        recent=AsyncMock(
+            return_value=(ConversationTurn("My name is A", "Hi A", FINGERPRINT, UNCITED),)
+        )
     )
     usage = SimpleNamespace(record=AsyncMock())
     return (
@@ -55,9 +65,17 @@ def resources(answer, *, failure=None):
     )
 
 
+async def _readable(scope, document_ids):
+    """Return every document asked about but ``REMOVED``."""
+    return frozenset(document_ids) - {REMOVED}
+
+
+READER = AnswerReader(SCOPE, _readable)
+
+
 async def gate(configured, query, access, *, model) -> ScopeCheck:
-    """Read the scope history as the reader ``FINGERPRINT`` names, then run the scope check."""
-    history = await scope_history(configured, access, reader_fingerprint=FINGERPRINT)
+    """Read the scope history as ``READER``, then run the scope check."""
+    history = await scope_history(configured, access, reader=READER)
     return await check_query_scope(configured, query, access, history=history, model=model)
 
 
@@ -112,26 +130,34 @@ async def test_invalid_gate_output_never_falls_through_to_generation(answer):
 
 
 @pytest.mark.asyncio
-async def test_scope_history_keeps_questions_and_leaves_out_answers_made_under_other_access():
-    """The scope check sees every question, but only answers made under the reader's scope.
+async def test_scope_history_keeps_questions_and_leaves_out_withheld_answers():
+    """The scope check sees every question, but only answers the reader may still see.
 
-    An answer stored under another fingerprint, or under none, is sent as ``""``.
+    An answer stored under another fingerprint, or under none, is sent as ``""``, and so is
+    one that cites a document the reader cannot read now.
 
     Mutants killed: the scope history read without the fingerprint check; a missing
-    fingerprint treated as a match.
+    fingerprint treated as a match; the cited documents not looked up.
     """
     configured, _, memory, _ = resources('{"scope":"knowledge"}')
     memory.recent.return_value = (
-        ConversationTurn("Before access control", "legacy answer"),
-        ConversationTurn("Before the change", "old answer", OTHER_FINGERPRINT),
-        ConversationTurn("After the change", "current answer", FINGERPRINT),
+        ConversationTurn("Before access control", "legacy answer", citations_json=UNCITED),
+        ConversationTurn("Before the change", "old answer", OTHER_FINGERPRINT, UNCITED),
+        ConversationTurn(
+            "Before the removal",
+            "answer about a removed document",
+            FINGERPRINT,
+            json.dumps([{"n": 1, "document_id": REMOVED}]),
+        ),
+        ConversationTurn("After the change", "current answer", FINGERPRINT, UNCITED),
     )
 
-    history = await scope_history(configured, SESSION_ACCESS, reader_fingerprint=FINGERPRINT)
+    history = await scope_history(configured, SESSION_ACCESS, reader=READER)
 
     assert history == [
         {"user": "Before access control", "assistant": ""},
         {"user": "Before the change", "assistant": ""},
+        {"user": "Before the removal", "assistant": ""},
         {"user": "After the change", "assistant": "current answer"},
     ]
 

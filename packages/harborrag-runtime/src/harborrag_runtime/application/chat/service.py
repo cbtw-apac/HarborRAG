@@ -42,11 +42,7 @@ from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.access import MemoryAccess
 from harborrag_runtime.memory.locks import SessionLocks
-from harborrag_runtime.memory.messages import (
-    ExchangeRecord,
-    caller_scope_fingerprint,
-    record_exchange,
-)
+from harborrag_runtime.memory.messages import AnswerReader, ExchangeRecord, record_exchange
 from harborrag_runtime.memory.projects import require_project
 from harborrag_runtime.memory.titles import conversation_title
 from harborrag_runtime.memory.usage import ModelCall, record_model_usage
@@ -293,7 +289,7 @@ class ChatApplicationService:
         identity, scope = await self._admit(tenant_id, principal_id, options)
         async with self._turn(identity):
             prepared = await prepare_turn(self._resources, query, identity, options, scope=scope)
-            history = await self._scope_history(identity, options, scope.fingerprint)
+            history = await self._scope_history(identity, options, scope.reader)
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
@@ -324,7 +320,9 @@ class ChatApplicationService:
             if validate is not None:
                 validate(completion)
             answer_tokens = response.usage.completion_tokens if response is not None else None
-            await self._remember(query, identity, completion, answer_tokens, scope.fingerprint)
+            await self._remember(
+                query, identity, completion, answer_tokens, scope.reader.fingerprint
+            )
             yield TurnCompleted(completion)
 
     async def _admit(
@@ -334,13 +332,11 @@ class ChatApplicationService:
 
         A turn without a caller is refused before anything is read. The turn's projects,
         those of its connections included, are narrowed into the caller's grants before any
-        connection is looked up. The scope also carries ``caller_scope_fingerprint`` of the
-        caller, which the turn's answer is stored under and its replayed history matched
-        against.
+        connection is looked up. The scope also carries the caller as the reader of the
+        session's stored answers.
         """
         if options.access is None:
             raise invalid_credentials()
-        fingerprint = caller_scope_fingerprint(options.access, tenant_id)
         await self.validate_model(options.model, tenant_id=tenant_id)
         if options.session_id is None:
             projects = tuple(dict.fromkeys(options.project_ids))
@@ -361,7 +357,10 @@ class ChatApplicationService:
             user_id=options.user_id,
             project_id=scope.project_id,
         )
-        return identity, TurnScope(scope, fingerprint)
+        reader = AnswerReader.for_caller(
+            options.access, tenant_id, self._resources.runtime().retrieval.readable_documents
+        )
+        return identity, TurnScope(scope, reader)
 
     async def _narrowed(
         self, caller: CallerAccess, tenant_id: str, projects: Sequence[str]
@@ -407,18 +406,16 @@ class ChatApplicationService:
             yield
 
     async def _scope_history(
-        self, identity: MemoryIdentity, options: ChatExecutionOptions, fingerprint: str
+        self, identity: MemoryIdentity, options: ChatExecutionOptions, reader: AnswerReader
     ) -> ScopeHistory | None:
         """Read the history the classic scope check reads, before any model call.
 
-        Answers made under another fingerprint than ``fingerprint`` are sent empty. Other
-        modes run no scope check and get ``None``.
+        Answers withheld from ``reader`` are sent empty. Other modes run no scope check and
+        get ``None``.
         """
         if options.mode != "classic":
             return None
-        return await scope_history(
-            self._resources, _access(identity), reader_fingerprint=fingerprint
-        )
+        return await scope_history(self._resources, _access(identity), reader=reader)
 
     async def _check_scope(
         self,

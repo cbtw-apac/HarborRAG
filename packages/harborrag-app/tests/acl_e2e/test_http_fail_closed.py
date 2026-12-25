@@ -5,9 +5,9 @@ read; the owner login of the control plane and the access admin service stays up
 stack the outage stops PostgreSQL itself. Either way, once every cached context has
 expired, the key check reads the cut store and every protected and admin route answers 503
 ``dependency_unavailable``. Within the cache TTL, routes that read nothing after the key
-check, the admin and chat-session routes, keep answering from the cached context, which is
-a documented decision. Each test waits for the store to answer again before it ends. Each
-security test names the mutant it kills.
+check, such as the admin routes and the list of chat sessions, keep answering from the
+cached context, which is a documented decision. Each test waits for the store to answer
+again before it ends. Each security test names the mutant it kills.
 """
 
 from __future__ import annotations
@@ -291,7 +291,7 @@ async def _fresh_key(
 async def test_cached_context_keeps_admin_and_chat_session_routes_answering_for_one_ttl(
     target: E2eTarget,
 ) -> None:
-    """Within one TTL of a permission-store outage, admin and chat-session routes still answer.
+    """Within one TTL of a permission-store outage, admin and session-list routes still answer.
 
     They read nothing from the permission store after the key check, so a cached context
     serves them. Fresh keys are loaded once just before the cut, so their contexts are as

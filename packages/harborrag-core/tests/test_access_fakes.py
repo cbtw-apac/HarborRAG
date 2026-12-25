@@ -318,3 +318,14 @@ async def test_put_document_is_visible_to_document_facts() -> None:
     store.put_document(added)
 
     assert (await store.document_facts([added.document_id]))[added.document_id] == added
+
+
+@pytest.mark.asyncio
+async def test_removed_document_is_unknown_to_document_facts() -> None:
+    """Kills a ``remove_document`` that removes nothing, so a purged document stays readable."""
+    store, _ = build()
+    document_id = store.document("employees", CANARY_DOCUMENT_NAME).document_id
+
+    store.remove_document(document_id)
+
+    assert dict(await store.document_facts([document_id])) == {}

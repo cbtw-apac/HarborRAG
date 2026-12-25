@@ -177,3 +177,18 @@ async def test_in_memory_message_bound_is_two_messages_per_turn() -> None:
 def test_in_memory_memory_satisfies_the_history_repository_protocol() -> None:
     repository: ConversationHistoryRepository = InMemoryConversationMemory()
     assert isinstance(repository, InMemoryConversationMemory)
+
+
+@pytest.mark.asyncio
+async def test_an_appended_turn_keeps_its_answers_fingerprint_and_citations() -> None:
+    """A turn reads back as it was appended, with what decides who may read its answer."""
+    memory = InMemoryConversationMemory()
+    identity = ConversationIdentity("tenant", "principal", "session-1", "user")
+    turn = ConversationTurn(
+        "question", "answer", "a1" * 32, citations_json='[{"document_id": "document-1"}]'
+    )
+    await memory.create(identity)
+
+    await memory.append(identity, turn)
+
+    assert await memory.recent(identity) == (turn,)
