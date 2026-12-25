@@ -77,6 +77,7 @@ server, and give each deployment its own Temporal namespace.
 - Code blocks on Confluence pages and in comments are indexed. Pages read in storage format, which is every Cloud page since the move to the v2 API and every Data Center page, lost the text of `code` and `noformat` macros, including those inside table cells, and the custom text of links. The next incremental run reads each page again. [#261](https://github.com/cbtw-apac/HarborRAG/pull/261)
 - Rows with accents in a CSV file that Excel saved as Windows-1252 are indexed. They were skipped, because only UTF-8 was read. The document carries a warning. Hungarian, Romanian and very short Central European or Baltic files can be taken for Windows-1252 and get some wrong letters, so save CSV files as UTF-8 where you can. [#253](https://github.com/cbtw-apac/HarborRAG/pull/253)
 - A spreadsheet whose name hides its real format, such as an Excel workbook named `.csv`, is read as what it is. A line break inside a CSV or Excel cell no longer splits its row. [#253](https://github.com/cbtw-apac/HarborRAG/pull/253)
+- A link to a Confluence Data Center page names the page by its ID (`/pages/viewpage.action?pageId=...`) instead of its title. It opens a page with a slash in its title, such as "CI/CD guide", and keeps working after a rename. The next run reads each Data Center page again to update its link.
 
 #### harborrag-runtime
 

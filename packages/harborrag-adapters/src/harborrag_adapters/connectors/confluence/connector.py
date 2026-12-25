@@ -300,7 +300,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
             self.config.deployment,
             metadata.space_key,
             metadata.content_id,
-            metadata.title,
         )
 
         metadata_payload = metadata.to_dict()
