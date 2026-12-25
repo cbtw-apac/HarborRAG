@@ -61,6 +61,39 @@ def projection(document: str, version: str, *, title: str = "Published", explici
     return source, target, relation
 
 
+@pytest.mark.parametrize(
+    ("source_uri", "stored"),
+    [
+        (
+            "https://wiki.example.test/pages/viewpage.action?pageId=42&token=private#section",
+            "https://wiki.example.test/pages/viewpage.action?pageId=42",
+        ),
+        ("https://user:private@wiki.example.test/a?token=private", "https://wiki.example.test/a"),
+        ("confluence://eng/42?token=private", "confluence://eng/42"),
+    ],
+    ids=["page-named-in-the-query", "credentials", "not-a-web-page"],
+)
+def test_a_document_node_names_its_source_page_without_secrets(
+    source_uri: str, stored: str
+) -> None:
+    state = GraphProjectionState(
+        GraphProjectionContext(
+            tenant_id="tenant",
+            connection_id="connection",
+            document_id="document",
+            document_version_id="version",
+            source_scope_id="scope",
+            source_relation_version="graph-source-supports-v1",
+            connector_type=ConnectorType.CONFLUENCE,
+            document_kind=DocumentKind.CONFLUENCE_PAGE,
+            source_item_id="a",
+            source_uri=source_uri,
+        )
+    )
+
+    assert state.document_version_node(title="Page").attributes["source_uri"] == stored
+
+
 class ServingGraph(FakeKnowledgeGraphRepository):
     async def search_triplets(self, query, *, context):
         del query, context

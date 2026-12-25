@@ -16,6 +16,7 @@ import json
 import pytest
 
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_runtime.application.chat.citations import citation_record
 from harborrag_runtime.application.chat.presenters import (
     citation_data,
     citation_marker,
@@ -141,6 +142,23 @@ def test_citation_uses_source_page_when_heading_and_range_are_missing() -> None:
     assert citation_data(result)["location"] == "https://example.com/wiki/pages/123"
     result.metadata["citation_locator"] = {"uri": "javascript:alert(1)"}
     assert "location" not in citation_data(result)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "https://wiki.example.test/pages/viewpage.action?pageId=42",
+        "https://example.sharepoint.com/sites/a/_layouts/15/Doc.aspx?sourcedoc=%7B1%7D&file=a.docx",
+    ],
+    ids=["confluence-data-center", "sharepoint-office"],
+)
+def test_a_citation_link_keeps_the_query_that_names_the_page(page: str) -> None:
+    """Without it, every such citation would open the same address and no page."""
+    result = _results(1)[0]
+    result.metadata["citation_locator"] = {"uri": f"{page}&token=private#section"}
+
+    assert citation_record(1, result).url == page
+    assert citation_data(result)["location"] == page
 
 
 def test_public_readable_metadata_is_bounded_and_control_characters_are_removed() -> None:

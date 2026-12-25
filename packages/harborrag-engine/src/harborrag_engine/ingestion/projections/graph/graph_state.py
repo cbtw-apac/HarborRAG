@@ -16,6 +16,7 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
 )
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, TenantId
+from harborrag_core.security.citation_links import safe_citation_uri
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,8 +362,14 @@ class GraphProjectionState:
 
 
 def _safe_source_uri(value: str) -> str:
-    """Retain a citation identity while dropping credentials and runtime query values."""
+    """Retain a citation identity while dropping credentials and runtime query values.
 
+    A web page keeps the query parameters that name it, as its citations do.
+    """
+
+    page = safe_citation_uri(value)
+    if page is not None:
+        return page
     parsed = urlsplit(value)
     if not parsed.scheme:
         return value
