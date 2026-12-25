@@ -18,6 +18,12 @@ from harborrag_adapters.connectors.file_filters import ExtensionFilter, trim_fil
 from harborrag_adapters.connectors.policies.http import (
     require_same_origin_url,
 )
+from harborrag_adapters.connectors.skips import ConnectorSkipRecorder
+from harborrag_core.ingestion.connector_contracts import (
+    SKIP_REASON_CALLBACK_REJECTED,
+    SKIP_REASON_SIZE_LIMIT_EXCEEDED,
+    SKIP_REASON_UNSUPPORTED_EXTENSION,
+)
 from harborrag_core.security.redaction import redact_secrets
 
 from .processing import (
@@ -55,6 +61,8 @@ class AttachmentSourceDescriptor:
         source_version: Hash of the attachment's identity, title, size and version.
         status: Admission decision for the attachment.
         reason: Why the attachment was not admitted.
+        skip_reason: Stable skip-reason code for an unadmitted attachment, used to
+            count and report it the same way a discovery-time skip is.
     """
 
     attachment_id: str
@@ -65,6 +73,7 @@ class AttachmentSourceDescriptor:
     source_version: str
     status: AttachmentSourceStatus
     reason: str | None = None
+    skip_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,12 +112,14 @@ class AttachmentSourceGateway:
         download_fn: BoundedDownload,
         policy: AttachmentSourcePolicy,
         logger_: logging.Logger | None = None,
+        skip_report: ConnectorSkipRecorder | None = None,
     ) -> None:
         self._download = download_fn
         self._policy = policy
         self._logger = logger_ or logging.getLogger(
             "harborrag.adapters.connectors.attachments.sources"
         )
+        self.skip_report = skip_report if skip_report is not None else ConnectorSkipRecorder()
 
     def describe(
         self,
@@ -174,6 +185,7 @@ class AttachmentSourceGateway:
         size_bytes = self._size_bytes(attachment)
         download_url = self._download_url(attachment)
         reason: str | None = None
+        skip_reason: str | None = None
         status: AttachmentSourceStatus = "admitted"
         if not attachment_id or not title:
             raise ValueError("attachment descriptor is missing identity or title")
@@ -184,23 +196,32 @@ class AttachmentSourceGateway:
                 title,
             )
             if not accepted:
-                status = "skipped"
+                status, skip_reason = "skipped", SKIP_REASON_CALLBACK_REJECTED
         if status == "admitted":
             filtered = self._policy.extensions.rejection(attachment_extension(media_type, title))
             if filtered is not None:
-                status, reason = "skipped", filtered
+                status, reason, skip_reason = "skipped", filtered, SKIP_REASON_UNSUPPORTED_EXTENSION
         if (
             status == "admitted"
             and self._policy.max_size_bytes is not None
             and size_bytes > self._policy.max_size_bytes
         ):
             status = "skipped"
+            skip_reason = SKIP_REASON_SIZE_LIMIT_EXCEEDED
             reason = (
                 f"size {size_bytes} exceeds max_attachment_size_bytes {self._policy.max_size_bytes}"
             )
         if status == "admitted" and classify_attachment(media_type, title) is None:
             status = "unsupported"
+            skip_reason = SKIP_REASON_UNSUPPORTED_EXTENSION
             reason = f"no handler for media_type {media_type!r}"
+        if status != "admitted":
+            self.skip_report.record(
+                skip_reason or SKIP_REASON_UNSUPPORTED_EXTENSION,
+                reason or status,
+                item_id=attachment_id,
+                path=title,
+            )
         return AttachmentSourceDescriptor(
             attachment_id=attachment_id,
             title=title,
@@ -210,6 +231,7 @@ class AttachmentSourceGateway:
             source_version=self._version(attachment),
             status=status,
             reason=reason,
+            skip_reason=skip_reason,
         )
 
     def _download_url(self, attachment: Mapping[str, Any]) -> str:
