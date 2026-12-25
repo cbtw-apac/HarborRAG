@@ -392,7 +392,8 @@ def note_refusal(error: BaseException) -> None:
 def note_check_refusal(error: BaseException) -> None:
     """Note the refusal of an access check itself, a later and narrower one included.
 
-    Does nothing outside a scope, and never raises.
+    A check that ends in any other error decided nothing, so it is noted as unavailable and
+    never as allowed. Does nothing outside a scope, and never raises.
 
     Args:
         error: The error the access check raised.
@@ -401,7 +402,7 @@ def note_check_refusal(error: BaseException) -> None:
     if notes is None:
         return
     with _failures_logged(_Recording.REFUSAL):
-        _refuse(notes, access_outcome(error))
+        _refuse(notes, access_outcome(error) or AccessOutcome.UNAVAILABLE)
 
 
 def note_check_cancelled() -> None:
