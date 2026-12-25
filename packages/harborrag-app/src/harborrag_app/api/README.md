@@ -234,7 +234,8 @@ reaches the handler:
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
   unrestricted fallback. Keys not verified in the last hour share a few lookups at a time,
   so a flood of invented keys cannot hold every database connection; one that waits over a
-  second for its turn gets the same `503`.
+  second for its turn gets the same `503`, with `Retry-After: 1`. The API logs *too many
+  key checks are waiting* at WARNING for it.
 
 ### `GET /v1/me`
 
