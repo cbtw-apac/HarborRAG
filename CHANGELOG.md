@@ -121,6 +121,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - **Breaking.** `ProjectRepositoryPort` gains `has_any`, which tells whether any project is stored. Custom implementations must add it. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- **Breaking.** Project and job stores must refuse a write that comes too late, such as an update of a deleted project. Custom implementations must follow. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
 - **Breaking.** `PendingEffectRepositoryPort.list_pending` takes an `after` cursor. Custom implementations must add it. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - **Breaking.** The Python SDK's access context and scope refuse a tenant ID that a tenant record would refuse, such as the wildcard or one with whitespace. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
@@ -144,6 +145,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - **Breaking.** Rows that an older command line stored in the wildcard tenant belong to no tenant any more: listings skip them with a warning, and the upgrade guide shows how to remove them. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - Background summaries need only their own approval, which covers every source with published documents in the worker's tenant, so a worker that set it without the old corpus setting now starts and summarizes. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - An ingestion from before its connection was deleted may not be retried. Start a new ingestion of the connection instead. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- **Breaking.** An application service of your own must extend `BaseAppService`. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
 
 #### harborrag-engine
 
@@ -222,6 +224,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 - A cleanup whose worker crashed is picked up by another worker after an hour, so a connection removal no longer stays stuck. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Purging a connection also deletes the summaries written about its documents, unless another connection shares them. Older and partial summaries remain. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
 - An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Graph readers can see their own tenant's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - A graph label check that times out now says what it was reading. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
@@ -236,6 +239,15 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Deleting a project no longer removes a new project that was created later with the same ID. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- A project that is being deleted refuses new grants and saves of the project or its connections, and deleting it again returns the same job. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- A project delete that an API stop interrupted during its purge is finished in the background, unless the project has a connection or a grant by then. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- A refused project delete names the ingestion that blocks it. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- An unexpected error while a connection or project is removed keeps its traceback in the log. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- A waiting run of a deleted schedule no longer starts a new schedule that has the same ID. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- Two writes of one project at the same moment answer a conflict instead of a server error. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- An API and a worker that import the connector file together on a fresh install no longer record a failed import. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
+- Reusing a deleted connection's ID with another source type now explains the steps that free the ID. [#266](https://github.com/cbtw-apac/HarborRAG/pull/266)
 - The MCP server's database logins are checked before the first read, even when a caller skips the normal start-up. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - A schedule with `if_running: queue` no longer skips every slot for up to 25 hours after a slot is lost while it starts to wait. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - A database outage of up to about two hours no longer drops a waiting slot or leaves a finished run uncounted. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
