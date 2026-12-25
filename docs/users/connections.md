@@ -374,6 +374,12 @@ documents as they were fetched, and the text and chunks made from them. The rete
 sweep finds such files through the Postgres history, so after a purge it no longer
 removes them.
 
+If [summarization](configuration/graph-build-config.md#summarization) is on, a purge also
+deletes the connection's summary cards from the table `summary_cache`, except a card that
+another connection's content also produced. Two kinds of card stay in that table, because
+nothing there says which connection they came from: cards of earlier document versions, and
+partial cards of content that needed more than one model call.
+
 `DELETE /v1/admin/projects/{project_id}` removes a project that has no live
 connections. When its only connections are deleted ones, it purges them inside the
 request, with or without `cascade=true`, then deletes the project. If that purge fails,
