@@ -292,16 +292,81 @@ def test_csv_parser_handles_tsv_suffix():
 
 
 def test_csv_parser_skips_only_row_with_invalid_utf8(caplog):
-    document = CsvParser().parse(
-        ParseInput(
-            content=b"name,role\nAda,engineer\n\xffbad,row\nGrace,scientist\n", filename="t.csv"
-        )
-    )
+    """A row that is valid UTF-8 beyond ASCII proves the encoding, so ``\\xff`` is damage."""
+    content = b"name,role\nZo\xc3\xab,engineer\n\xffbad,row\nGrace,scientist\n"
 
-    assert document.content == "name\trole\nAda\tengineer\nGrace\tscientist"
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content == "name\trole\nZo\u00eb\tengineer\nGrace\tscientist"
     assert document.metadata["rows"] == 3
     assert document.warnings and "invalid UTF-8" in document.warnings[0]
     assert "invalid UTF-8" in caplog.text
+
+
+def test_csv_parser_skips_a_damaged_row_after_a_utf8_byte_order_mark():
+    """The mark declares UTF-8 even when every other row is ASCII."""
+    content = b"\xef\xbb\xbfname,role\nAda,engineer\n\xffbad,row\n"
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content == "name\trole\nAda\tengineer"
+    assert document.warnings and "invalid UTF-8" in document.warnings[0]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param(["id,name", "1,Caf\u00e9", "2,Tea", "3,Milk"], id="one-accent"),
+        pytest.param(["id,pr\u00e9nom", "1,Ada", "2,Grace"], id="accented-header"),
+        pytest.param(
+            ["id,name,city", "1,J\u00e9r\u00f4me,Paris", "2,H\u00e9l\u00e8ne,Lyon", "3,Bob,Nice"],
+            id="accents-that-are-also-valid-big5",
+        ),
+        pytest.param(
+            ["id,price,area", "1,\u20ac5 \u2013 \u00a37,20 m\u00b2", "2,\u201c9\u201d,1"],
+            id="symbols",
+        ),
+    ],
+)
+def test_csv_parser_keeps_every_row_of_a_windows_1252_file(rows, caplog):
+    """Excel's plain CSV format writes this code page in the West, not UTF-8."""
+    content = "\r\n".join(rows).encode("cp1252")
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content.splitlines() == [row.replace(",", "\t") for row in rows]
+    assert document.warnings and "not UTF-8" in document.warnings[0]
+    assert "not UTF-8" in caplog.text
+
+
+def test_csv_parser_keeps_a_vertical_tab_inside_a_windows_1252_row():
+    """Excel writes a line break inside a cell this way; it does not end the row."""
+    content = b"id,note,owner\n1,first\x0bsecond,Ann\n2,plain,Zo\xeb\n"
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content == "id\tnote\towner\n1\tfirst second\tAnn\n2\tplain\tZo\u00eb"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param("Nguy\u1ec5n V\u0103".encode()[:-1], id="utf8-cut-inside-a-letter"),
+        pytest.param(b"Caf\xc3", id="utf8-cut-inside-the-only-accent"),
+        pytest.param(b"It\xe2\x80", id="utf8-cut-inside-a-quote"),
+        pytest.param("\u0141\u00f3d\u017a".encode("cp1250"), id="polish"),
+        pytest.param("\u041c\u043e\u0441\u043a\u0432\u0430".encode("cp1251"), id="cyrillic"),
+        pytest.param("\u6771\u4eac".encode("cp932"), id="japanese"),
+    ],
+)
+def test_csv_parser_skips_a_row_it_would_have_to_guess(damaged):
+    """Windows-1252 accepts these bytes too, but would store the wrong letters."""
+    content = b"id,name\n1,Ada\n2," + damaged + b"\n3,Grace\n"
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content == "id\tname\n1\tAda\n3\tGrace"
+    assert len(document.warnings) == 1 and "row at line 3" in document.warnings[0]
 
 
 def test_csv_parser_skips_and_warns_on_field_count_mismatch(caplog):
@@ -405,13 +470,8 @@ def test_csv_parser_omits_malformed_rows_when_every_row_is_well_formed():
     assert "malformed_rows" not in document.metadata
 
 
-def test_csv_parser_quarantines_single_bad_row_in_real_world_fixture():
-    """Row 9003 has an invalid UTF-8 continuation byte; the other four data
-    rows are well-formed. Before per-row decoding, whole-file encoding
-    detection would drop confidence on the one bad row and reject the
-    entire file with `TextDecodingError`, losing every well-formed row
-    with it.
-    """
+def test_csv_parser_keeps_a_single_legacy_encoded_row_in_real_world_fixture():
+    """Only row 9003 goes beyond ASCII, and it is Windows-1252 rather than UTF-8."""
     content = (
         b"OrderID,CustomerName,OrderDate,Amount\n"
         b"9001,Nguyen Van A,2026-06-01,129.50\n"
@@ -426,12 +486,12 @@ def test_csv_parser_quarantines_single_bad_row_in_real_world_fixture():
         "OrderID\tCustomerName\tOrderDate\tAmount\n"
         "9001\tNguyen Van A\t2026-06-01\t129.50\n"
         "9002\tTran Thi B\t2026-06-02\t89.00\n"
+        "9003\tTr\u00e1n Th\u00e1 C\t2026-06-03\t245.75\n"
         "9004\tPham Thi D\t2026-06-04\t15.20\n"
         "9005\tHoang Van E\t2026-06-05\t310.00"
     )
-    assert document.metadata["rows"] == 5
-    assert document.warnings and "line 4" in document.warnings[0]
-    assert "invalid UTF-8" in document.warnings[0]
+    assert document.metadata["rows"] == 6
+    assert document.warnings and "not UTF-8" in document.warnings[0]
 
 
 def test_json_parser_flattens_jsonpath_lines_and_keeps_raw_json_only():

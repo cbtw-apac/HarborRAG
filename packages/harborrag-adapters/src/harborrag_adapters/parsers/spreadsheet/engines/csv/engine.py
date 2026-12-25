@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+import re
+from codecs import BOM_UTF8
 from typing import ClassVar
 
 from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
@@ -30,6 +32,32 @@ parser_logger = get_parser_logger("csv")
 
 _DELIMITERS = ",;\t|"
 _WORKBOOK_CONTAINERS = frozenset({ContainerKind.ZIP, ContainerKind.OLE})
+_WINDOWS_1252_WARNING = "input is not UTF-8; read the rows that are not valid UTF-8 as Windows-1252"
+_UTF8_SEQUENCE = re.compile(
+    rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}"
+)
+_WESTERN_ACCENTS = (
+    "\u00c0-\u00cf\u00d1-\u00d6\u00d8-\u00dc\u00df-\u00ef\u00f1-\u00f6\u00f8-\u00fc\u0152\u0153"
+)
+_WESTERN_SYMBOLS = (
+    "\u00a0\u00a1\u00a3\u00a7\u00a9\u00aa\u00ab\u00ae\u00b0-\u00b3\u00b5\u00b7\u00ba\u00bb\u00bd\u00bf\u00d7"
+    "\u2013\u2014\u2018-\u201a\u201c-\u201e\u2022\u2026\u20ac\u2122"
+)
+_NOT_WESTERN = re.compile(
+    f"[^\\x00-\\x7f{_WESTERN_ACCENTS}{_WESTERN_SYMBOLS}]"
+    f"|[{_WESTERN_ACCENTS}]{{3}}"
+    f"|[\u00a3\u00b2\u00b3](?=[a-z{_WESTERN_ACCENTS}])"
+    f"|(?<=[A-Za-z{_WESTERN_ACCENTS}])[\u00a1\u00a3\u00bf\u20ac]"
+    "|(?<=[a-z\u00df-\u00ff])[\u00c0-\u00de]"
+)
+"""Text a western file rarely holds, but another code page read as Windows-1252 often does.
+
+In order: letters and symbols of other languages, three accents in a row as Cyrillic and
+Greek give, symbols inside a word where Polish has a letter, and a capital after a small
+letter, which is also how UTF-8 cut inside a letter reads.
+"""
+_MAX_NOT_WESTERN_SHARE = 0.1
+_BEYOND_ASCII = bytes(range(0x80, 0x100))
 
 
 def _header_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
@@ -74,6 +102,37 @@ def _file_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
         return _header_dialect(lines, tsv=tsv)
     dialect.doublequote = True
     return dialect
+
+
+def _is_utf8(data: bytes) -> bool:
+    """Whether every row decodes, which leaves no other encoding to look for."""
+
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _is_windows_1252(data: bytes) -> bool:
+    """Whether the bytes beyond ASCII read as Western European Windows-1252 text.
+
+    Excel's plain CSV format writes this code page in the West. Every byte string
+    decodes to something in it, so the text has to look western too. Damaged UTF-8
+    and other code pages do not, and reading those would index the wrong letters.
+    """
+
+    if data.startswith(BOM_UTF8) or _is_utf8(data):
+        return False
+    beyond_ascii = len(data) - len(data.translate(None, _BEYOND_ASCII))
+    utf8 = sum(len(sequence) for sequence in _UTF8_SEQUENCE.findall(data))
+    if utf8 * 2 > beyond_ascii:
+        return False
+    try:
+        text = data.decode("cp1252")
+    except UnicodeDecodeError:
+        return False
+    return len(_NOT_WESTERN.findall(text)) <= beyond_ascii * _MAX_NOT_WESTERN_SHARE
 
 
 class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
@@ -207,7 +266,7 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
         parse_input: ParseInput,
         data: bytes,
     ) -> tuple[list[str], list[str]]:
-        """Decode independent physical rows so one bad row remains recoverable."""
+        """Decode row by row, so that a damaged row costs only itself."""
 
         if isinstance(parse_input.content, str):
             return parse_input.content.splitlines(keepends=True), []
@@ -216,14 +275,20 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
                 return data.decode("utf-16").splitlines(keepends=True), []
             except UnicodeDecodeError as exc:
                 raise ParseError(f"Could not decode UTF-16 CSV input: {exc}") from exc
-
         lines: list[str] = []
         warnings: list[str] = []
+        windows_1252 = _is_windows_1252(data)
+        if windows_1252:
+            self._warn(parse_input, _WINDOWS_1252_WARNING)
+            warnings.append(_WINDOWS_1252_WARNING)
         for line_number, raw_line in enumerate(data.splitlines(keepends=True), start=1):
             encoding = "utf-8-sig" if line_number == 1 else "utf-8"
             try:
                 lines.append(raw_line.decode(encoding))
             except UnicodeDecodeError as exc:
+                if windows_1252:
+                    lines.append(raw_line.decode("cp1252"))
+                    continue
                 warning = (
                     f"skipped CSV row at line {line_number}: invalid UTF-8 "
                     f"byte at offset {exc.start}"
