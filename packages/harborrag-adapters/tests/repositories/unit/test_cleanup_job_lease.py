@@ -1,4 +1,4 @@
-"""A projection cleanup job whose worker stopped can be claimed again."""
+"""Which worker holds a projection cleanup job, and when the job is opened again."""
 
 from __future__ import annotations
 
@@ -166,3 +166,42 @@ async def test_an_old_finished_job_is_never_claimed_again(
 
         assert await reliability.pending_cleanup_jobs(tenant_id="DEFAULT") == ()
         assert await reliability.claim_cleanup(job_id) is None
+
+
+async def test_queueing_a_cleanup_that_runs_leaves_it_with_its_worker(tmp_path: Path) -> None:
+    """Kills the mutant that opens an unfinished job again: two workers then share it."""
+    control_plane = make_control_plane(tmp_path)
+    async with control_plane:
+        reliability = control_plane.reliability
+        claim, version_id = await _claimed_job(control_plane)
+
+        queued = await reliability.enqueue_cleanup(
+            document_id=str(claim.document_id), document_version_id=version_id
+        )
+
+        assert queued == claim
+        assert await reliability.complete_cleanup(claim)
+
+
+async def test_retiring_a_version_whose_cleanup_ended_opens_the_job_again(tmp_path: Path) -> None:
+    """A cleanup cancelled because the version is in use runs once the version is retired.
+
+    Mutants killed: the ended job left closed, which keeps the version's points for good;
+    the opened job not reported; the old reason kept on it.
+    """
+    control_plane = make_control_plane(tmp_path)
+    async with control_plane:
+        reliability = control_plane.reliability
+        claim, version_id = await _claimed_job(control_plane)
+        document_id = str(claim.document_id)
+        assert await reliability.cancel_cleanup(claim, safe_reason_code="version_active")
+        await control_plane.publisher.publish(
+            document_id=document_id, candidate_document_version_id=version_id
+        )
+
+        retired = await control_plane.publisher.retire_removed(document_id=document_id)
+
+        assert retired.cleanup_job_created
+        job = await reliability.cleanup_for_version(version_id)
+        assert job is not None
+        assert (job.status, job.last_error_code) == (CleanupJobState.PENDING, None)

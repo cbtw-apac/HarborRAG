@@ -24,7 +24,6 @@ from harborrag_core.ingestion import (
     ProjectionCleanupJob,
     ProjectionManifest,
 )
-from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 
 from .row_mapping import cleanup_job_from_row
 from .schema import (
@@ -127,62 +126,19 @@ class IngestionReliabilityRepository:
         Returns:
             The version's one cleanup job.
         """
-        cleanup_id = encoded_identifier(
-            "projection-cleanup",
-            {
-                "document_id": document_id,
-                "document_version_id": document_version_id,
-            },
-        )
-        now = utc_now()
         async with self._client.sessions.begin() as session:
+            await open_cleanup_job(
+                session,
+                document_id=document_id,
+                document_version_id=document_version_id,
+                now=utc_now(),
+            )
             result = await session.execute(
                 select(PROJECTION_CLEANUP_JOBS).where(
                     PROJECTION_CLEANUP_JOBS.c.document_version_id == document_version_id
                 )
             )
-            row = result.mappings().one_or_none()
-            if row is None:
-                await session.execute(
-                    insert(PROJECTION_CLEANUP_JOBS).values(
-                        cleanup_job_id=cleanup_id,
-                        document_id=document_id,
-                        document_version_id=document_version_id,
-                        status=CleanupJobState.PENDING.value,
-                        attempt_count=0,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
-                return ProjectionCleanupJob(
-                    cleanup_job_id=cleanup_id,
-                    document_id=DocumentId(document_id),
-                    document_version_id=DocumentVersionId(document_version_id),
-                    status=CleanupJobState.PENDING,
-                    attempt_count=0,
-                )
-            if row["status"] in {
-                CleanupJobState.CANCELLED.value,
-                CleanupJobState.COMPLETED.value,
-            } and not await _held_by_retention(session, document_version_id):
-                await session.execute(
-                    update(PROJECTION_CLEANUP_JOBS)
-                    .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup_id)
-                    .values(
-                        status=CleanupJobState.PENDING.value,
-                        last_error_code=None,
-                        completed_at=None,
-                        updated_at=now,
-                    )
-                )
-                return ProjectionCleanupJob(
-                    cleanup_job_id=cleanup_id,
-                    document_id=DocumentId(document_id),
-                    document_version_id=DocumentVersionId(document_version_id),
-                    status=CleanupJobState.PENDING,
-                    attempt_count=row["attempt_count"],
-                )
-            return cleanup_job_from_row(row)
+            return cleanup_job_from_row(result.mappings().one())
 
     async def pending_cleanup_jobs(
         self,
@@ -412,6 +368,63 @@ class IngestionReliabilityRepository:
                 .returning(jobs.c.cleanup_job_id)
             )
         return claimed is not None
+
+
+async def open_cleanup_job(
+    session: AsyncSession, *, document_id: str, document_version_id: str, now: datetime
+) -> bool:
+    """Queue the cleanup of a version's projections in the caller's transaction.
+
+    A version has one job. A finished or cancelled one is opened again, unless retention
+    has started to purge the version. An unfinished one stays as it is.
+
+    Args:
+        session: Transaction the job is written in.
+        document_id: Document the version belongs to.
+        document_version_id: Version whose points and graph records go.
+        now: Time to stamp the job with.
+
+    Returns:
+        Whether the job was created or opened again.
+    """
+    jobs = PROJECTION_CLEANUP_JOBS
+    result = await session.execute(
+        select(jobs.c.cleanup_job_id, jobs.c.status).where(
+            jobs.c.document_version_id == document_version_id
+        )
+    )
+    job = result.mappings().one_or_none()
+    if job is None:
+        cleanup_job_id = encoded_identifier(
+            "projection-cleanup",
+            {"document_id": document_id, "document_version_id": document_version_id},
+        )
+        await session.execute(
+            insert(jobs).values(
+                cleanup_job_id=cleanup_job_id,
+                document_id=document_id,
+                document_version_id=document_version_id,
+                status=CleanupJobState.PENDING.value,
+                attempt_count=0,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return True
+    ended = job["status"] in {CleanupJobState.CANCELLED.value, CleanupJobState.COMPLETED.value}
+    if not ended or await _held_by_retention(session, document_version_id):
+        return False
+    await session.execute(
+        update(jobs)
+        .where(jobs.c.cleanup_job_id == job["cleanup_job_id"])
+        .values(
+            status=CleanupJobState.PENDING.value,
+            last_error_code=None,
+            completed_at=None,
+            updated_at=now,
+        )
+    )
+    return True
 
 
 def _claimable(now: datetime) -> ColumnElement[bool]:
