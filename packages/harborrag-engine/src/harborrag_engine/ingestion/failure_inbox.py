@@ -139,7 +139,7 @@ class FailureInboxService:
             stage: Keep one spec stage; ``capture`` includes failures with no known stage.
             error_category: Keep one error category; ``unknown`` means no error code.
             resolved: List resolved failures instead of unresolved ones.
-            q: Case-insensitive substring of document ID, item ID or error code.
+            q: Case-insensitive substring of document ID, item ID, title or error code.
             cursor: ``next_cursor`` of the previous page, for the same filters.
             limit: Page size.
             include_total: Also count every matching failure.
@@ -288,12 +288,12 @@ async def _group_by_root(
     grouped: dict[str, list[str]] = {}
     for failure in failures:
         if failure.task_id not in roots:
-            roots[failure.task_id] = await _root_run(runs, failure.task_id)
+            roots[failure.task_id] = await root_run(runs, failure.task_id)
         grouped.setdefault(roots[failure.task_id], []).append(failure.document_id)
     return grouped
 
 
-async def _root_run(runs: FailureRuns, task_id: str) -> str:
+async def root_run(runs: FailureRuns, task_id: str) -> str:
     """Follow ``request.retry_of`` to the run that is not itself a retry."""
     seen = {task_id}
     current = task_id
@@ -317,6 +317,7 @@ def _failure_item(failure: StoredFailure, index: Mapping[str, Connection]) -> di
         "ingestion_id": failure.task_id,
         "connection_ref": connection.ref if connection is not None else failure.source_key,
         "document_ref": str(result.get("source_item_id") or failure.document_id),
+        "title": result.get("title") or None,
         "stage": spec_stage(stage if isinstance(stage, str) else None),
         "error_category": category,
         "message": f"Document ingestion failed: {category}",

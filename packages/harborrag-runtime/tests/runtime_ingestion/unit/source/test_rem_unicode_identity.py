@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -243,3 +244,35 @@ async def test_reindex_skips_a_document_still_stored_under_its_collapsed_id(
 
     assert job.status == ReindexJobState.COMPLETED
     assert (job.scanned_count, job.skipped_count, job.failure_count) == (1, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_document_under_its_collapsed_id_does_not_hide_a_later_one_from_reindex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    collapsed = legacy_identity_for_source(_source(_DECOMPOSED))
+    later = next(
+        name
+        for name in (f"guide-{number}.md" for number in count())
+        if identity_for_source(_source(name)) > collapsed
+    )
+    _write(root, _DECOMPOSED, "# Demo rota\n\nThe night shift starts at nine.\n")
+    _write(root, later, "# Demo menu\n\nEspresso is served until noon.\n")
+    resources = build_release_resources(build_control_plane(tmp_path))
+    connector = LocalFileConnector(LocalFileConfig(source_path=str(root)))
+    async with resources.control, resources.store:
+        with monkeypatch.context() as earlier:
+            _earlier_release(earlier)
+            await _service(resources).ingest(source_request("task-1"), connector)
+        job = await DocumentReindexService(build_dependencies(resources)).run(
+            ReindexRequest(
+                reindex_job_id="reindex-1",
+                tenant_id="default",
+                processing=_reindexed_profile(),
+                limit=1,
+            )
+        )
+
+    assert job.status == ReindexJobState.COMPLETED
+    assert (job.scanned_count, job.published_count, job.skipped_count) == (2, 1, 1)

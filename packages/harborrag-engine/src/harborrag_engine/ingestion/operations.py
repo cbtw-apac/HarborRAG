@@ -433,6 +433,8 @@ class IngestionOperations:
         Raises:
             IngestionNotFoundError: No such run in the tenant.
             IngestionActionStateError: The run is active or has no failed documents.
+            IngestionRetryConflictError: No failure is retryable, or the run was processed
+                with another processing profile.
         """
         current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
         _require_allowed("retry-failures", current)
@@ -471,6 +473,7 @@ def _document_item(result: StoredTaskDocumentResult) -> dict[str, Any]:
     document_id = str(result.document_id)
     base = {
         "document_ref": str(result.result.get("source_item_id") or document_id),
+        "title": _text(result.result.get("title")),
         "document_id": document_id,
         # TODO: record per-document duration so duration_ms can be filled.
         "duration_ms": None,
