@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import Any
+from weakref import WeakValueDictionary
 
 from harborrag_adapters.connectors.file_filters import normalize_extension
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -333,7 +334,8 @@ class ConnectorPool:
 
     Entries are keyed by ``(tenant_id, fingerprint, task_id)``: every activity of
     one run shares a connector, while a later run, or the same run after an
-    edit, builds its own from the snapshot it started with.
+    edit, builds its own from the snapshot it started with. A build's lock lives only
+    while a caller holds or awaits it, so a refused run leaves nothing behind.
 
     Args:
         revisions: Stored snapshots the run connectors are built from.
@@ -363,7 +365,7 @@ class ConnectorPool:
         self._destination_policy = destination_policy
         self._capacity = capacity
         self._entries: OrderedDict[tuple[str, str, str], HarborConnector] = OrderedDict()
-        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
 
     async def connector(
         self,
@@ -402,7 +404,6 @@ class ConnectorPool:
                 connector = await self._build(tenant_id, configuration_fingerprint, run_settings)
                 self._entries[key] = connector
                 await self._evict()
-        self._locks.pop(key, None)
         return connector
 
     async def snapshot(
