@@ -416,7 +416,9 @@ class JobAcceptedOut(BaseModel):
 class ProjectOut(BaseModel):
     """A project inside the tenant."""
 
-    project_id: str = Field(pattern=ID_PATTERN, description="Chosen by you; unique in the tenant")
+    project_id: str = Field(
+        description="Chosen by you, or kept from an imported file; unique in the tenant"
+    )
     tenant_id: str
     project_name: str
     project_description: str | None
