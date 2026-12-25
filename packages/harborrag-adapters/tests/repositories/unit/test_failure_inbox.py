@@ -252,8 +252,11 @@ async def test_search_matches_the_readable_title_not_just_the_opaque_source_item
         "doc-sp",
         "failed",
         400,
-        {**_failed("parse_failed"), "source_item_id": "sharepoint://site/drive/item-id",
-         "title": "Report.pdf"},
+        {
+            **_failed("parse_failed"),
+            "source_item_id": "sharepoint://site/drive/item-id",
+            "title": "Report.pdf",
+        },
     )
 
     by_title = await _page(control_plane, q="report.pdf")

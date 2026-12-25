@@ -63,9 +63,12 @@ The wrapper prints the browser status page at `http://127.0.0.1:8010/` when
 it is healthy. An MCP client uses `http://127.0.0.1:8010/mcp` with
 `Authorization: Bearer <token>`. For a personal local connection, get the
 owner token from `HARBORRAG_MCP_BEARER_TOKEN` in the ignored `env/.env.mcp`
-file. Use a client prompt or environment-backed setting to supply it.
+file. [Get the bearer token](clients.md#get-the-bearer-token) shows how to
+generate and check it. Where the client allows it, supply the token through a
+prompt or an environment variable.
 
-See [HTTP client examples](clients.md#connect-an-http-client) for setup,
+See [HTTP client examples](clients.md#connect-an-http-client) for setup in Claude
+Desktop, Claude Code, Cursor, VS Code, Codex, Zed and Gemini CLI,
 [reader keys](server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)
 for other readers, or [run a tool from the browser](server-operations.md#run-tools-from-the-browser).
 To stop the HTTP server, run `scripts/deployment/mcp.sh down`.
