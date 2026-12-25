@@ -28,7 +28,7 @@ from harborrag_core.contracts.errors import (
     MappingGap,
     SourceMappingError,
 )
-from harborrag_core.domain.connection import Connection, ConnectionStatus
+from harborrag_core.domain.connection import REMOVED_STATUSES, Connection
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.ingestion.errors import SourceAuthenticationError, SourceAuthorizationError
 from harborrag_core.ingestion.label_rules import source_labels_for
@@ -53,7 +53,6 @@ logger = logging.getLogger("harborrag.runtime.ingestion.connections")
 
 DEFAULT_POOL_CAPACITY = 32
 _BYTES_PER_MB = 1024 * 1024
-_RETIRED_STATUSES: frozenset[ConnectionStatus] = frozenset({"deleting", "deleted"})
 
 
 class ConnectionNotFoundError(HarborValidationError):
@@ -63,9 +62,27 @@ class ConnectionNotFoundError(HarborValidationError):
 
 
 class ConnectionUnavailableError(HarborConflictError):
-    """The connection exists but cannot start a run in its current state."""
+    """The connection or its project is in a state that does not allow the request."""
 
     error_code = "invalid_state"
+
+
+def being_deleted(connection: Connection) -> ConnectionUnavailableError:
+    """Return the refusal of a request that the connection's removal rules out."""
+    return ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+
+
+def refuse_if_deleting(connection: Connection) -> None:
+    """Refuse a request for a connection that is being deleted.
+
+    Args:
+        connection: The stored connection the request names.
+
+    Raises:
+        ConnectionUnavailableError: The connection is being deleted.
+    """
+    if connection.status == "deleting":
+        raise being_deleted(connection)
 
 
 class SourceLabelResolver:
@@ -98,7 +115,7 @@ class SourceLabelResolver:
             SourceMappingError: The connection is being deleted or deleted, or its
                 project is missing, not its own or in another tenant.
         """
-        if connection.status in _RETIRED_STATUSES:
+        if connection.status in REMOVED_STATUSES:
             raise SourceMappingError(MappingGap.SOURCE_MISSING)
         project = await self._projects.get(connection.project_id, tenant_ids=None)
         return source_labels_for(connection, project)
@@ -235,8 +252,7 @@ class ConnectionResolver:
                 tenant.
             ConnectionValidationError: Its stored values fail its source type schema.
         """
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        refuse_if_deleting(connection)
         labels = await self._labels.labels_for(connection)
         spec = source_types.get(connection.source_type)
         validated = spec.validate(connection.credentials, connection.config, connection.tuning)

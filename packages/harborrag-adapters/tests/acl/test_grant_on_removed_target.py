@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -31,6 +32,7 @@ from harborrag_adapters.repositories.database.control_plane.projects import SqlP
 from harborrag_adapters.repositories.database.control_plane.schemas import SourceRow
 from harborrag_core.contracts.errors import HarborInUseError, UnknownReferenceError
 from harborrag_core.domain.job import Job
+from harborrag_core.domain.project_removal import project_delete_job
 from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.access_admin import AuditActor, NewGrant
 from harborrag_core.security.canary_corpus import (
@@ -144,6 +146,31 @@ async def test_a_project_being_removed_takes_no_grant_until_its_job_ends(
 
     assert refusal.value.details == {"field": "project_id"}
     assert await store.apply(grant, actor=OPERATOR, at=AT)
+
+
+@ON_EVERY_DATABASE
+async def test_only_a_job_of_this_project_row_refuses_a_grant(engine: AsyncEngine) -> None:
+    """A job left from an earlier project with the same ID says nothing about this one.
+
+    Kills the mutants: the job matched by project ID alone, which refuses every grant until
+    recovery ends the old job; and the creation time read from the wrong side, which lets a
+    grant in while this very row is being deleted.
+    """
+    world = await _seeded(engine)
+    sessions = create_session_factory(engine)
+    jobs, store = SqlJobRepository(sessions), SqlAccessAdminStore(sessions)
+    project = await SqlProjectRepository(sessions).get(PROJECT, tenant_ids=None)
+    assert project is not None
+    earlier = replace(project, created_at=project.created_at - timedelta(days=1))
+    target = ResourceRef(TENANT_A_ID, PROJECT)
+    await jobs.save(project_delete_job(earlier, job_id="job_earlier", actor="u", cascade=True))
+
+    beside_the_old_job = await store.apply(_grant(world, target), actor=OPERATOR, at=AT)
+    await jobs.save(project_delete_job(project, job_id="job_current", actor="u", cascade=False))
+    with pytest.raises(UnknownReferenceError, match="being removed"):
+        await store.apply(_grant(world, target), actor=OPERATOR, at=AT)
+
+    assert beside_the_old_job
 
 
 @ON_EVERY_DATABASE

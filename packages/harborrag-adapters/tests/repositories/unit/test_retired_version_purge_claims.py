@@ -13,6 +13,7 @@ from harborrag_adapters.repositories.database.ingestion_control import (
 )
 from harborrag_adapters.repositories.database.ingestion_control.schema import (
     DOCUMENT_VERSIONS,
+    DOCUMENTS,
 )
 from harborrag_core.ingestion import CleanupJobState, DocumentVersionState
 
@@ -192,3 +193,51 @@ async def test_a_failure_recorded_during_a_purge_keeps_its_cleanup_completed(
         assert stored.status == CleanupJobState.COMPLETED
         await _expire_lease(control, retired)
         assert await _purgeable_ids(control) == {retired}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced_by", ["next version", "nothing"])
+async def test_a_publication_during_a_purge_keeps_its_cleanup_completed(
+    tmp_path: Path, replaced_by: str
+) -> None:
+    """Publishing and retiring queue a cleanup under the same rule as a failed document.
+
+    The document still names the version being purged, which no flow leaves behind today.
+    Kills the mutant that opens the completed job again: retention then never selects the
+    version, and its purge stays unfinished.
+    """
+    control = make_control_plane(tmp_path)
+    async with control:
+        document_id, retired, active = await _retired_pair(control)
+        await _complete_cleanup(control, retired)
+        assert await control.retention.begin_purge(retired)
+        async with control._client.sessions.begin() as session:
+            await session.execute(
+                update(DOCUMENT_VERSIONS)
+                .where(DOCUMENT_VERSIONS.c.document_version_id == active)
+                .values(status=DocumentVersionState.RETIRED.value)
+            )
+            await session.execute(
+                update(DOCUMENTS)
+                .where(DOCUMENTS.c.document_id == document_id)
+                .values(active_document_version_id=retired)
+            )
+
+        if replaced_by == "nothing":
+            removed = await control.publisher.retire_removed(document_id=document_id)
+            created = removed.cleanup_job_created
+        else:
+            third = candidate("third")
+            await advance_to_verified(control, third)
+            published = await control.publisher.publish(
+                document_id=document_id,
+                candidate_document_version_id=str(third.document_version_id),
+            )
+            created = published.cleanup_job_created
+
+        assert created is False
+        stored = await control.reliability.cleanup_for_version(retired)
+        assert stored is not None
+        assert stored.status == CleanupJobState.COMPLETED
+        await _expire_lease(control, retired)
+        assert await _purgeable_ids(control, retired_before=None) == {retired}

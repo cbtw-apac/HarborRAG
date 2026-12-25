@@ -177,7 +177,8 @@ async def test_renaming_and_reading_a_session_go_through_the_owner_identity() ->
 async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
     """A session can be scoped only to a project of its own tenant."""
     composition = FakeComposition({"runtime": {"ready": True}})
-    composition.control_plane = SimpleNamespace(  # type: ignore[assignment]  # only projects is read
+    composition.control_plane = SimpleNamespace(  # type: ignore[assignment]  # only these are read
+        access_admin=None,
         projects=FakeProjectRepository(
             {
                 "demo": Project(id="demo", name="demo", collection="c-demo", tenant_id=TENANT),
@@ -185,7 +186,7 @@ async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
                     id="globex-hr", name="globex-hr", collection="c-hr", tenant_id="GLOBEX"
                 ),
             }
-        )
+        ),
     )
     service = AppService(
         composition,

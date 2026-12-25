@@ -156,6 +156,7 @@ class AdminOps:
             The stored connection, its new ETag and whether it was created.
 
         Raises:
+            ConnectionUnavailableError: The connection or its project is being deleted.
             HarborPreconditionFailedError: ``if_match`` or ``if_none_match`` does not hold.
         """
         scope.require(OPERATIONS["put_connection"].role)
@@ -277,6 +278,7 @@ class AdminOps:
             The stored project, its new ETag and whether it was created.
 
         Raises:
+            ConnectionUnavailableError: The project is being deleted.
             HarborPreconditionFailedError: ``if_match`` or ``if_none_match`` does not hold.
         """
         scope.require(OPERATIONS["put_project"].role)
@@ -302,7 +304,8 @@ class AdminOps:
             cascade: Also remove its connections, documents and secrets.
 
         Returns:
-            ``None`` when the empty project is gone, else the cascade's job.
+            ``None`` when the empty project is gone, else the cascade's job, which is the
+            running one's when the project is already being removed.
 
         Raises:
             HarborInUseError: It has connections and ``cascade`` is false.

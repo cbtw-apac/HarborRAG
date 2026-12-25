@@ -12,6 +12,7 @@ from sqlalchemy import and_, case, column, func, select, table, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from harborrag_core.contracts.errors import HarborUnavailableError
+from harborrag_core.domain.connection import REMOVED_STATUSES
 from harborrag_core.ingestion.states import IngestionTaskState
 from harborrag_core.ports.source_freshness import (
     UNKNOWN_CONNECTOR_TYPE,
@@ -30,7 +31,6 @@ _STATEMENT_TIMEOUT = text("SET LOCAL statement_timeout = '5s'")
 """Bounds the read on Postgres; SQLite has no statement timeout."""
 _CONNECTIONS = table("sources", column("tenant_id"), column("source_key"), column("status"))
 """The control plane's connections, which share the database with the run history."""
-_REMOVED_STATUSES = ("deleting", "deleted")
 _SUCCEEDED_STATES = (IngestionTaskState.COMPLETED.value, IngestionTaskState.PARTIAL.value)
 
 
@@ -126,7 +126,7 @@ def _freshness_query(limit: int) -> Select[tuple[object, ...]]:
                 ),
             )
         )
-        .where(func.coalesce(_CONNECTIONS.c.status, "").not_in(_REMOVED_STATUSES))
+        .where(func.coalesce(_CONNECTIONS.c.status, "").not_in(REMOVED_STATUSES))
         .subquery("source_runs")
     )
     return (

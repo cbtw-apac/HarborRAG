@@ -354,11 +354,8 @@ def control_plane_failure(service: BaseAppService) -> AppResponse | None:
 
 async def close(service: BaseAppService) -> None:
     """Close the service; a failure is logged, never raised over the printed result."""
-    aclose = getattr(service, "aclose", None)
-    if aclose is None:
-        return
     try:
-        result = aclose()
+        result = service.aclose()
         if inspect.isawaitable(result):
             await result
     except Exception:  # noqa: BLE001 - a failed close never hides the printed result

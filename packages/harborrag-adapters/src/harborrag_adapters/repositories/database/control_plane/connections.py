@@ -27,6 +27,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.domain.connection import (
     ATTENTION_STATUSES,
+    KEPT_SOURCE_TYPE_REFUSAL,
     Connection,
     ConnectionPutOutcome,
     ConnectionStatus,
@@ -352,11 +353,7 @@ def _new_row(connection: Connection) -> SourceRow:
 def _refuse_source_type_change(row: SourceRow, connection: Connection) -> None:
     """Refuse to revive a deleted connection as another source type."""
     if row.source_type != connection.source_type:
-        raise HarborImmutableFieldError(
-            "source_type cannot change; delete the connection with purge=true or pick "
-            "another connection_id",
-            field="source_type",
-        )
+        raise HarborImmutableFieldError(KEPT_SOURCE_TYPE_REFUSAL, field="source_type")
 
 
 async def _swap(

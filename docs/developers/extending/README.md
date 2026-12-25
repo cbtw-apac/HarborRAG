@@ -227,6 +227,11 @@ conversation memory and its use cases live in `harborrag_runtime.memory`. The MC
 registers the shared reader tools from `harborrag_engine.tools`, bound to runtime's reader
 composition. Neither surface builds a provider client in a handler.
 
+The API calls some methods of `BaseAppService` at start-up, in the background and at
+shutdown. Each of them has a default that does nothing. Override the ones your service
+supports and mark them with `typing.override`, so that a misspelled name fails the type
+check instead of never running.
+
 Stored chat prompts belong under `harborrag_engine/chat/prompts/templates/`. To add a public
 prompt, add its UTF-8 Markdown template, add a stable name to `ChatPrompt` and its filename to
 `PromptCatalog`, and test selection through every transport that exposes it. Keep model

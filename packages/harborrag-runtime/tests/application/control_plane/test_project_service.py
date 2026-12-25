@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import (
+    HarborAlreadyRunningError,
     HarborAuthorizationUnavailableError,
+    HarborConflictError,
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
@@ -188,6 +191,90 @@ async def test_put_with_an_unchanged_body_keeps_version_and_activity(services: S
             actor="u",
             expected_version=0,
         )
+
+
+def _change_after_the_next_read(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[FakeProjectRepository], Awaitable[object]]
+) -> None:
+    """Let another request run ``change`` between the next read of a project and its write."""
+    read = FakeProjectRepository.get
+
+    async def read_then_change(
+        store: FakeProjectRepository, project_id: str, *, tenant_ids: frozenset[str] | None
+    ) -> Project | None:
+        found = await read(store, project_id, tenant_ids=tenant_ids)
+        monkeypatch.setattr(FakeProjectRepository, "get", read)
+        await change(store)
+        return found
+
+    monkeypatch.setattr(FakeProjectRepository, "get", read_then_change)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("create_only", "refusal"),
+    [(False, HarborConflictError), (True, HarborPreconditionFailedError)],
+    ids=["unconditional", "if-none-match"],
+)
+async def test_two_first_puts_of_a_project_create_it_once(
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    create_only: bool,
+    refusal: type[HarborConflictError],
+) -> None:
+    """The slower one is refused; with ``If-None-Match: *`` as when the project was there.
+
+    Kills the mutants: the faster one's project written over; the header answered with 409.
+    """
+    projects, _, control_plane, _ = services
+    first = Project(id="demo", name="First", collection="demo", tenant_id="acme")
+    _change_after_the_next_read(monkeypatch, lambda store: store.create(first))
+
+    with pytest.raises(HarborConflictError) as refused:
+        await projects.put(
+            tenant_id="acme",
+            project_id="demo",
+            name="Second",
+            description=None,
+            actor="u",
+            create_only=create_only,
+        )
+
+    assert type(refused.value) is refusal
+    assert control_plane.projects.projects["demo"].name == "First"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expected_version", "refusal"),
+    [(None, HarborConflictError), (1, HarborPreconditionFailedError)],
+    ids=["unconditional", "if-match"],
+)
+async def test_a_put_does_not_bring_back_a_project_deleted_after_its_read(
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    expected_version: int | None,
+    refusal: type[HarborConflictError],
+) -> None:
+    """Kills the mutants: the deleted project stored again; the header answered with 409."""
+    projects, _, control_plane, _ = services
+    await projects.put(
+        tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
+    )
+    _change_after_the_next_read(monkeypatch, lambda store: store.delete("demo", tenant_ids=None))
+
+    with pytest.raises(HarborConflictError) as refused:
+        await projects.put(
+            tenant_id="acme",
+            project_id="demo",
+            name="DEMO runbooks",
+            description=None,
+            actor="u",
+            expected_version=expected_version,
+        )
+
+    assert type(refused.value) is refusal
+    assert "demo" not in control_plane.projects.projects
 
 
 @pytest.mark.asyncio
@@ -429,8 +516,8 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
 
     The cascade claims the deleted connection with the live one when it starts, so
     the one failure leaves a ``deleting`` row and the next pass purges it. Kills the
-    mutant that deletes the project without checking what remains: the remaining row
-    would refuse the delete.
+    mutants: the project deleted without checking what remains, which the remaining row
+    would refuse; and the reason of the failure replaced by "connections remain".
     """
     projects, connections, control_plane, removal = services
     await _project_with_deleted_connection(services, live=True)
@@ -445,7 +532,7 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     finished = await control_plane.jobs.get(job_id, tenant_ids=None)
 
     assert interrupted is not None
-    assert (interrupted.status, interrupted.last_error) == ("running", "connections remain")
+    assert (interrupted.status, interrupted.last_error) == ("running", "RuntimeError")
     assert kept is not None
     assert finished is not None and finished.status == "succeeded"
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
@@ -551,6 +638,32 @@ async def test_deleting_a_project_when_the_grants_cannot_be_read_keeps_everythin
     assert len(removal.calls) == removals_before
     assert await control_plane.projects.get("demo", tenant_ids=None) is not None
     assert len(await _deleted_rows(control_plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cascade_refused_by_an_ingestion_names_the_run_and_its_connection() -> None:
+    """The caller learns which run to wait for or cancel, and nothing is removed.
+
+    Kills the mutants that leave out the run's ID or the connection's ref.
+    """
+    runs = Runs()
+    projects, connections, control_plane, removal = _services(runs)
+    await projects.put(
+        tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
+    )
+    await connections.put(ConnectionKey("acme", "demo", "demo-tickets"), JIRA_WRITE, actor="u")
+    runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
+
+    with pytest.raises(HarborAlreadyRunningError, match="'demo/demo-tickets' is ingesting") as busy:
+        await projects.delete(tenant_id="acme", project_id="demo", actor="u", cascade=True)
+    await connections.aclose()
+
+    assert busy.value.details == {
+        "ingestion_id": "ing_running",
+        "connection_ref": "demo/demo-tickets",
+    }
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert removal.calls == []
 
 
 @pytest.mark.acl

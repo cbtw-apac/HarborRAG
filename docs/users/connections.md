@@ -383,23 +383,42 @@ documents as they were fetched, and the text and chunks made from them. The rete
 sweep finds such files through the Postgres history, so after a purge it no longer
 removes them.
 
+If [summarization](configuration/graph-build-config.md#summarization) is on, a purge also
+deletes the connection's summary cards from the table `summary_cache`, except a card that
+another connection's content also produced. Two kinds of card stay in that table, because
+nothing there says which connection they came from: cards of earlier document versions, and
+partial cards of content that needed more than one model call.
+
 `DELETE /v1/admin/projects/{project_id}` removes a project that has no live
 connections. When its only connections are deleted ones, it purges them inside the
 request, with or without `cascade=true`, then deletes the project. If that purge fails,
 the answer is `503`, the project stays, and sending the same request again tries the
 purge again. A purge waits while a cleanup of the connection's documents keeps failing,
-so each retry answers `503` until that cleanup succeeds. A project that still has a live
+so each retry answers `503` until that cleanup succeeds. If the API stops before the
+request ends, an API process finishes the delete, unless the project has a live connection
+or an access grant by then: the project then stays. A project that still has a live
 connection, one still `deleting` included, answers `409 in_use` unless you send
 `cascade=true`. Then a background job purges the deleted connections first, then the live
 ones, and an API process retries it every 60 seconds until the project is gone. To find a
 cleanup that keeps failing, see
 [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
 
+A delete answers `409 already_running` while an ingestion of the connection runs, or of a
+connection in the project. `details.ingestion_id` names the run, so you can cancel it or
+wait for it. For a project, `details.connection_ref` names the connection too.
+
+While a project is being deleted, a `PUT` of it or of a connection in it answers
+`409 invalid_state`, because the delete would take what you save. Sending the `DELETE` with
+`cascade=true` again returns the `job_id` of the removal that is already running. Once the
+project is gone, you can use its `project_id` for a new one.
+
 A purge or a project delete answers `409 in_use` while an access grant names what it would
 delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
 removed takes no new grant. If a purge still finds a grant once it has started, it removes
-nothing, and the job's `last_error` says why. The API tries again every minute, so revoking
-the grant is enough to let it finish.
+nothing, and the API logs `control_plane.connection_removal_failed`, or
+`control_plane.project_removal_failed` for a project, with the `job_id` the delete returned
+and `error_code=in_use`. It tries again every minute, so revoking the grant is enough to
+let it finish.
 
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see

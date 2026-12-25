@@ -16,7 +16,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas import (
 from harborrag_core.contracts.errors import HarborConflictError, HarborNotFoundError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.job import Job, JobStatus
+from harborrag_core.domain.job import Job, JobStatus, would_reopen
 
 from .mapping import job_to_domain
 from .session import SessionFactory
@@ -62,14 +62,20 @@ class SqlJobRepository:
             return job_to_domain(row)
 
     async def save(self, job: Job) -> Job:
-        """Upsert the jobs row from the aggregate."""
+        """Upsert the jobs row from the aggregate, but never set a finished job back.
+
+        The row is locked where the database has row locks, so of two passes that save at
+        the same time the second one sees what the first one stored.
+        """
         async with self.sessions.begin() as session:
-            row = await session.get(JobRow, job.id)
+            row = await session.get(JobRow, job.id, with_for_update=True)
             if row is None:
                 row = JobRow(id=job.id, tenant_id=job.tenant_id, enqueued_at=job.enqueued_at)
                 session.add(row)
             elif row.tenant_id != job.tenant_id:
                 raise HarborConflictError("job tenant identity is immutable")
+            elif would_reopen(stored=row.status, saved=job.status):
+                return job_to_domain(row)
             row.source_id = job.source_id
             row.project_id = job.project_id
             row.job_type = job.job_type

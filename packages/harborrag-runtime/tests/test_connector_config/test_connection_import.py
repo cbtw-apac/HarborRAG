@@ -550,6 +550,45 @@ async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_project_another_process_created_first_does_not_fail_the_import(
+    stores: _Stores,
+) -> None:
+    """An API and a worker of a fresh install import the same file at the same time.
+
+    Kills the mutant that lets the second create fail the import: the whole file is then
+    recorded as failed and never read again.
+    """
+    projects, connections = stores
+    plan = await _service(stores).plan(_LEGACY, tenant_id="DEFAULT")
+    await projects.create(
+        Project(id="default", name="Default", collection="default", tenant_id="DEFAULT")
+    )
+
+    result = await _service(stores).apply(plan)
+
+    assert result.created == 3
+    assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+
+
+@pytest.mark.asyncio
+async def test_a_project_id_of_another_tenant_fails_the_import(stores: _Stores) -> None:
+    """The entries of that project cannot be written, so the import must not look done.
+
+    Kills the mutant that takes every taken ID for a project of this tenant.
+    """
+    projects, connections = stores
+    await projects.create(
+        Project(id="default", name="Default", collection="default", tenant_id="other")
+    )
+    plan = await _service(stores).plan(_LEGACY, tenant_id="DEFAULT")
+
+    with pytest.raises(HarborConflictError):
+        await _service(stores).apply(plan)
+
+    assert connections.connections == {}
+
+
+@pytest.mark.asyncio
 async def test_an_entry_that_would_revive_a_deleted_connection_as_another_type_is_skipped(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -15,6 +15,8 @@ JobType = Literal[
     "bulk_ingest", "incremental_pull", "dry_run", "delete_connection", "delete_project"
 ]
 
+_FINISHED_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled"})
+
 
 @dataclass(slots=True)
 class JobCounters:
@@ -49,5 +51,11 @@ class Job:
     payload: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        """Refuse a job whose ID or tenant ID is malformed."""
         require_id(self.id, label="Job")
         require_tenant_id(self.tenant_id)
+
+
+def would_reopen(*, stored: str, saved: str) -> bool:
+    """Tell whether saving a job as ``saved`` would undo that it ended as ``stored``."""
+    return stored in _FINISHED_STATUSES and saved not in _FINISHED_STATUSES

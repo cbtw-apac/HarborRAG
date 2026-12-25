@@ -57,25 +57,37 @@ class SqlProjectRepository:
             return project_to_domain(row)
 
     async def create(self, project: Project) -> Project:
-        """Insert a new projects row from the aggregate."""
-        async with self.sessions.begin() as session:
-            session.add(
-                ProjectRow(
-                    id=project.id,
-                    tenant_id=project.tenant_id,
-                    name=project.name,
-                    description=project.description,
-                    collection=project.collection,
-                    status=project.status,
-                    created_at=project.created_at,
-                    updated_at=project.updated_at,
-                    documents=project.stats.documents,
-                    chunks=project.stats.chunks,
-                    size_bytes=project.stats.size_bytes,
-                    last_sync_at=project.stats.last_sync_at,
-                    version=1,
-                )
-            )
+        """Insert a new projects row from the aggregate.
+
+        Args:
+            project: The project to store.
+
+        Returns:
+            The project at version 1.
+
+        Raises:
+            HarborConflictError: A row of any tenant already has this ID.
+        """
+        row = ProjectRow(
+            id=project.id,
+            tenant_id=project.tenant_id,
+            name=project.name,
+            description=project.description,
+            collection=project.collection,
+            status=project.status,
+            created_at=project.created_at,
+            updated_at=project.updated_at,
+            documents=project.stats.documents,
+            chunks=project.stats.chunks,
+            size_bytes=project.stats.size_bytes,
+            last_sync_at=project.stats.last_sync_at,
+            version=1,
+        )
+        try:
+            async with self.sessions.begin() as session:
+                session.add(row)
+        except IntegrityError as error:
+            raise HarborConflictError(f"project {project.id!r} already exists") from error
         return replace(project, version=1)
 
     async def update(self, project: Project, *, expected_version: int | None = None) -> Project:
@@ -89,13 +101,16 @@ class SqlProjectRepository:
             The stored project with its new version.
 
         Raises:
-            HarborConflictError: The project belongs to another tenant.
-            HarborPreconditionFailedError: ``expected_version`` is not the stored version.
+            HarborConflictError: The project belongs to another tenant, or it is gone.
+            HarborPreconditionFailedError: ``expected_version`` is not the stored version, or
+                the project is gone.
         """
         async with self.sessions.begin() as session:
             row = await session.get(ProjectRow, project.id, with_for_update=True)
             if row is None:
-                raise KeyError(project.id)
+                if expected_version is not None:
+                    raise HarborPreconditionFailedError("project does not exist")
+                raise HarborConflictError(f"project {project.id!r} no longer exists")
             if row.tenant_id != project.tenant_id:
                 raise HarborConflictError("project tenant identity is immutable")
             if expected_version is not None and expected_version != row.version:
@@ -115,6 +130,10 @@ class SqlProjectRepository:
 
     async def delete(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> None:
         """Delete the project row within ``tenant_ids`` (index tombstones are the engine's job).
+
+        Args:
+            project_id: Project to delete.
+            tenant_ids: Allowed tenant scope; ``None`` is unrestricted.
 
         Raises:
             HarborInUseError: A connection or an access grant still references the

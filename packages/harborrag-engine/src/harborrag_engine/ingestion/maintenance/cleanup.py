@@ -18,6 +18,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import CleanupPolicy, ProjectionCleanupJob
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.ports.document_release import DocumentControlPort
@@ -187,7 +188,8 @@ class ProjectionCleanupService:
 
         A job whose clean-up is cancelled goes back as failed before the cancellation
         leaves, so the next pass can claim it without waiting for its lease. A lost job
-        belongs to another worker, so nothing is recorded on it.
+        belongs to another worker, so nothing is recorded on it. A failure is logged with
+        its traceback, unless a store was unreachable.
         """
         try:
             return await self._delete_projections(claim, context=context)
@@ -204,6 +206,7 @@ class ProjectionCleanupService:
                 claim.document_id,
                 claim.document_version_id,
                 type(error).__name__,
+                exc_info=not isinstance(error, HarborUnavailableError),
             )
             recorded = await self._control.reliability.fail_cleanup(
                 claim,
@@ -291,6 +294,7 @@ class ProjectionCleanupService:
                 "Projection cleanup could not be given back cleanup_id=%s error_type=%s",
                 claim.cleanup_job_id,
                 type(error).__name__,
+                exc_info=True,
             )
 
 

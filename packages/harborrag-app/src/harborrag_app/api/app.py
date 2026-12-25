@@ -55,7 +55,6 @@ from harborrag_runtime.observability.access_telemetry import shared_access_telem
 from harborrag_runtime.observability.export import TelemetryService, configure_telemetry_export
 
 if TYPE_CHECKING:
-    from harborrag_core.ports.source_freshness import SourceFreshnessReader
     from harborrag_engine.security import AccessService
     from harborrag_runtime.application import BaseAppService
     from harborrag_runtime.application.composition.service import AppService
@@ -102,9 +101,10 @@ def _documented_paths(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator
 
 async def _recover_pending_submissions(app: FastAPI) -> None:
     """Continuously drain the durable workflow-submission outbox."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            recovered = await app.state.app_service.recover_pending_submissions()
+            recovered = await service.recover_pending_submissions()
             if recovered:
                 log_event(logger, "api.submissions_recovered", recovered_count=recovered)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -114,9 +114,10 @@ async def _recover_pending_submissions(app: FastAPI) -> None:
 
 async def _sync_ingestion_progress(app: FastAPI) -> None:
     """Continuously fan active ingestion tasks' progress out via the event bus."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.sync_ingestion_progress()
+            await service.sync_ingestion_progress()
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next tick retries
             log_failure(logger, "api.ingestion_progress_sync_failed", exc)
         await asyncio.sleep(_INGESTION_PROGRESS_INTERVAL_SECONDS)
@@ -124,9 +125,10 @@ async def _sync_ingestion_progress(app: FastAPI) -> None:
 
 async def _recover_pending_control_plane_effects(app: FastAPI) -> None:
     """Continuously drain the durable secret-retirement/audit-logging outbox."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            recovered = await app.state.app_service.recover_pending_control_plane_effects()
+            recovered = await service.recover_pending_control_plane_effects()
             if recovered:
                 log_event(logger, "api.control_plane_effects_recovered", recovered_count=recovered)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -134,13 +136,10 @@ async def _recover_pending_control_plane_effects(app: FastAPI) -> None:
         await asyncio.sleep(_CONTROL_PLANE_EFFECT_RECOVERY_INTERVAL_SECONDS)
 
 
-async def _import_connectors_once(service: object) -> None:
+async def _import_connectors_once(service: BaseAppService) -> None:
     """Carry an existing ``config/sources/connectors.yaml`` into the database on the first start."""
-    importer = getattr(service, "import_connectors_once", None)
-    if importer is None:
-        return
     try:
-        imported = await importer()
+        imported = await service.import_connectors_once()
     except Exception as exc:  # noqa: BLE001 - startup continues; connections can be added later
         log_failure(logger, "api.connectors_import_failed", exc)
         log_event(
@@ -154,13 +153,10 @@ async def _import_connectors_once(service: object) -> None:
         log_event(logger, "api.connectors_imported", imported_count=imported)
 
 
-async def _seed_settings_once(service: object) -> None:
+async def _seed_settings_once(service: BaseAppService) -> None:
     """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""
-    seeder = getattr(service, "seed_settings_once", None)
-    if seeder is None:
-        return
     try:
-        await seeder()
+        await service.seed_settings_once()
     except Exception as exc:  # noqa: BLE001 - startup continues; settings can be set later
         log_failure(logger, "api.settings_seed_failed", exc)
         log_event(
@@ -173,9 +169,10 @@ async def _seed_settings_once(service: object) -> None:
 
 async def _resume_connection_removals(app: FastAPI) -> None:
     """Finish connection and project removals a crash or failure left unfinished."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            resumed = await app.state.app_service.resume_connection_removals()
+            resumed = await service.resume_connection_removals()
             if resumed:
                 log_event(logger, "api.connection_removals_resumed", resumed_count=resumed)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -190,9 +187,10 @@ async def _sync_declared_schedules(app: FastAPI) -> None:
     Invalid configuration (``ValueError``) and a missing Temporal SDK
     (``ImportError``) cannot heal without a redeploy, so they stop the loop.
     """
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.sync_declared_schedules()
+            await service.sync_declared_schedules()
             return
         except (ValueError, ImportError) as exc:
             log_event(
@@ -222,17 +220,16 @@ async def _refresh_source_freshness(app: FastAPI) -> None:
         await asyncio.sleep(_SOURCE_FRESHNESS_REFRESH_INTERVAL_SECONDS)
 
 
-async def _refresh_source_freshness_once(
-    reader: SourceFreshnessReader, metrics: ApiMetrics
-) -> None:
+async def _refresh_source_freshness_once(service: BaseAppService, metrics: ApiMetrics) -> None:
     """Swap in a fresh snapshot of every source's freshness, or keep the last one.
 
     A failed or timed-out read is logged and leaves the last snapshot in place, so the
-    refresh time stops advancing until a read succeeds.
+    refresh time stops advancing until a read succeeds. A service that reads no freshness
+    exports nothing.
     """
     try:
         async with asyncio.timeout(_SOURCE_FRESHNESS_REFRESH_TIMEOUT_SECONDS):
-            report = await reader.source_freshness(limit=_SOURCE_METRICS_LIMIT)
+            report = await service.source_freshness(limit=_SOURCE_METRICS_LIMIT)
     except HarborUnavailableError as exc:
         log_failure(
             logger, "observability.source_metrics_refresh_failed", exc, FailureKind.EXPECTED
@@ -249,6 +246,8 @@ async def _refresh_source_freshness_once(
         return
     except Exception as exc:  # noqa: BLE001 - background loop boundary; the next refresh retries
         log_failure(logger, "observability.source_metrics_refresh_failed", exc)
+        return
+    if report is None:
         return
     if report.truncated:
         log_event(
@@ -268,9 +267,10 @@ async def _run_schedule_slots(app: FastAPI) -> None:
     missing Temporal SDK or extra cannot heal without a redeploy, so it stops the
     loop too.
     """
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.run_schedule_slots()
+            await service.run_schedule_slots()
             return
         except asyncio.CancelledError:
             raise
@@ -307,22 +307,17 @@ async def _access_admin_service(app: FastAPI) -> AsyncIterator[None]:
         await admin.aclose()
 
 
-def _start_background_loops(app: FastAPI, service: object) -> list[asyncio.Task[None]]:
-    """Start the recovery and progress loops, plus each loop the app service supports."""
-    tasks = [
+def _start_background_loops(app: FastAPI) -> list[asyncio.Task[None]]:
+    """Start the recovery, progress, schedule and metrics loops."""
+    return [
         asyncio.create_task(_recover_pending_submissions(app)),
         asyncio.create_task(_sync_ingestion_progress(app)),
         asyncio.create_task(_recover_pending_control_plane_effects(app)),
+        asyncio.create_task(_sync_declared_schedules(app)),
+        asyncio.create_task(_run_schedule_slots(app)),
+        asyncio.create_task(_resume_connection_removals(app)),
+        asyncio.create_task(_refresh_source_freshness(app)),
     ]
-    if hasattr(service, "sync_declared_schedules"):
-        tasks.append(asyncio.create_task(_sync_declared_schedules(app)))
-    if hasattr(service, "run_schedule_slots"):
-        tasks.append(asyncio.create_task(_run_schedule_slots(app)))
-    if hasattr(service, "resume_connection_removals"):
-        tasks.append(asyncio.create_task(_resume_connection_removals(app)))
-    if hasattr(service, "source_freshness"):
-        tasks.append(asyncio.create_task(_refresh_source_freshness(app)))
-    return tasks
 
 
 async def _compose_app_service(app: FastAPI) -> BaseAppService:
@@ -367,13 +362,11 @@ async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
                 await access.aclose()
 
 
-async def _close_app_service(service: object) -> None:
-    """Close the app service when it has an ``aclose``, sync or async."""
-    close = getattr(service, "aclose", None)
-    if close is not None:
-        result = close()
-        if inspect.isawaitable(result):
-            await result
+async def _close_app_service(service: BaseAppService) -> None:
+    """Close the app service; a custom one may have a sync ``aclose``."""
+    result = service.aclose()
+    if inspect.isawaitable(result):
+        await result
 
 
 @asynccontextmanager
@@ -385,11 +378,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     try:
         async with _app_service(app) as service, _access_admin_service(app):
-            if hasattr(service, "start_config_provider"):
-                await service.start_config_provider()
+            await service.start_config_provider()
             await _import_connectors_once(service)
             await _seed_settings_once(service)
-            background_tasks = _start_background_loops(app, service)
+            background_tasks = _start_background_loops(app)
             try:
                 yield
             finally:

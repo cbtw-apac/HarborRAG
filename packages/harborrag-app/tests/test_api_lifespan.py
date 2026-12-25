@@ -6,8 +6,9 @@ lifespan selects replaced by recording doubles. Each test names the mutant it ki
 
 from __future__ import annotations
 
+import logging
 import socket
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -112,6 +113,58 @@ def test_lifespan_lends_its_access_service_and_closes_the_borrower_first(
         assert resources.events == ["access started", "access lent"]
 
     assert resources.events == ["access started", "access lent", "app closed", "access closed"]
+
+
+_HOOKS = (
+    "start_config_provider",
+    "import_connectors_once",
+    "seed_settings_once",
+    "recover_pending_submissions",
+    "sync_ingestion_progress",
+    "recover_pending_control_plane_effects",
+    "sync_declared_schedules",
+    "run_schedule_slots",
+    "resume_connection_removals",
+    "source_freshness",
+    "aclose",
+)
+
+
+def _recorded(
+    hook: Callable[..., Awaitable[object]], calls: list[str]
+) -> Callable[..., Awaitable[object]]:
+    """Wrap a method of the app service so that each call leaves its name in ``calls``."""
+
+    async def record(*args: object, **kwargs: object) -> object:
+        calls.append(hook.__name__)
+        return await hook(*args, **kwargs)
+
+    return record
+
+
+def test_lifespan_calls_every_hook_and_accepts_one_that_does_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The double answers each hook with the base class's default, and nothing fails.
+
+    Mutants killed: a loop that is never started, which leaves interrupted removals or due
+    schedules without a word; a hook without a default, or a default that a loop cannot take.
+    """
+    service, calls = MockAppService(), list[str]()
+    for hook in _HOOKS:
+        monkeypatch.setattr(service, hook, _recorded(getattr(service, hook), calls))
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
+
+    with (
+        caplog.at_level(logging.WARNING, logger="harborrag.app.api.app"),
+        TestClient(create_fastapi_app(ApiSettings())) as client,
+    ):
+        assert client.get("/healthz").status_code == 200
+
+    assert calls[:3] == list(_HOOKS[:3])
+    assert set(calls) == set(_HOOKS)
+    assert calls[-1] == "aclose"
+    assert [record.getMessage() for record in caplog.records] == []
 
 
 def test_lifespan_migrates_the_database_before_it_refuses_a_missing_access_login(

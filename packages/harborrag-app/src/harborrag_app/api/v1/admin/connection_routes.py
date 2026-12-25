@@ -169,7 +169,10 @@ async def put_connection(  # noqa: PLR0913 - path, body, preconditions and calle
     if_match: IfMatch = None,
     if_none_match: IfNoneMatch = None,
 ) -> ConnectionOut:
-    """Create (201) or overwrite (200) a connection, checked against its source type's schemas."""
+    """Create (201) or overwrite (200) a connection, checked against its source type's schemas.
+
+    While the connection or its project is being deleted, the answer is ``409 invalid_state``.
+    """
     saved = await operations.put_connection(
         scope,
         ConnectionRef(project_id, connection_id),
@@ -268,7 +271,10 @@ async def put_project(  # noqa: PLR0913 - path, body, preconditions and caller
     if_match: IfMatch = None,
     if_none_match: IfNoneMatch = None,
 ) -> ProjectOut:
-    """Create (201) or update (200) a project by the id you choose."""
+    """Create (201) or update (200) a project by the id you choose.
+
+    While the project is being deleted, the answer is ``409 invalid_state``.
+    """
     saved = await operations.put_project(
         scope, project_id, body, if_match=if_match, if_none_match=if_none_match
     )
@@ -295,7 +301,10 @@ async def delete_project(
         default=False, description="Also remove its connections, documents and secrets"
     ),
 ) -> Response:
-    """Delete an empty project at once, or with ``cascade=true`` in the background."""
+    """Delete an empty project at once, or with ``cascade=true`` in the background.
+
+    Sending ``cascade=true`` again while the removal runs answers with the same job.
+    """
     accepted = await operations.delete_project(scope, project_id, cascade=cascade)
     if accepted is None:
         return Response(status_code=204)

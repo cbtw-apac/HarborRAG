@@ -42,6 +42,8 @@ from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.ingestion.connections import (
     ConnectionNotFoundError,
     ConnectionUnavailableError,
+    being_deleted,
+    refuse_if_deleting,
 )
 from harborrag_runtime.observability.schedule_metrics import (
     SCHEDULE_SLOT_METRICS,
@@ -102,6 +104,13 @@ class ConnectionScheduleService:
     async def page(self, tenant_id: str, query: ScheduleQuery) -> dict[str, Any]:
         """Return a page of the tenant's schedules, newest first, each with its latest slot.
 
+        Args:
+            tenant_id: Tenant whose schedules are listed.
+            query: Filters, page size and cursor.
+
+        Returns:
+            The schedule views as ``items``, and ``next_cursor``, ``None`` on the last page.
+
         Raises:
             HarborValidationError: ``query.cursor`` is malformed.
         """
@@ -115,6 +124,12 @@ class ConnectionScheduleService:
 
     async def get(self, key: ScheduleKey) -> tuple[dict[str, Any], int]:
         """Return a schedule with its last 20 slots, and its version.
+
+        Args:
+            key: The schedule to read.
+
+        Returns:
+            The schedule view and its version.
 
         Raises:
             ScheduleNotFoundError: No such schedule in the tenant.
@@ -189,6 +204,9 @@ class ConnectionScheduleService:
     async def delete(self, key: ScheduleKey) -> None:
         """Remove a schedule's timer, then the schedule; a run it started keeps going.
 
+        Args:
+            key: The schedule to remove.
+
         Raises:
             ScheduleNotFoundError: No such schedule in the tenant.
             HarborUnavailableError: The timer engine cannot be reached.
@@ -202,6 +220,11 @@ class ConnectionScheduleService:
         """Pause a schedule; pausing a paused one returns it unchanged.
 
         A run in progress keeps going.
+
+        Args:
+            key: The schedule to pause.
+            reason: Why it is paused; without one a standard text is stored.
+            actor: Subject recorded as the one who paused it.
 
         Returns:
             The schedule view and its version.
@@ -223,6 +246,10 @@ class ConnectionScheduleService:
         The timer is set again from the stored schedule, which recreates one that went
         missing, for example after a Temporal namespace reset.
 
+        Args:
+            key: The schedule to resume.
+            actor: Subject recorded as the author of the change.
+
         Returns:
             The schedule view and its version.
 
@@ -240,6 +267,9 @@ class ConnectionScheduleService:
         The slot is recorded as manual, and the run's outcome counts toward the
         auto-pause. Once the run is started the call no longer fails: a slot that
         cannot be stored, or a run that cannot be followed, is only logged.
+
+        Args:
+            key: The schedule whose input the run uses.
 
         Returns:
             The queued run as the spec's ``Ingestion`` object.
@@ -268,6 +298,9 @@ class ConnectionScheduleService:
     async def remove_for_connection(self, key: ConnectionKey) -> None:
         """Remove every schedule of a connection before its data goes; safe to repeat.
 
+        Args:
+            key: The connection being removed.
+
         Raises:
             HarborUnavailableError: The timer engine cannot be reached.
         """
@@ -295,8 +328,9 @@ class ConnectionScheduleService:
 
         A slot that comes while the connection has a run is skipped, or with
         ``if_running: queue`` waits when no other slot does. A waiting slot that
-        finds the connection busy again keeps waiting without a new record. A due
-        slot that fires later than its catch-up window and jitter allow, as after an
+        finds the connection busy again keeps waiting without a new record. Once its
+        schedule is deleted it is ignored, also when another schedule has the ID by then.
+        A due slot that fires later than its catch-up window and jitter allow, as after an
         outage of every API replica, is ignored without a record. A slot whose run the
         connection's stored settings refuse is skipped with no reason and counts as a
         failed run toward ``pause_after_failures``.
@@ -312,7 +346,11 @@ class ConnectionScheduleService:
             What the slot did and the run involved.
         """
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
-        if schedule is None or schedule.paused is not None:
+        if (
+            schedule is None
+            or schedule.paused is not None
+            or (attempt is SlotAttempt.AFTER_WAIT and _took_over_the_id(schedule, due_at))
+        ):
             await self._release_queue(key, due_at, attempt)
             return SlotStart("ignored")
         if attempt is SlotAttempt.DUE and _fired_too_late(schedule, due_at, fired_at):
@@ -348,7 +386,8 @@ class ConnectionScheduleService:
         ``start_failed``, which does not count toward ``pause_after_failures``, because
         an outage says nothing about the connection. The slot then gives back the waiting
         place it may hold, since nothing waits for its turn any more. Recording comes
-        first: a start still running cannot take the place for a recorded slot.
+        first: a start still running cannot take the place for a recorded slot. A slot
+        whose schedule was deleted is not recorded, also when another schedule has the ID.
 
         Args:
             key: The schedule whose slot came due.
@@ -358,7 +397,8 @@ class ConnectionScheduleService:
             What the slot turned out to have done.
         """
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
-        if schedule is None:
+        if schedule is None or _took_over_the_id(schedule, due_at):
+            await self.release_waiting_slot(key, due_at)
             return SlotStart("ignored")
         recent = await self._schedules().recent_slots(
             tenant_id=key.tenant_id, schedule_ids=[key.schedule_id], limit=RECENT_SLOT_LIMIT
@@ -399,8 +439,9 @@ class ConnectionScheduleService:
         A failed run adds one to ``consecutive_failures``, a successful run resets it,
         and a cancelled run leaves it. So does a run submitted before the schedule was
         created: it belongs to a deleted schedule with the same ID. Reaching
-        ``pause_after_failures`` pauses the schedule as ``system``. Safe to repeat: a run is counted once, and a repeat still
-        pauses the schedule when the first call counted the run but failed before it could.
+        ``pause_after_failures`` pauses the schedule as ``system``. Safe to repeat: a run is
+        counted once, and a repeat still pauses the schedule when the first call counted the
+        run but failed before it could.
         """
         task = await (await self._runs()).get(ingestion_id)
         if task is None or task.request.get("tenant_id") != key.tenant_id:
@@ -620,7 +661,7 @@ class ConnectionScheduleService:
         try:
             await self._sync_timer(key)
             return
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; the write's own error is raised
             logger.warning(
                 "Could not read a schedule to set its timer back schedule_id=%s",
                 key.schedule_id,
@@ -647,6 +688,10 @@ class ConnectionScheduleService:
         The schedule is removed even when its timer cannot be: the timer's slots then
         find no schedule and do nothing, and the log names it for an operator.
 
+        Args:
+            key: The schedule that was written.
+            write: What was written, which names the connection.
+
         Raises:
             UnknownReferenceError: The connection no longer exists.
             ConnectionUnavailableError: The connection is being deleted.
@@ -670,7 +715,7 @@ class ConnectionScheduleService:
             raise UnknownReferenceError(
                 f"connection {write.connection_id!r} not found", {"field": "input.connection_id"}
             )
-        raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        raise being_deleted(connection)
 
     async def _put_timer(self, schedule: Schedule, *, period_seconds: int) -> None:
         """Set the timer to one stored schedule and store its next slot time."""
@@ -713,8 +758,7 @@ class ConnectionScheduleService:
             raise UnknownReferenceError(
                 f"connection {write.connection_id!r} not found", {"field": "input.connection_id"}
             )
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        refuse_if_deleting(connection)
         others = [
             schedule
             for schedule in await self._schedules().list_for_connection(
@@ -796,6 +840,13 @@ def _expected_version(current: Schedule | None, conditions: WriteConditions) -> 
     The repository checks again atomically; checking here keeps a write that will be
     refused from touching the timer.
 
+    Args:
+        current: The stored schedule, or ``None`` when the ID is free.
+        conditions: The preconditions the caller sent.
+
+    Returns:
+        The version the write must find, or ``None`` when the caller asked for none.
+
     Raises:
         ScheduleIdTakenError: ``create_only`` and the schedule exists.
         HarborPreconditionFailedError: ``If-Match`` does not hold.
@@ -833,6 +884,11 @@ def _schedule_from(
         created_by=actor,
         updated_by=actor,
     )
+
+
+def _took_over_the_id(schedule: Schedule, due_at: datetime) -> bool:
+    """Whether the slot due at ``due_at`` is one of a deleted schedule with the same ID."""
+    return due_at < schedule.created_at
 
 
 def _fired_too_late(schedule: Schedule, due_at: datetime, fired_at: datetime | None) -> bool:
