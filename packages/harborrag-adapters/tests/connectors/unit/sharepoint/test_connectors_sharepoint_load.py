@@ -167,3 +167,31 @@ def test_load_opaque_graph_item_id_downloads_its_content() -> None:
 
     assert document.content == b"docx-bytes"
     assert client.byte_calls == [f"drives/drive1/items/{item_id}/content"]
+
+
+def test_load_csv_routes_to_csv_parser_despite_excel_mime_and_office_url() -> None:
+    """Graph reports a .csv as ``application/vnd.ms-excel`` behind a Doc.aspx URL.
+
+    Routing on those alone sent CSV bytes to the Excel engine (BadZipFile); the
+    drive item's name must reach the parser so the ``.csv`` suffix wins.
+    """
+    from harborrag_adapters.parsers.factory import HarborParserFactory
+
+    item = file_item("file1", "data.csv")
+    item["file"]["mimeType"] = "application/vnd.ms-excel"
+    item["webUrl"] = (
+        f"{SITE_URL}/_layouts/15/Doc.aspx?sourcedoc=%7BABC%7D&file=data.csv&action=default"
+    )
+    client = FakeGraphClient()
+    client.add("drives/drive1/items/file1", item)
+    client.downloads["drives/drive1/items/file1/content"] = (
+        b"id,name,key\n1,alpha,LOC-CSV-KEY-5E6F7A\n"
+    )
+    connector = _site_id_connector(client, allowed_extensions=[".csv"])
+
+    document = connector.load(_file_record())
+    parsed = HarborParserFactory().create_registry().parse(document)
+
+    assert document.metadata["filename"] == "data.csv"
+    assert parsed.parser_name == "csv"
+    assert "LOC-CSV-KEY-5E6F7A" in parsed.content

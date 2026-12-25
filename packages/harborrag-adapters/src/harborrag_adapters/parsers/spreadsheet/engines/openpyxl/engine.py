@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
 from harborrag_adapters.parsers.common.resources import (
     parse_input_suffix,
     read_parse_input_bytes,
@@ -19,7 +20,7 @@ from harborrag_adapters.parsers.common.validation import (
     wrap_parse_errors,
 )
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine
+from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine, single_line_cell
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
@@ -46,6 +47,7 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
 
     parser_name: ClassVar[str] = "excel"
     parser_engine: ClassVar[str] = "openpyxl/xlrd"
+    parser_version: ClassVar[str | None] = "1.1.0"
     suffixes: ClassVar[frozenset[str]] = frozenset({"xls", "xlsx", "xlsm", "xltx", "xltm"})
     content_types: ClassVar[frozenset[str]] = frozenset(
         {
@@ -58,7 +60,11 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
     )
 
     def parse(self, input: ParseInput) -> ParsedDocument:
-        """Route legacy `.xls` through xlrd and OpenXML workbooks through openpyxl."""
+        """Route legacy `.xls` through xlrd and OpenXML workbooks through openpyxl.
+
+        An OpenXML workbook renamed to `.xls` is still a zip container, which only
+        openpyxl can read.
+        """
 
         parse_input = self.coerce_input(input)
         source_bytes = guard_input_size(read_parse_input_bytes(parse_input))
@@ -85,7 +91,10 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                 metadata=self.metadata_for(parse_input, sheets=[]),
             )
 
-        if parse_input_suffix(parse_input) == ".xls":
+        if (
+            parse_input_suffix(parse_input) == ".xls"
+            and sniff_container(source_bytes) is not ContainerKind.ZIP
+        ):
             content, elements, sheet_names = self._parse_xls(parse_input, source_bytes)
         else:
             content, elements, sheet_names = self._parse_openxml(
@@ -176,7 +185,9 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                     )
                     rows: list[str] = []
                     for values in sheet.iter_rows(values_only=True):
-                        rendered = "\t".join(self._cell_to_text(value) for value in values).rstrip()
+                        rendered = "\t".join(
+                            single_line_cell(self._cell_to_text(value)) for value in values
+                        ).rstrip()
                         budget.consume_row(
                             len(values),
                             output_characters=len(rendered) + 1 if rendered.strip() else 0,
@@ -285,10 +296,12 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                     rows: list[str] = []
                     for row_index in range(sheet.nrows):
                         row = "\t".join(
-                            self._xls_cell_to_text(
-                                sheet.cell(row_index, column_index),
-                                workbook.datemode,
-                                xlrd,
+                            single_line_cell(
+                                self._xls_cell_to_text(
+                                    sheet.cell(row_index, column_index),
+                                    workbook.datemode,
+                                    xlrd,
+                                )
                             )
                             for column_index in range(sheet.ncols)
                         ).rstrip()

@@ -30,6 +30,7 @@ class SharePointMetadata(ConnectorMetadata):
     drive_type: Any
     item_id: Any
     item_name: str
+    filename: str
     url: str | None
     path: str
     size: int
