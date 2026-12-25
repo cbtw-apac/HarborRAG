@@ -262,6 +262,7 @@ def _item_conditions(
                 func.lower(ranked.c.document_id).contains(needle, autoescape=True),
                 func.lower(_text(ranked, "source_item_id")).contains(needle, autoescape=True),
                 func.lower(_text(ranked, "safe_error_code")).contains(needle, autoescape=True),
+                func.lower(_text(ranked, "title")).contains(needle, autoescape=True),
             )
         )
     return conditions

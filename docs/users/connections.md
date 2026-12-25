@@ -572,9 +572,12 @@ A run in another tenant is `404`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/documents`
 
-One item per document: `document_ref`, `document_id`, `status` (`succeeded`, `skipped`
-or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or `publish`),
-`error_category` and `duration_ms` (`null` for now). Filter with `status=all` (default),
+One item per document: `document_ref`, `title`, `document_id`, `status` (`succeeded`,
+`skipped` or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or
+`publish`), `error_category` and `duration_ms` (`null` for now). `document_ref` is the
+connector's own identifier for the document and stays stable even when the title
+changes; `title` is the document's readable name (its filename, page title or issue
+summary) and is `null` when the connector has none. Filter with `status=all` (default),
 `succeeded`, `skipped` or `failed`; page with `limit` (default 20, 1 to 100) and
 `cursor`.
 
@@ -593,13 +596,14 @@ These routes need the `editor` role.
 
 ### `GET /v1/admin/failures`
 
-The failure inbox: each document's latest failed result in the tenant. Filter with
-`project_id`, `connection_ref`, `error_category` (`unknown` matches failures without a
-code), `stage` (`capture` also matches stages with no mapping), `q` and `resolved`
-(default `false`; a document is resolved once a later result for it succeeded, was
-unchanged, skipped or removed). The response carries `counts` per `error_category` over
-the whole filter; `total` is present only with `include_total=true`. Page with `limit`
-and `cursor`.
+The failure inbox: each document's latest failed result in the tenant. Each item has a
+`title`, the document's readable name, alongside its `document_ref`; `q` matches both.
+Filter with `project_id`, `connection_ref`, `error_category` (`unknown` matches failures
+without a code), `stage` (`capture` also matches stages with no mapping), `q` and
+`resolved` (default `false`; a document is resolved once a later result for it
+succeeded, was unchanged, skipped or removed). The response carries `counts` per
+`error_category` over the whole filter; `total` is present only with
+`include_total=true`. Page with `limit` and `cursor`.
 
 ### `POST /v1/admin/failures/retry`
 

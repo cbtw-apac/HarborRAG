@@ -1,7 +1,7 @@
 """Source-level document release and result recording.
 
-A document's title goes into its stored task result only; logs carry its IDs, stage and
-codes.
+A document's title goes into its stored task result and is returned by the admin API
+alongside its document_ref; logs carry its IDs, stage and codes.
 """
 
 from __future__ import annotations

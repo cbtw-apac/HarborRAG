@@ -37,6 +37,7 @@ _ITEM_KEYS = {
     "ingestion_id",
     "connection_ref",
     "document_ref",
+    "title",
     "stage",
     "error_category",
     "message",
@@ -339,6 +340,7 @@ def test_page_answers_the_failure_shape_with_counts_for_an_editor(
         "ingestion_id": "run-1",
         "connection_ref": "demo/demo-tickets",
         "document_ref": "item-doc-fatal",
+        "title": None,
         "stage": "interpret",
         "error_category": "bad_input",
         "message": "Document ingestion failed: bad_input",
@@ -405,14 +407,15 @@ def test_error_category_unknown_matches_failures_without_a_code(
 def test_document_ref_prefers_title_over_the_opaque_source_item_id(
     client: TestClient, seeded: _Runs, keys: dict[str, str]
 ) -> None:
-    """A connector like SharePoint stores an opaque ``source_item_id``; its readable
-    ``title`` must win so ``document_ref`` stays recognizable to users.
+    """A connector like SharePoint stores an opaque ``source_item_id``; ``document_ref``
+    keeps that id as the unique reference, and the readable ``title`` rides alongside it.
     """
     seeded.fail("run-wiki", "doc-sp", source_key=keys["demo-wiki"], minutes=61, title="Report.pdf")
 
     body = client.get(_LIST, params={"q": "doc-sp"}).json()
 
-    assert [item["document_ref"] for item in body["items"]] == ["Report.pdf"]
+    assert [item["document_ref"] for item in body["items"]] == ["item-doc-sp"]
+    assert [item["title"] for item in body["items"]] == ["Report.pdf"]
 
 
 def test_filters_narrow_by_project_connection_and_category(

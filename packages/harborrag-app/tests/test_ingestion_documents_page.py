@@ -28,7 +28,15 @@ from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connecti
 pytestmark = pytest.mark.unit
 
 _URL = "/v1/admin/ingestions/ing_1/documents"
-_ITEM_KEYS = {"document_ref", "document_id", "status", "stage", "error_category", "duration_ms"}
+_ITEM_KEYS = {
+    "document_ref",
+    "title",
+    "document_id",
+    "status",
+    "stage",
+    "error_category",
+    "duration_ms",
+}
 _T0 = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
 
 
@@ -152,6 +160,7 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
     assert items == [
         {
             "document_ref": "wiki/a.md",
+            "title": None,
             "document_id": "doc-a",
             "status": "succeeded",
             "stage": "publish",
@@ -160,6 +169,7 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
         },
         {
             "document_ref": "doc-b",
+            "title": None,
             "document_id": "doc-b",
             "status": "skipped",
             "stage": "publish",
@@ -167,7 +177,8 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
             "duration_ms": None,
         },
         {
-            "document_ref": "Alex Example Runbook",
+            "document_ref": "doc-c",
+            "title": "Alex Example Runbook",
             "document_id": "doc-c",
             "status": "failed",
             "stage": "interpret",
@@ -191,8 +202,8 @@ def test_status_filter_keeps_one_status(client: TestClient) -> None:
 def test_document_ref_prefers_title_over_the_opaque_source_item_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A connector like SharePoint stores an opaque ``source_item_id``; its readable
-    ``title`` must win so ``document_ref`` stays recognizable to users.
+    """A connector like SharePoint stores an opaque ``source_item_id``; ``document_ref``
+    keeps that id as the unique reference, and the readable ``title`` rides alongside it.
     """
     stored = _Runs()
     stored.add(
@@ -212,13 +223,37 @@ def test_document_ref_prefers_title_over_the_opaque_source_item_id(
 
     assert items == [
         {
-            "document_ref": "Report.pdf",
+            "document_ref": "sharepoint://site/drive/item-id",
+            "title": "Report.pdf",
             "document_id": "doc-sp",
             "status": "succeeded",
             "stage": "publish",
             "error_category": None,
             "duration_ms": None,
         }
+    ]
+
+
+def test_document_ref_disambiguates_local_files_sharing_a_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two local files named ``README.md`` in different folders must keep distinct
+    ``document_ref`` values even though their titles collide.
+    """
+    stored = _Runs()
+    stored.add("doc-a-readme", "published", 0, source_item_id="docs/a/README.md", title="README.md")
+    stored.add("doc-b-readme", "published", 1, source_item_id="docs/b/README.md", title="README.md")
+    world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, stored), "test"))
+    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        client.headers["X-Tenant-Id"] = "acme"
+        items = client.get(_URL).json()["items"]
+
+    assert [(item["document_ref"], item["title"]) for item in items] == [
+        ("docs/a/README.md", "README.md"),
+        ("docs/b/README.md", "README.md"),
     ]
 
 
