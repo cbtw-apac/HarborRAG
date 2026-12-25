@@ -6,23 +6,17 @@ import os
 import re
 import stat
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
 
+from .dev_script_support import DEV_SCRIPT, bootstrap_project, copy_dev_checks
+
 ROOT = Path(__file__).resolve().parents[1]
 API_COMPOSE = ROOT / "deploy/compose/docker-compose.yml"
-DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 MCP_SCRIPT = ROOT / "scripts/deployment/mcp.sh"
 MCP_LAUNCHER = ROOT / "scripts/deployment/common/mcp-launcher.sh"
-DEV_CHECKS = ROOT / "scripts/deployment/common/dev-checks.sh"
-# Files dev.sh reads when 'up' or 'api' refreshes the MCP server's read-only accounts.
-MCP_ACCESS_INPUTS = (
-    "deploy/compose/minio/mcp-reader-policy.json",
-    "scripts/deployment/common/mcp-minio-user.sh",
-)
 
 
 def test_development_entrypoint_orchestrates_explicit_components() -> None:
@@ -90,7 +84,7 @@ def test_development_entrypoint_supports_documented_argument_forms(
     script = project / "scripts/deployment/dev.sh"
     script.parent.mkdir(parents=True)
     script.write_text(DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    _copy_dev_checks(script)
+    copy_dev_checks(script)
 
     environment = project / "env"
     environment.mkdir()
@@ -732,7 +726,7 @@ def test_mcp_entrypoint_gives_the_server_the_apis_environment(tmp_path: Path) ->
 
 
 def test_bootstrap_generates_a_missing_encryption_key_once(tmp_path: Path) -> None:
-    run = _bootstrap_project(tmp_path, database_volume=False)
+    run = bootstrap_project(tmp_path, database_volume=False)
 
     def bootstrap() -> str:
         result = run()
@@ -753,176 +747,12 @@ def test_bootstrap_generates_a_missing_encryption_key_once(tmp_path: Path) -> No
 
 
 def test_bootstrap_never_generates_a_key_for_an_existing_database(tmp_path: Path) -> None:
-    result = _bootstrap_project(tmp_path, database_volume=True)()
+    result = bootstrap_project(tmp_path, database_volume=True)()
 
     database = (tmp_path / "env/.env.database").read_text(encoding="utf-8")
     assert result.returncode == 2
     assert "compose_pg_data already holds a database" in result.stderr
     assert re.search(r"^HARBORRAG_SECRETS_ENCRYPTION_KEY=$", database, re.MULTILINE)
-
-
-def _bootstrap_project(
-    tmp_path: Path, *, database_volume: bool
-) -> Callable[[], subprocess.CompletedProcess[str]]:
-    """Copy dev.sh and the env templates; return a runner of ``bootstrap`` with a fake docker.
-
-    The fake docker answers ``volume inspect`` as if the database volume exists or not.
-    """
-    script = tmp_path / "scripts/deployment/dev.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text(DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    _copy_dev_checks(script)
-    for template in (ROOT / "env-example").glob(".env.*.example"):
-        target = tmp_path / "env-example" / template.name
-        target.parent.mkdir(exist_ok=True)
-        target.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
-    fake_bin = tmp_path / "fake-bin"
-    fake_bin.mkdir()
-    docker = fake_bin / "docker"
-    docker.write_text(f"#!/usr/bin/env sh\nexit {0 if database_volume else 1}\n", encoding="utf-8")
-    docker.chmod(0o755)
-    environ = {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
-
-    def run() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", str(script), "bootstrap"],
-            cwd=tmp_path,
-            env=environ,
-            capture_output=True,
-            check=False,
-            text=True,
-        )
-
-    return run
-
-
-def _copy_dev_checks(script: Path) -> None:
-    """Place dev.sh's sourced checks, and the MCP account inputs it pipes, by a copied dev.sh."""
-    checks = script.parent / "common/dev-checks.sh"
-    checks.parent.mkdir(exist_ok=True)
-    checks.write_text(DEV_CHECKS.read_text(encoding="utf-8"), encoding="utf-8")
-    project = script.parents[2]
-    for relative in MCP_ACCESS_INPUTS:
-        target = project / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT / relative).read_bytes())
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("setting", "expected_folder", "warning"),
-    [
-        pytest.param(None, "docs", "", id="fresh-bootstrap"),
-        ("", "", "LOCAL_SOURCE_PATH is not set"),
-        ("LOCAL_SOURCE_PATH=", "", "LOCAL_SOURCE_PATH is not set"),
-        ("LOCAL_SOURCE_PATH=./missing", "", "source directory does not exist"),
-        pytest.param(None, "", "source directory does not exist", id="docs-deleted"),
-        ("LOCAL_SOURCE_PATH=./notes # local files", "notes", ""),
-        ("LOCAL_SOURCE_PATH=./docs\n LOCAL_SOURCE_PATH = ./notes  ", "notes", ""),
-        ("LOCAL_SOURCE_PATH=$(touch executed)", "", "source directory does not exist"),
-        ('LOCAL_SOURCE_PATH="./my notes"  # comment\r\n', "my notes", ""),
-        ("LOCAL_SOURCE_PATH='./notes #1' # comment", "notes #1", ""),
-        (r"LOCAL_SOURCE_PATH=C:\Users\me\notes", "notes", ""),
-        (r"LOCAL_SOURCE_PATH=Z:\unavailable", "", "Cannot convert LOCAL_SOURCE_PATH"),
-    ],
-)
-def test_dev_up_resolves_the_same_mount_for_api_and_worker(
-    tmp_path: Path, setting: str | None, expected_folder: str, warning: str
-) -> None:
-    """Start from the shipped templates and check both Compose calls, including GPU mode."""
-    bootstrap = _bootstrap_project(tmp_path, database_volume=False)()
-    assert bootstrap.returncode == 0, bootstrap.stderr
-    if setting is not None:
-        (tmp_path / "env/.env.connector").write_text(setting, encoding="utf-8")
-    # A real docs folder must never hide an invalid or omitted setting.
-    if setting is not None:
-        (tmp_path / "docs").mkdir()
-    if expected_folder:
-        (tmp_path / expected_folder).mkdir(exist_ok=True)
-
-    fake_bin = tmp_path / "fake-bin"
-    wslpath = fake_bin / "wslpath"
-    wslpath.write_text(
-        r"""#!/usr/bin/env sh
-[ "$1" = "-u" ] && [ "$2" = 'C:\Users\me\notes' ] || exit 7
-printf '%s\n' "$PWD/notes"
-""",
-        encoding="utf-8",
-    )
-    wslpath.chmod(0o755)
-    docker = fake_bin / "docker"
-    docker.write_text(
-        r"""#!/usr/bin/env sh
-case " $* " in
-  *" config --services "*) printf 'api\n' ;;
-  *" up "*)
-    printf '%s source_dir=%s name=%s\n' "$*" \
-      "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_NAME" >> docker.log
-    ;;
-esac
-""",
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        ["bash", "scripts/deployment/dev.sh", "up", "--device", "gpu"],
-        cwd=tmp_path,
-        env={
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
-            "HARBORRAG_LOCAL_SOURCE_DIR": str(tmp_path / "stale"),
-            "HARBORRAG_LOCAL_SOURCE_NAME": "stale",
-        },
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert not (tmp_path / "executed").exists()
-    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
-    (api,) = [line for line in calls if "--project-name harborrag-api" in line]
-    (worker,) = [line for line in calls if "--profile worker up" in line]
-    assert "docker-compose.temporal.gpu.yml" in worker
-    # Without a folder, mount one every checkout has, and keep it out of /data/sources.
-    expected_dir = tmp_path / (expected_folder or "config")
-    expected_name = "sources" if expected_folder else "local-source-missing"
-    for call in (api, worker):
-        assert call.endswith(f"source_dir={expected_dir} name={expected_name}")
-    if warning:
-        assert warning in result.stderr
-        assert "Nothing is mounted" in result.stderr
-    else:
-        assert "Nothing is mounted" not in result.stderr
-
-
-@pytest.mark.unit
-def test_sharepoint_login_needs_no_local_source_folder(tmp_path: Path) -> None:
-    """The one-off login container mounts a folder every checkout has, not docs/."""
-    bootstrap = _bootstrap_project(tmp_path, database_volume=False)()
-    assert bootstrap.returncode == 0, bootstrap.stderr
-    fake_bin = tmp_path / "fake-bin"
-    docker = fake_bin / "docker"
-    docker.write_text(
-        r"""#!/usr/bin/env sh
-case " $* " in
-  *" run "*) printf '%s %s' "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_NAME" > mount ;;
-esac
-""",
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        ["bash", "scripts/deployment/dev.sh", "sharepoint-login", "--tenant", "acme"],
-        cwd=tmp_path,
-        env={"PATH": f"{fake_bin}:{os.environ['PATH']}"},
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    mount = (tmp_path / "mount").read_text(encoding="utf-8")
-    assert mount == f"{tmp_path / 'config'} local-source-missing"
 
 
 @pytest.mark.parametrize("grant_fails", [False, True])
@@ -933,7 +763,7 @@ def test_dev_api_refreshes_mcp_accounts_without_failing_a_healthy_start(
     script = project / "scripts/deployment/dev.sh"
     script.parent.mkdir(parents=True)
     script.write_text(DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    _copy_dev_checks(script)
+    copy_dev_checks(script)
     environment = project / "env"
     environment.mkdir()
     for filename in (".env.temporal", ".env.parser", ".env.models", ".env.api"):
