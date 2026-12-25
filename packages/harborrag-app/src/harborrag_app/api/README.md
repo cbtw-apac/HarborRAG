@@ -195,9 +195,9 @@ one envelope:
   A body that is not valid JSON fails on field `body`. A key the request does not define
   fails on its parent, such as `body`, with the issue `unknown field`, so the response
   never repeats that key.
-- When `postgres`, `redis`, `temporal`, `qdrant` or `graph` (FalkorDB) is unreachable or
-  refuses HarborRAG's own credentials, and no service handles that itself, the answer is
-  `503 dependency_unavailable` with that name in `details.dependency`.
+- When `postgres`, `redis`, `temporal`, `qdrant` or `graph` (FalkorDB) is unreachable, too
+  busy, or refuses HarborRAG's own credentials, and no service handles that itself, the
+  answer is `503 dependency_unavailable` with that name in `details.dependency`.
 - A `405` keeps its `Allow` header and uses code `not_found`.
 
 Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appear in the
