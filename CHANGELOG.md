@@ -108,6 +108,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 - Reading a passage by its ID returns the same fields as a search hit. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - **Breaking.** A tenant ID with whitespace or an invisible or control character is refused as invalid over HTTP instead of answering not found, and the command line refuses the wildcard tenant, and any other tenant ID a tenant record would refuse, before the command runs. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- **Breaking.** An ID that is empty, too long or holds a control character is refused as invalid, and so is a name with a NUL character. Some of these ended in a server error. [#265](https://github.com/cbtw-apac/HarborRAG/pull/265)
 
 #### harborrag-core
 
