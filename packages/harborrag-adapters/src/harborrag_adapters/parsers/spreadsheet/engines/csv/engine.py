@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import re
 from codecs import BOM_UTF8
+from itertools import islice
 from typing import ClassVar
 
 from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
@@ -33,9 +34,6 @@ parser_logger = get_parser_logger("csv")
 _DELIMITERS = ",;\t|"
 _WORKBOOK_CONTAINERS = frozenset({ContainerKind.ZIP, ContainerKind.OLE})
 _WINDOWS_1252_WARNING = "input is not UTF-8; read the rows that are not valid UTF-8 as Windows-1252"
-_UTF8_SEQUENCE = re.compile(
-    rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}"
-)
 _WESTERN_ACCENTS = (
     "\u00c0-\u00cf\u00d1-\u00d6\u00d8-\u00dc\u00df-\u00ef\u00f1-\u00f6\u00f8-\u00fc\u0152\u0153"
 )
@@ -104,14 +102,10 @@ def _file_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
     return dialect
 
 
-def _is_utf8(data: bytes) -> bool:
-    """Whether every row decodes, which leaves no other encoding to look for."""
+def _count_beyond_ascii(data: bytes) -> int:
+    """Count the bytes that are not ASCII."""
 
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
+    return len(data) - len(data.translate(None, _BEYOND_ASCII))
 
 
 def _is_windows_1252(data: bytes) -> bool:
@@ -122,17 +116,18 @@ def _is_windows_1252(data: bytes) -> bool:
     and other code pages do not, and reading those would index the wrong letters.
     """
 
-    if data.startswith(BOM_UTF8) or _is_utf8(data):
+    utf8 = data.decode("utf-8", "ignore").encode()
+    if data.startswith(BOM_UTF8) or utf8 == data:
         return False
-    beyond_ascii = len(data) - len(data.translate(None, _BEYOND_ASCII))
-    utf8 = sum(len(sequence) for sequence in _UTF8_SEQUENCE.findall(data))
-    if utf8 * 2 > beyond_ascii:
+    beyond_ascii = _count_beyond_ascii(data)
+    if _count_beyond_ascii(utf8) * 2 > beyond_ascii:
         return False
     try:
         text = data.decode("cp1252")
     except UnicodeDecodeError:
         return False
-    return len(_NOT_WESTERN.findall(text)) <= beyond_ascii * _MAX_NOT_WESTERN_SHARE
+    allowed = int(beyond_ascii * _MAX_NOT_WESTERN_SHARE)
+    return next(islice(_NOT_WESTERN.finditer(text), allowed, None), None) is None
 
 
 class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
@@ -266,7 +261,11 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
         parse_input: ParseInput,
         data: bytes,
     ) -> tuple[list[str], list[str]]:
-        """Decode row by row, so that a damaged row costs only itself."""
+        """Decode row by row, so that a damaged row costs only itself.
+
+        A blank line stands in for each dropped row. The reader skips it, and the
+        line numbers it reports stay those of the file.
+        """
 
         if isinstance(parse_input.content, str):
             return parse_input.content.splitlines(keepends=True), []
@@ -295,7 +294,8 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
                 )
                 self._warn(parse_input, warning)
                 warnings.append(warning)
-        if not lines and warnings:
+                lines.append("\n")
+        if warnings and not any(line.strip() for line in lines):
             # Every physical row failed to decode -- this isn't a few bad rows
             # in an otherwise-good file, it's undecodable input that would
             # otherwise silently surface as an empty document.

@@ -292,7 +292,7 @@ def test_csv_parser_handles_tsv_suffix():
 
 
 def test_csv_parser_skips_only_row_with_invalid_utf8(caplog):
-    """A row that is valid UTF-8 beyond ASCII proves the encoding, so ``\\xff`` is damage."""
+    """Most bytes beyond ASCII are valid UTF-8 here, so ``\\xff`` is damage."""
     content = b"name,role\nZo\xc3\xab,engineer\n\xffbad,row\nGrace,scientist\n"
 
     document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
@@ -367,6 +367,25 @@ def test_csv_parser_skips_a_row_it_would_have_to_guess(damaged):
 
     assert document.content == "id\tname\n1\tAda\n3\tGrace"
     assert len(document.warnings) == 1 and "row at line 3" in document.warnings[0]
+
+
+def test_csv_parser_reads_each_row_of_a_mixed_file_in_its_own_encoding():
+    """Exports appended to one file can differ; one UTF-8 row must not cost the others."""
+    content = b"id,name\n1,Zo\xc3\xab\n" + b"2,Ren\xe9\n" * 8
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content.splitlines()[1:] == ["1\tZo\u00eb"] + ["2\tRen\u00e9"] * 8
+
+
+def test_csv_parser_reports_file_line_numbers_after_a_skipped_row():
+    content = b"name,role\nZo\xc3\xab,engineer\n\xffbad,row\nmalformed\nGrace,scientist\n"
+
+    document = CsvParser().parse(ParseInput(content=content, filename="t.csv"))
+
+    assert document.content == "name\trole\nZo\u00eb\tengineer\nGrace\tscientist"
+    assert "row at line 3" in document.warnings[0]
+    assert "row at line 4" in document.warnings[1]
 
 
 def test_csv_parser_skips_and_warns_on_field_count_mismatch(caplog):
