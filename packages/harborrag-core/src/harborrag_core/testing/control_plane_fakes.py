@@ -20,7 +20,12 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.connection import Connection, ConnectionPutOutcome, ConnectionStatus
+from harborrag_core.domain.connection import (
+    KEPT_SOURCE_TYPE_REFUSAL,
+    Connection,
+    ConnectionPutOutcome,
+    ConnectionStatus,
+)
 from harborrag_core.domain.connection_paging import (
     connection_sort_key,
     decode_connection_cursor,
@@ -56,11 +61,7 @@ def _live_copy(connection: Connection | None) -> Connection | None:
 def _refuse_source_type_change(stored: Connection, connection: Connection) -> None:
     """Refuse to revive a deleted connection as another source type, as SQL does."""
     if stored.source_type != connection.source_type:
-        raise HarborImmutableFieldError(
-            "source_type cannot change; delete the connection with purge=true or pick "
-            "another connection_id",
-            field="source_type",
-        )
+        raise HarborImmutableFieldError(KEPT_SOURCE_TYPE_REFUSAL, field="source_type")
 
 
 @dataclass(slots=True)

@@ -9,7 +9,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborPreconditionFailedError
-from harborrag_core.domain.connection import Connection, ConnectionBuilder
+from harborrag_core.domain.connection import (
+    KEPT_SOURCE_TYPE_REFUSAL,
+    Connection,
+    ConnectionBuilder,
+)
 from harborrag_core.security.secret_refs import SecretSource, all_refs
 from harborrag_runtime.config.connectors.models import (
     ConnectionValidationError,
@@ -23,6 +27,10 @@ from harborrag_runtime.connections import reuses_stored_reference
 from harborrag_runtime.ingestion.connections import refuse_if_deleting
 
 from .connection_models import ConnectionKey, ConnectionWrite, WriteOrigin
+
+_SOURCE_TYPE_REFUSAL = (
+    "source_type cannot change; delete the connection with purge=true or pick another connection_id"
+)
 
 
 def check_preconditions(
@@ -52,24 +60,20 @@ def check_preconditions(
     if existing is None:
         if expected_version is not None:
             raise HarborPreconditionFailedError("connection does not exist")
-        _refuse_source_type_change(deleted_source_type, spec)
+        _refuse_source_type_change(deleted_source_type, spec, KEPT_SOURCE_TYPE_REFUSAL)
         return
     refuse_if_deleting(existing)
-    _refuse_source_type_change(existing.source_type, spec)
+    _refuse_source_type_change(existing.source_type, spec, _SOURCE_TYPE_REFUSAL)
     if create_only:
         raise HarborPreconditionFailedError("connection already exists")
     if expected_version is not None and expected_version != existing.version:
         raise HarborPreconditionFailedError("connection version does not match")
 
 
-def _refuse_source_type_change(stored_source_type: str | None, spec: SourceTypeSpec) -> None:
+def _refuse_source_type_change(stored: str | None, spec: SourceTypeSpec, message: str) -> None:
     """Refuse a write whose source type differs from the stored one, when there is one."""
-    if stored_source_type is not None and stored_source_type != spec.source_type:
-        raise HarborImmutableFieldError(
-            "source_type cannot change; delete the connection with purge=true or pick "
-            "another connection_id",
-            field="source_type",
-        )
+    if stored is not None and stored != spec.source_type:
+        raise HarborImmutableFieldError(message, field="source_type")
 
 
 def plan_credentials(
