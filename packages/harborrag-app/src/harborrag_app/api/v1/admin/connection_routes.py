@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.pagination import DEFAULT_LIMIT, Page, PageDependency
 from harborrag_app.operations.contract import route_kwargs
+from harborrag_app.operations.schemas.common import StorableId
 from harborrag_app.operations.schemas.connections import (
     ID_PATTERN,
     ConnectionChipPage,
@@ -36,13 +37,13 @@ from harborrag_runtime.config.connectors.models import source_types
 from .connection_templates import ConnectionTemplateBuilder
 from .dependencies import error_responses
 
-ProjectId = Annotated[
-    str,
-    Path(
-        description="Project id, such as default; not its display name",
-        openapi_examples={"default": {"summary": "The default project", "value": "default"}},
-    ),
-]
+_PROJECT_ID_PATH = Path(
+    description="Project id, such as default; not its display name",
+    openapi_examples={"default": {"summary": "The default project", "value": "default"}},
+)
+ProjectId = Annotated[StorableId, _PROJECT_ID_PATH]
+AnyProjectId = Annotated[str, _PROJECT_ID_PATH]
+"""For the connection picker, which answers not found for an ID no project can have."""
 ConnectionId = Annotated[
     str,
     Path(
@@ -112,7 +113,7 @@ async def list_source_types(
 async def list_connections(  # noqa: PLR0913 - the spec's list filters plus paging
     operations: OperationsDependency,
     scope: ScopeDependency,
-    project_id: str | None = None,
+    project_id: StorableId | None = None,
     source_type: SourceTypeName | None = None,
     status: ConnectionStatusName | None = None,
     scheduled: Annotated[
@@ -317,7 +318,7 @@ async def delete_project(
     **route_kwargs("list_searchable_connections"),
 )
 async def list_searchable_connections(
-    operations: OperationsDependency, scope: ScopeDependency, project_id: ProjectId
+    operations: OperationsDependency, scope: ScopeDependency, project_id: AnyProjectId
 ) -> ConnectionChipPage:
     """Connections the caller can search in a project, for filter chips."""
     return await operations.list_searchable_connections(scope, project_id)

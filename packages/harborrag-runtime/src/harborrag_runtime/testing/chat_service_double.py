@@ -119,6 +119,9 @@ class ChatServiceFixture:
         self.chat_runtime = FakeRuntime(
             FakeChatFacade(ChatScript(answer=ANSWER)), FakeRetrievalFacade(PASSAGES)
         )
+        self._document_lookup = lambda scope, document_ids: (
+            self.chat_runtime.retrieval.readable_documents(scope, document_ids)
+        )
         self.settings_overrides = FakeConfigProvider()
         self.catalog = FakeConnectionCatalog()
         self.use_chat_settings(RuntimeSettings())

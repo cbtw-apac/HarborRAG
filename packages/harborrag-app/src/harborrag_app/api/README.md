@@ -87,7 +87,7 @@ key check also reads.
 | Method | Path | Class and lowest role | Behavior |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | none | Liveness; calls no dependency |
-| `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
+| `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways. When `HARBORRAG_ACCESS_DB_URL` names another host or port than the control database, that server must answer too, as the check `access` |
 | `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
 | `POST` | `/v1/search` | `protected`, `reader` | The passages the key may read, best first, as `items` with `Cache-Control: no-store`; `project_ids` and `source_ids` narrow the search and answer `404 not_found` for anything outside the grants, `filters` only narrow, and a `facet.*` filter answers `403 graph_search_closed` |
 | `GET` | `/v1/evidence/{evidence_id}` | `protected`, `reader` | One passage by the `evidence_id` of a search hit, with the hit's fields except `score` and `relevance`, and `Cache-Control: no-store`; a passage outside the key's grants answers `404 not_found`, the same as an unknown ID, after the same single permission lookup, and `503 dependency_unavailable` while the permission store cannot be read |
@@ -124,7 +124,7 @@ key check also reads.
 | `GET` | `/v1/admin/access/explain` | `admin`, `admin` | Whether `user_id` may read `document_id` now, and by which grant |
 | `GET` | `/v1/projects/{project_id}/connections` | `protected`, `reader` | The project's connections whose source the key's grants cover; `404 not_found` for a project outside the grants |
 | `POST` `GET` | `/v1/chat/sessions` | `protected`, `reader` | Create a session scoped to one project for its life (`404 not_found` for a project that does not exist or lies outside the key's grants, and no session is created); list the caller's own, newest first, `q` searches titles |
-| `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
+| `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now, or that cites a document the key can no longer read, comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
 The `citation.locator` of a search hit or an evidence read and a chat citation's `url`
@@ -195,10 +195,14 @@ one envelope:
   A body that is not valid JSON fails on field `body`. A key the request does not define
   fails on its parent, such as `body`, with the issue `unknown field`, so the response
   never repeats that key.
-- When `postgres`, `redis`, `temporal`, `qdrant` or `graph` (FalkorDB) is unreachable or
-  refuses HarborRAG's own credentials, and no service handles that itself, the answer is
-  `503 dependency_unavailable` with that name in `details.dependency`.
+- When `postgres`, `redis`, `temporal`, `qdrant` or `graph` (FalkorDB) is unreachable, too
+  busy, or refuses HarborRAG's own credentials, and no service handles that itself, the
+  answer is `503 dependency_unavailable` with that name in `details.dependency`.
 - A `405` keeps its `Allow` header and uses code `not_found`.
+- An ID that is empty, holds a control character or is over 128 characters (192 for a
+  `connection_ref`) is `422 validation_error` before any lookup, because PostgreSQL cannot
+  store a NUL and would answer like an outage. Type a new ID field as `StorableId` from
+  `operations/schemas/common.py`. The connection picker alone answers `404 not_found`.
 
 Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appear in the
 logs. The API keeps a valid `X-Trace-Id` or W3C `traceparent` the caller sends, and mints
@@ -234,7 +238,8 @@ reaches the handler:
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
   unrestricted fallback. Keys not verified in the last hour share a few lookups at a time,
   so a flood of invented keys cannot hold every database connection; one that waits over a
-  second for its turn gets the same `503`.
+  second for its turn gets the same `503`, with `Retry-After: 1`. The API logs *too many
+  key checks are waiting* at WARNING for it.
 
 ### `GET /v1/me`
 
@@ -273,6 +278,10 @@ stream with one `error` frame `{"code", "message"}` in the error envelope's term
 `unauthenticated` for a revoked key. The chat check is a reader check, so it does not end
 when the key loses grants in its own tenant; the ingestion check ends once the key's
 grants no longer allow ingestions in the tenant.
+
+A stream whose events can no longer be read, for example because Postgres went down, ends
+with one such `error` frame too, here `dependency_unavailable`, and the API logs
+`api.stream_failed`.
 
 ## Writes and paging
 

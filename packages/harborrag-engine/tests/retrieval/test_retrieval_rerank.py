@@ -7,8 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
+from harborrag_core.models.errors import (
+    HarborModelError,
+    HarborRerankAuthenticationError,
+    HarborRerankTimeoutError,
+)
 from harborrag_core.models.rerank import HarborRerankRequest
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.reranking import RERANK_SCORE_KEY, PassageReranker
@@ -44,6 +50,17 @@ class ReversingRerankClient:
         )
 
 
+class FailingRerankClient:
+    """A rerank client whose every call fails with ``failure``."""
+
+    def __init__(self, failure: Exception) -> None:
+        self.failure = failure
+
+    async def arerank(self, *, request: HarborRerankRequest) -> SimpleNamespace:
+        """Fail to rerank."""
+        raise self.failure
+
+
 @pytest.mark.asyncio
 async def test_reranker_orders_by_the_model_and_keeps_text_out_of_cache() -> None:
     """The reranker orders by the model's score and marks passages sensitive and uncacheable."""
@@ -62,6 +79,41 @@ async def test_reranker_orders_by_the_model_and_keeps_text_out_of_cache() -> Non
     assert request.return_documents is False
     assert request.cacheable is False
     assert request.sensitive is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "raised", "message"),
+    [
+        (
+            HarborRerankTimeoutError("TimeoutError: provider request failed with status 504"),
+            HarborUnavailableError,
+            "the rerank model is unavailable",
+        ),
+        (
+            HarborModelError("no healthy deployment", retryable=True),
+            HarborUnavailableError,
+            "the rerank model is unavailable",
+        ),
+        (HarborRerankAuthenticationError("bad key"), HarborRerankAuthenticationError, "bad key"),
+    ],
+    ids=["timeout", "no-healthy-deployment", "bad-key"],
+)
+async def test_a_rerank_outage_is_an_unavailable_dependency(
+    failure: Exception, raised: type[Exception], message: str
+) -> None:
+    """A rerank model that is down reads as unavailable, as an embedding model does.
+
+    Mutants killed: the model's own error passed on, which HTTP answers with a 500; only the
+    rerank family caught, which misses the router's error; a refused key reported as an
+    outage to wait for.
+    """
+    reranker = PassageReranker(FailingRerankClient(failure))
+
+    with pytest.raises(raised) as caught:
+        await reranker.rerank("question", [RetrievalResult("chunk-1", "first", 0.9)])
+
+    assert str(caught.value) == message
 
 
 @pytest.mark.asyncio

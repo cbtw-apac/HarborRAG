@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, get_args
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
 from harborrag_app.operations.results import Saved, Tagged
-from harborrag_app.operations.schemas.chat import MAX_PROJECT_REF_LENGTH, PROJECT_REF_PATTERN
+from harborrag_app.operations.schemas.common import MAX_ID_CHARACTERS
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
     ConnectionOut,
@@ -33,7 +33,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.connection import ConnectionStatus
-from harborrag_core.schemas.ids import ProjectId, TenantId
+from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, TenantId
 from harborrag_core.security import AccessScope
 from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
 from harborrag_engine.security.access_service import AccessRequest
@@ -340,9 +340,7 @@ class AdminOps:
         if scope.access is None:
             raise HarborAuthError(UNAUTHENTICATED)
         scope.require(OPERATIONS["list_searchable_connections"].role)
-        if len(project_id) > MAX_PROJECT_REF_LENGTH or not re.fullmatch(
-            PROJECT_REF_PATTERN, project_id
-        ):
+        if len(project_id) > MAX_ID_CHARACTERS or not re.fullmatch(RESOURCE_ID_PATTERN, project_id):
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         context = await self._app_service.authorize(
             scope.access,

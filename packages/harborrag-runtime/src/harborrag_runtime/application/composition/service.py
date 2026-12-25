@@ -146,6 +146,7 @@ class AppService(
             ),
         )
         self._conversation_directory = ConversationDirectoryService(memory, self._memory_admin)
+        self._document_lookup = self._resources.readable_documents
         self._chat = ChatApplicationService(
             self._resources.runtime_sdk,
             self._settings,

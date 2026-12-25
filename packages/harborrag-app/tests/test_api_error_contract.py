@@ -265,6 +265,14 @@ def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
     assert {"field": "message", "issue": "Field required"} in error["details"]
 
 
+def test_a_search_without_a_query_names_the_query(client: TestClient) -> None:
+    """A search request missing its query names the field ``query``, not the whole body."""
+    response = client.post("/v1/search", json={})
+
+    assert response.status_code == 422
+    assert _error(response)["details"] == [{"field": "query", "issue": "Field required"}]
+
+
 def test_a_valid_client_trace_id_is_kept(client: TestClient) -> None:
     """A well-formed ``X-Trace-Id`` from the client is kept in the header and the body."""
     trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"

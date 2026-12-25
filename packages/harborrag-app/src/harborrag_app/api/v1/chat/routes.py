@@ -37,7 +37,7 @@ ERROR_RESPONSES = documented_error_responses(
         422: "A field fails the schema (validation_error), mode advanced or auto "
         "(mode_unavailable), a connection outside the scope's projects "
         "(connection_out_of_scope), or an Idempotency-Key used with another body or other "
-        "grants (validation_error)",
+        "grants, or whose answer cites a document the key can no longer read (validation_error)",
         503: "No chat model answered (llm_unavailable), or a store is unavailable",
     }
 )

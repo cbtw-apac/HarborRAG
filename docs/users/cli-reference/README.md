@@ -558,7 +558,8 @@ uv run harborrag doctor
 - `HARBORRAG_LOCAL_SOURCE_ROOT`, the folder `local_file` connections must stay inside,
   and the URL and credential variables of enabled remote connectors;
 - the control plane, Postgres, Temporal, Qdrant, the graph database and the object
-  store, with the same checks as `/readyz`.
+  store, with the same checks as `/readyz`. `access` is a line of its own when
+  `HARBORRAG_ACCESS_DB_URL` names another host or port than the control database.
 
 It ends with the tenants that hold data. Trimmed, in a terminal:
 

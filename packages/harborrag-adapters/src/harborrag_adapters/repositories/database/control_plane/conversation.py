@@ -467,7 +467,10 @@ class SqlConversationMemoryRepository:
         identity: ConversationIdentity,
         turn: ConversationTurn,
     ) -> None:
-        """Store one turn as a question and an answer, which keeps the turn's fingerprint."""
+        """Store one turn as a question and an answer.
+
+        The answer keeps the turn's access fingerprint and citations.
+        """
         now = utc_now()
         await self.append_messages(
             identity,
@@ -478,6 +481,7 @@ class SqlConversationMemoryRepository:
                     "assistant",
                     turn.assistant_content,
                     now,
+                    citations_json=turn.citations_json,
                     access_fingerprint=turn.access_fingerprint,
                 ),
             ),

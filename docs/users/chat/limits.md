@@ -91,7 +91,8 @@ in the same tenant arrives, which removes up to 100 expired ones at a time.
   and SSE.
 - The same key with a different body is `422 validation_error` on field
   `Idempotency-Key`. So is the same key and body once a grant added or revoked has
-  changed what the caller may read, and no stored answer is replayed.
+  changed what the caller may read, or once the caller can no longer read a document the
+  stored answer cites. No stored answer is replayed then; ask again with a new key.
 - While the first request with the key is still running, a retry is
   `409 session_busy`.
 - A request that fails before any model call (an unknown session, a project outside

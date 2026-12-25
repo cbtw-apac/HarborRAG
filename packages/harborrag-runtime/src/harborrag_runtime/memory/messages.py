@@ -10,25 +10,32 @@ question and whatever answer reached the caller, the latter marked
 ``record_exchange`` writes a completed exchange in one write instead, with the
 answer's mode, trace, numbered citations and the fingerprint of the caller's scope,
 so the assistant message id can serve as the completion's ``completion_id``.
+
+``AnswerReader`` decides who may read a stored answer later. Everything that reads stored
+answers asks it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Literal, get_args
+
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from harborrag_core.base import utc_now
 from harborrag_core.ports.conversation import (
     ConversationIdentity,
     ConversationMessage,
     ConversationMessageStore,
+    ConversationTurn,
     new_message_id,
 )
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.ids import DocumentId, TenantId
 from harborrag_core.security.access_rules import scope_for
+from harborrag_core.security.context import AccessScope
 from harborrag_core.security.grants import CallerAccess
 
 logger = logging.getLogger("harborrag.memory.messages")
@@ -38,55 +45,102 @@ ChatMode = Literal["instant", "classic"]
 CHAT_MODES: tuple[ChatMode, ...] = get_args(ChatMode)
 
 
-def caller_scope_fingerprint(caller: CallerAccess, tenant_id: str) -> str:
-    """Return the fingerprint of everything the caller may read in the tenant.
+type DocumentLookup = Callable[
+    [AccessScope, Collection[DocumentId]], Awaitable[frozenset[DocumentId]]
+]
+"""Returns which of the documents a scope may read now; it reads nothing for no documents."""
 
-    A stored answer is shown, and a stored completion replayed, only while the caller's
-    scope keeps this fingerprint. It covers the whole tenant scope, not one turn's
-    narrowing, so any change to what the caller may read there changes it.
 
-    Args:
-        caller: The caller and grants the request's key resolved to.
-        tenant_id: The tenant the request acts in.
+class CitedDocument(BaseModel):
+    """The part of a stored citation that decides who may read its answer.
 
-    Returns:
-        ``AccessScope.fingerprint()`` of ``scope_for(caller.grants, tenant_id)``.
+    Attributes:
+        document_id: The document the answer cites.
     """
-    return scope_for(caller.grants, TenantId(tenant_id)).fingerprint()
+
+    document_id: DocumentId
 
 
-def made_under_other_access(answer_fingerprint: str | None, reader_fingerprint: str) -> bool:
-    """Tell whether an answer stored under ``answer_fingerprint`` must be kept from a reader.
+_CITED_DOCUMENTS = TypeAdapter(list[CitedDocument])
 
-    This is the one rule for the history listing and for every prompt a new turn builds.
-    An answer made under another scope fingerprint than the reader's now is kept from
-    them, and so is one stored before access control, whose fingerprint is ``None``.
 
-    Args:
-        answer_fingerprint: The fingerprint stored with the answer.
-        reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
+@dataclass(frozen=True, slots=True)
+class AnswerReader:
+    """A caller who reads stored answers, directly or through a model's prompt.
 
-    Returns:
-        True when the answer was made under other access than the reader's.
+    Attributes:
+        scope: Everything the caller may read in the tenant now, not one turn's narrowing.
+        lookup: Returns which documents the scope may read now.
     """
-    return answer_fingerprint != reader_fingerprint
+
+    scope: AccessScope
+    lookup: DocumentLookup
+
+    @classmethod
+    def for_caller(
+        cls, caller: CallerAccess, tenant_id: str, lookup: DocumentLookup
+    ) -> AnswerReader:
+        """Return the reader who may read what the caller's grants cover in the tenant.
+
+        Args:
+            caller: The caller and grants the request's key resolved to.
+            tenant_id: The tenant the request acts in.
+            lookup: Returns which documents a scope may read now.
+
+        Returns:
+            The caller as a reader of stored answers.
+        """
+        return cls(scope_for(caller.grants, TenantId(tenant_id)), lookup)
+
+    @property
+    def fingerprint(self) -> str:
+        """The fingerprint of the scope, which an answer to this caller is stored under."""
+        return self.scope.fingerprint()
+
+    async def withheld[AnswerT: (ConversationMessage, ConversationTurn)](
+        self, answers: Collection[AnswerT]
+    ) -> frozenset[AnswerT]:
+        """Return the answers that must be kept from this reader.
+
+        This is the one rule for the history listing and for every prompt a new turn builds.
+        An answer made under another scope fingerprint than the reader's now is withheld, and
+        so is one stored before access control, whose fingerprint is ``None``. The
+        fingerprint does not change when a document is removed, so an answer is withheld too
+        when it cites a document the reader cannot read now, or when its citations are missing
+        or unreadable. The documents of all answers are looked up at once.
+
+        Args:
+            answers: Stored answers. A user's own question is never withheld, so leave it out.
+
+        Returns:
+            The withheld ones among ``answers``.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        fingerprint = self.fingerprint
+        cited = {
+            answer: _cited_documents(answer.citations_json)
+            for answer in answers
+            if answer.access_fingerprint == fingerprint
+        }
+        readable = await self.lookup(
+            self.scope, {document for documents in cited.values() for document in documents or ()}
+        )
+        return frozenset(
+            answer
+            for answer in answers
+            if (documents := cited.get(answer)) is None or not documents <= readable
+        )
 
 
-def answer_withheld(message: ConversationMessage, reader_fingerprint: str) -> bool:
-    """Tell whether a stored message is an answer made under other access than the reader's.
-
-    A user's own question is never withheld.
-
-    Args:
-        message: The stored message.
-        reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
-
-    Returns:
-        True when ``message`` is an answer ``made_under_other_access`` says to withhold.
-    """
-    return message.role == "assistant" and made_under_other_access(
-        message.access_fingerprint, reader_fingerprint
-    )
+def _cited_documents(citations_json: str | None) -> frozenset[DocumentId] | None:
+    """Return the documents an answer cites, or ``None`` when its citations do not tell."""
+    try:
+        citations = _CITED_DOCUMENTS.validate_json(citations_json or "")
+    except ValidationError:
+        return None
+    return frozenset(citation.document_id for citation in citations)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +191,7 @@ class ExchangeRecord:
         completion_tokens: Tokens the model spent on the answer, if known.
         question_id: Message ID of the question.
         answer_id: Message ID of the answer.
-        access_fingerprint: ``caller_scope_fingerprint`` of the caller who asked. ``None``
+        access_fingerprint: ``AnswerReader.fingerprint`` of the caller who asked. ``None``
             stores the answer as one made before access control, which always reads
             redacted.
 

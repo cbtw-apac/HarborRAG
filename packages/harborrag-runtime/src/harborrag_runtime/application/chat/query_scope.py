@@ -21,7 +21,7 @@ from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.ports.usage import ModelUsageRecord
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.memory.access import MemoryAccess
-from harborrag_runtime.memory.messages import made_under_other_access
+from harborrag_runtime.memory.messages import AnswerReader
 
 from .preparation import ChatTurnResources
 
@@ -65,18 +65,18 @@ class ScopeCheck:
 
 
 async def scope_history(
-    resources: ChatTurnResources, access: MemoryAccess, *, reader_fingerprint: str
+    resources: ChatTurnResources, access: MemoryAccess, *, reader: AnswerReader
 ) -> ScopeHistory:
     """Return the session's last exchanges for the scope check; none for a one-off.
 
     The read is the scope check's own, and a store failure propagates, so the check fails
-    closed. An answer made under other access than ``reader_fingerprint`` names, or stored
-    before access control, is sent as ``""``. Its question is sent as stored.
+    closed. An answer withheld from ``reader`` is sent as ``""``. Its question is sent as
+    stored.
 
     Args:
         resources: The turn's ports.
         access: The caller's own conversation key, with its session.
-        reader_fingerprint: ``caller_scope_fingerprint`` of the caller asking now.
+        reader: The caller asking now, as a reader of stored answers.
 
     Returns:
         One ``user`` and ``assistant`` pair per exchange, oldest first, each side cut to
@@ -93,11 +93,12 @@ async def scope_history(
         ),
         limit=SCOPE_HISTORY_EXCHANGES,
     )
+    withheld = await reader.withheld(turns)
     return [
         {
             "user": turn.user_content[:SCOPE_HISTORY_MAX_CHARS],
             "assistant": ""
-            if made_under_other_access(turn.access_fingerprint, reader_fingerprint)
+            if turn in withheld
             else turn.assistant_content[:SCOPE_HISTORY_MAX_CHARS],
         }
         for turn in turns

@@ -84,7 +84,8 @@ class ChatOps:
             ModeUnavailableError: ``mode`` is ``advanced`` or ``auto``.
             GraphSearchClosedError: A filter needs graph search, which is closed.
             HarborValidationError: ``filters`` cannot be applied, or ``idempotency_key`` was
-                used with another body or by the caller with other grants.
+                used with another body or by the caller with other grants, or its stored
+                answer cites a document the caller can no longer read.
             CompletionInProgressError: The first request with ``idempotency_key`` is still
                 being answered.
             HarborConflictError: The first request with ``idempotency_key`` failed, or its
@@ -159,8 +160,9 @@ class ChatOps:
     ) -> MessageList:
         """List one of the caller's sessions' messages with their citations, newest first.
 
-        An answer made under other access than the scope's grants give in the tenant now
-        comes back redacted: no text, no citations and ``redacted`` true.
+        An answer made under other access than the scope's grants give in the tenant now, or
+        that cites a document the caller can no longer read, comes back redacted: no text, no
+        citations and ``redacted`` true.
 
         Args:
             scope: Caller, grants and tenant.
@@ -176,6 +178,7 @@ class ChatOps:
                 CLI's local operator.
             HarborNotFoundError: The session does not exist or is not the caller's.
             HarborValidationError: ``cursor`` is malformed or not from this session.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         access = _verified_caller(scope)
         scope.require(OPERATIONS["list_conversation_messages"].role)

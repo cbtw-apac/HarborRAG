@@ -7,7 +7,13 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel, RouteQuery, VerbatimText
+from harborrag_app.operations.schemas.common import (
+    ApiModel,
+    RouteQuery,
+    StorableConnectionRef,
+    StorableId,
+    VerbatimText,
+)
 from harborrag_app.operations.schemas.connections import IngestionOut
 
 
@@ -21,13 +27,15 @@ class IngestionPage(ApiModel):
 class IngestionListQuery(RouteQuery):
     """Filters for listing ingestions."""
 
-    project_id: str | None = None
-    connection_ref: str | None = None
+    project_id: StorableId | None = None
+    connection_ref: StorableConnectionRef | None = None
     status: Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"] | None = None
     trigger: Literal["user", "api_key", "schedule"] | None = Field(
         default=None, description="Who or what started the run"
     )
-    schedule_id: str | None = Field(default=None, description="Only runs this schedule started")
+    schedule_id: StorableId | None = Field(
+        default=None, description="Only runs this schedule started"
+    )
     created_after: AwareDatetime | None = None
     cursor: str | None = None
     limit: int = Field(default=20, ge=1, le=100)
@@ -90,8 +98,8 @@ class FailurePage(ApiModel):
 class FailureQuery(RouteQuery):
     """Filters for listing failures."""
 
-    project_id: str | None = None
-    connection_ref: str | None = None
+    project_id: StorableId | None = None
+    connection_ref: StorableConnectionRef | None = None
     stage: FailureStage | None = None
     error_category: str | None = None
     resolved: bool = False
@@ -104,7 +112,7 @@ class FailureQuery(RouteQuery):
 class FailureRetryFilter(ApiModel):
     """Selects failures to retry by connection, error category or stage."""
 
-    connection_ref: str | None = None
+    connection_ref: StorableConnectionRef | None = None
     error_category: str | None = None
     stage: FailureStage | None = None
 
