@@ -41,6 +41,7 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         (f"{SOURCE_PAGE}viewer?file=https:minio.example.test/k", None),
         ("https://s3.amazonaws.com/artifacts/k", None),
         ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
+        (r"https://artifacts.s3.eu-west-1.amazonaws.com\k", None),
         ("https://u:p@docs.example.test/x", None),
         ("javascript:alert(1)", None),
         ("https://docs.example.test/x\x07y", None),
@@ -74,6 +75,7 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "page_naming_an_address_without_slashes",
         "amazon_s3",
         "amazon_s3_bucket_host",
+        "amazon_s3_bucket_host_before_a_backslash",
         "userinfo",
         "javascript",
         "control_character",
@@ -95,6 +97,7 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 
     Mutants killed: a presigned link shown without its signature, which still names the
     internal host, the bucket and the key; the public cloud stores' hosts let through; a
+    host compared with the backslash that ends it for a browser; a
     link carried inside a ``file`` parameter, signature included; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
     1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
@@ -118,6 +121,8 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
         ("https://minio%2Eexample.test/artifacts/k", False),
         ("https://minio\uff0eexample.test/artifacts/k", False),
         ("https://minio\u3002example.test/artifacts/k", False),
+        (r"https://minio.example.test\artifacts/k", False),
+        ("https://minio.example.test\uff3cartifacts/k", False),
         ("https://notminio.example.test/page", True),
         (f"{SOURCE_PAGE}page", True),
     ],
@@ -129,6 +134,8 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
         "escaped_dot",
         "full_width_dot",
         "ideographic_dot",
+        "backslash_after_the_host",
+        "full_width_backslash_after_the_host",
         "other_host",
         "source_page",
     ],

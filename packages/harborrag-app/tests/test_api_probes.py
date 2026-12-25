@@ -213,6 +213,81 @@ def test_checks_cover_the_configured_dependencies() -> None:
     assert set(checks) == set(_DEPENDENCIES)
 
 
+@pytest.mark.parametrize(
+    ("control", "access", "checked"),
+    [
+        ("postgresql+asyncpg://o:p@db/h", "postgresql+asyncpg://r:q@replica/h", True),
+        ("postgresql+asyncpg://o:p@db/h", "postgresql+asyncpg://r:q@db:6432/h", True),
+        ("postgresql+asyncpg://o:p@db/h", "postgresql+asyncpg://r:q@DB:5432/h", False),
+        ("postgresql+asyncpg://o:p@db/h", None, False),
+        ("sqlite+aiosqlite:///./control.db", "postgresql+asyncpg://r:q@db/h", True),
+        ("postgresql+asyncpg://o:p@db/h", "sqlite+aiosqlite:///./control.db", False),
+        ("postgresql+asyncpg://o:p/1@db/h", "postgresql+asyncpg://r:q#1@replica/h", True),
+    ],
+    ids=[
+        "another-host",
+        "another-port",
+        "same-server",
+        "no-access-login",
+        "only-access-is-postgres",
+        "access-is-sqlite",
+        "marks-in-the-passwords",
+    ],
+)
+def test_the_access_database_has_its_own_check_on_another_server(
+    control: str, access: str | None, checked: bool
+) -> None:
+    """The access login's server is checked when it is not the control database's.
+
+    Mutant killed: the access URL left out, so an API that can check no key says it is
+    ready. The URLs are read as the driver reads them, which accepts ``/`` in a password.
+    """
+    runtime = RuntimeSettings(
+        control_db_url=SecretStr(control),
+        access_db_url=None if access is None else SecretStr(access),
+    )
+
+    checks = build_readiness_checks(runtime, capacity_redis_url=None, temporal=lambda: _true())
+
+    assert ("access" in checks) is checked
+    assert ("postgres" in checks) is control.startswith("postgresql")
+
+
+def test_a_silent_access_server_makes_the_report_fail_without_naming_it() -> None:
+    """The report says that ``access`` fails, and neither its host nor its login."""
+
+    async def scenario() -> dict[str, str]:
+        control, control_port, _ = await _serve(b"N")
+        silent, silent_port, _ = await _serve(b"")
+        silent.close()
+        await silent.wait_closed()
+        runtime = RuntimeSettings(
+            control_db_url=SecretStr(f"postgresql+asyncpg://o:p@127.0.0.1:{control_port}/h"),
+            access_db_url=SecretStr(f"postgresql+asyncpg://r:q@127.0.0.1:{silent_port}/h"),
+            vector_provider="memory",
+            graph_provider="memory",
+        )
+        async with control:
+            checks = build_readiness_checks(
+                runtime, capacity_redis_url=None, temporal=lambda: _true()
+            )
+            return await ReadinessChecks(checks).report()
+
+    assert asyncio.run(scenario()) == {"postgres": "ok", "access": "fail", "temporal": "ok"}
+
+
+@pytest.mark.parametrize(
+    "url", ["nonsense", "postgresql+asyncpg://o:p@db:port/h"], ids=["no-url", "bad-port"]
+)
+def test_a_url_nothing_can_connect_to_gets_no_check(url: str) -> None:
+    """``harborrag doctor`` still runs its other checks, and reports the URL by its setting."""
+    runtime = RuntimeSettings(control_db_url=SecretStr(url), access_db_url=SecretStr(url))
+
+    checks = build_readiness_checks(runtime, capacity_redis_url=None, temporal=lambda: _true())
+
+    assert set(checks) == {"temporal", "qdrant", "graph"}
+
+
 def test_the_capacity_redis_alone_adds_the_redis_check() -> None:
     """A capacity Redis URL alone adds the Redis check even when the runtime has no Redis."""
     runtime = RuntimeSettings(control_db_url=SecretStr("sqlite+aiosqlite:///./control.db"))

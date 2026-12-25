@@ -34,6 +34,7 @@ from sqlalchemy.orm import QueryableAttribute, aliased
 
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ports.access import LoadedKey
 from harborrag_core.schemas.ids import (
@@ -430,7 +431,12 @@ def _loaded_key(rows: _Rows) -> LoadedKey | None:
 
 
 def _caller(key: sa.Row[Any]) -> Caller:
-    """Return the user or service group a key row acts for."""
+    """Return the user or service group a key row acts for.
+
+    A key without an owner, or of a tenant ID that only an earlier release accepted, raises
+    ``ValueError``.
+    """
+    require_tenant_id(key.key_tenant_id)
     tenant_id = TenantId(key.key_tenant_id)
     if key.key_user_id is not None:
         return Caller(CallerKind.USER, UserId(key.key_user_id), tenant_id)

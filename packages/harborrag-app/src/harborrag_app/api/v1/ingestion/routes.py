@@ -38,6 +38,8 @@ from harborrag_app.operations.schemas.ingestions import (
 from harborrag_core.contracts.events import HarborEvent, event_prefix
 
 HEARTBEAT_SECONDS = 15.0
+_LARGEST_EVENT_SEQ = 2**31 - 1
+"""The largest sequence the event store's column holds; the driver refuses a larger one."""
 _SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 router = APIRouter(
@@ -145,7 +147,8 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     (``api_stream_timeout_seconds``) ends it with an in-band ``error`` event,
     ``deadline_exceeded``. Nothing here waits on the first event, so the request-level
     deadline never cuts a quiet stream. The key check runs again at least every
-    ``access_cache_ttl_seconds``; once it fails, one ``error`` event ends the stream.
+    ``access_cache_ttl_seconds``. Once it fails, or the run's events can no longer be read,
+    one ``error`` event ends the stream.
 
     A run that has ended is read first: its events come from the store alone, so that wait is
     bounded, and a reconnect with nothing left after ``Last-Event-ID`` answers ``204``, which
@@ -184,13 +187,14 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
 
 
 def _parse_after_seq(last_event_id: str | None) -> int | None:
+    """Return the event sequence a client resumes after, ``None`` for one no event can have."""
     if last_event_id is None:
         return None
     try:
         sequence = int(last_event_id)
-        return sequence if sequence >= 0 else None
     except ValueError:
         return None
+    return sequence if 0 <= sequence <= _LARGEST_EVENT_SEQ else None
 
 
 def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:

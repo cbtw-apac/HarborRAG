@@ -205,6 +205,16 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - The API description of an ingestion's settings revision no longer says that it identifies the connection. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - When Qdrant, FalkorDB or PostgreSQL refuses HarborRAG's own credentials, the API answers that the dependency is unavailable instead of an internal error. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - A FalkorDB outage is reported as `graph`, not as `redis`. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
+- The API answers `503` instead of `500` when a store refuses more requests or Qdrant fails over gRPC. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- Search and chat answer `503` instead of `500` while a model they need is down, without the provider's error text. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- A database that never answers is reported as unavailable, no longer as a request that took too long. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- A key whose tenant ID only an older release accepted answers `503` instead of `500`. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- An ingestion event stream whose source fails ends with an `error` event instead of breaking off. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- An event stream that reconnects with an impossible last event ID starts from the beginning instead of failing. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- `/readyz` and `harborrag doctor` check an access database on another server separately, and accept database passwords with characters such as a slash. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- A validation error names the right field, even one called `query` or `body`. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- When too many key checks wait, the API says when to retry and logs one short warning. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- The TypeScript client no longer fails after a successful delete. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
 - A malformed tenant ID is refused as invalid input instead of causing a server error or "not found". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - When a database role or privilege stops a migration, `harborrag auth bootstrap-admin --migrate` says why and what to do, instead of "Internal server error". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - `acl canary-reset` stops before it revokes any key when a test source is still ingesting. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
@@ -226,6 +236,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Graph readers can see their own tenant's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - A graph label check that times out now says what it was reading. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
+- Filters on a number field find the passages that hold that number, whole or decimal. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
 
 #### harborrag-runtime
 
@@ -275,12 +286,18 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 #### harborrag-engine
 
 - The graph no longer stores or returns source links that are not web pages, such as `javascript:` and `s3://` links. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- An access check that fails unexpectedly is recorded as unavailable, no longer as allowed. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- The list of grants offers a next page only when it holds a grant the caller may see. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
+- An admin whose key is revoked during a change gets the usual `401` message. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
 - The access log no longer counts a request cancelled before its key was checked as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - `labels verify` reports each unlabelled graph record once. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
+- A number sent for a text field, such as a page ID, is refused with a hint instead of finding nothing. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
+- Search and chat work for tenant IDs longer than 100 characters. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
 
 #### harborrag-core
 
 - `acl canary-reset` says how to give its admin user the rights it needs. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- Citations no longer show a link that uses a backslash to reach an object store. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
 
 ### Security
 

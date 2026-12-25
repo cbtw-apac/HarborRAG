@@ -79,7 +79,7 @@ class RetrievalFacade:
             access=request.access,
             options=RetrievalOptions(
                 lane=request.lane,
-                filters=_build_vector_filter(request.filters),
+                filters=build_vector_filter(request.filters),
                 observe_graph=request.observe_graph,
                 graph_seeds=request.graph_seed_node_keys,
                 mode=request.mode,
@@ -204,7 +204,7 @@ _RANGE_OPERATORS = {
 """The range bounds a filter may name, and the operator each becomes."""
 
 
-def _build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
+def build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
     """Map ``{"field": value}`` onto payload conditions.
 
     A scalar is an equality, a list is set membership, and a mapping of bounds

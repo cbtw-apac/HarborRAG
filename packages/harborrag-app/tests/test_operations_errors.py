@@ -4,6 +4,7 @@ import pytest
 from cli_fakes import raised_in_temporal_client
 
 from harborrag_app.operations import ConnectionRef, Scope, error_body
+from harborrag_app.operations.errors import INTERNAL_MESSAGE
 from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
@@ -13,6 +14,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     HarborPreconditionFailedError,
 )
+from harborrag_core.models.errors import HarborRerankAuthenticationError
 from harborrag_runtime.config.connectors.models.spec import ConnectionValidationError, FieldIssue
 
 pytestmark = pytest.mark.unit
@@ -56,6 +58,18 @@ def test_error_body_hides_configuration_text() -> None:
 
     assert "secret" not in body.message
     assert body.details is None
+
+
+def test_error_body_hides_a_model_providers_failure() -> None:
+    """A model error's own text, which names the provider's answer, never reaches the client."""
+    refusal = HarborRerankAuthenticationError(
+        "AuthenticationError: provider request failed with status 401"
+    )
+
+    body = error_body(refusal)
+
+    assert (body.status, body.code) == (500, "internal_error")
+    assert body.message == INTERNAL_MESSAGE
 
 
 def test_error_body_names_the_lost_dependency() -> None:

@@ -41,6 +41,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.validation import require_tenant_id
+from harborrag_core.models.errors import HarborModelError
 from harborrag_core.observability.process_logging import (
     LEVEL_ENV_VAR,
     ROOT_LOGGER_NAME,
@@ -65,6 +66,8 @@ CONTROL_PLANE_NOT_READY = (
 RESULT_NOT_PRINTED = "The operation succeeded, but its result could not be printed"
 DEBUG_HINT = " (set HARBORRAG_LOG_LEVEL=DEBUG for details)"
 _CLICK_OUTCOMES = (click.ClickException, click.exceptions.Exit, click.exceptions.Abort)
+_OPERATOR_ERRORS = (HarborConfigurationError, HarborModelError)
+"""Errors HTTP hides whose own text tells the CLI's operator which setting or key to fix."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,14 +110,14 @@ def release_held_logs() -> None:
 class ReportedError(Exception):
     """A failure the command has worded itself, such as one after its write was committed.
 
-    ``run_operation`` prints ``error`` as it is, with its status's exit code.
+    ``run_operation`` prints ``error`` as it is, with its status's exit code. The exception's
+    own message is only the public error code.
 
     Args:
         error: The failure as the command reports it.
     """
 
     def __init__(self, error: ErrorBody) -> None:
-        """Expose only the public error code as the exception message."""
         super().__init__(error.code)
         self.error = error
 
@@ -122,12 +125,14 @@ class ReportedError(Exception):
 class LocalSetupError(Exception):
     """The local application service could not be built or is not ready to use.
 
+    The exception's message names only the cause's type; the cause itself is kept for
+    classification.
+
     Args:
         cause: What failed: settings validation, composition or the readiness check.
     """
 
     def __init__(self, cause: Exception) -> None:
-        """Keep the cause for classification without printing its message."""
         super().__init__(type(cause).__name__)
         self.cause = cause
 
@@ -293,10 +298,10 @@ def setup_error(cause: Exception) -> ErrorBody:
 
     The setup reads only the operator's own configuration, so its message can say what to
     fix. A settings ``ValidationError`` prints as ``loc: msg`` pairs without input values,
-    and a ``HarborConfigurationError`` as its message. Anything else prints the usual
-    message plus a hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``. The CLI also reports a
-    ``HarborConfigurationError`` raised later, such as the access database setting the
-    first chat reads, through this function.
+    and one of ``_OPERATOR_ERRORS`` as its message. Anything else prints the usual message
+    plus a hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``. The CLI also reports one of
+    ``_OPERATOR_ERRORS`` raised later, such as the access database setting the first chat
+    reads, through this function.
 
     Args:
         cause: The exception that stopped the setup or the operation.
@@ -307,7 +312,7 @@ def setup_error(cause: Exception) -> ErrorBody:
     body = error_body(cause)
     if isinstance(cause, ValidationError):
         return replace(body, message=validation_error_detail(cause))
-    if isinstance(cause, HarborConfigurationError):
+    if isinstance(cause, _OPERATOR_ERRORS):
         return replace(body, message=str(cause) or type(cause).__name__)
     return replace(body, message=f"{body.message}{DEBUG_HINT}")
 
@@ -375,15 +380,15 @@ async def _run(call: OperationCall, *, globals: Globals, write: bool) -> object:
 def _reported(exc: Exception) -> ErrorBody:
     """Return the error to print for a failed invocation.
 
-    A ``HarborConfigurationError`` is the operator's own configuration in the CLI, so it
-    prints its message, as a failed setup does, instead of the opaque internal error. The
-    access database setting that the first chat reads is one such error.
+    One of ``_OPERATOR_ERRORS`` prints its message, as a failed setup does, instead of the
+    opaque internal error. The access database setting that the first chat reads is one such
+    error.
     """
     if isinstance(exc, ReportedError):
         return exc.error
     if isinstance(exc, LocalSetupError):
         return setup_error(exc.cause)
-    if isinstance(exc, HarborConfigurationError):
+    if isinstance(exc, _OPERATOR_ERRORS):
         return setup_error(exc)
     return error_body(exc)
 

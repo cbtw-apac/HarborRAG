@@ -27,6 +27,7 @@ from harborrag_core.security.canary_corpus import (
     CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
     PROJECT_A,
+    PROJECT_INTERNAL,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -173,6 +174,32 @@ async def test_list_grants_walks_more_grants_than_one_store_page(limit: int) -> 
 
     assert [grant for page in pages for grant in page.items] == covered
     assert all(len(page.items) == limit for page in pages[:-1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "visible_follows", [False, True], ids=["only-a-hidden-one-follows", "a-visible-one-follows"]
+)
+async def test_list_grants_has_a_cursor_only_when_a_grant_the_actor_may_see_follows(
+    *, visible_follows: bool
+) -> None:
+    """A full page of a group's grants, then one on a project the actor does not administer.
+
+    Mutant killed: the cursor set from the store's next row, which tells a project admin that
+    the group has access elsewhere and sends it to an empty page.
+    """
+    world, actor, covered = await _project_admin_over_known_layout()
+    shown = covered[1:]
+    readers = shown[0].group_id
+    elsewhere = ResourceRef(TENANT, canary_project_id(PROJECT_INTERNAL))
+    world.store.seed_grant(Grant(_late_grant_id(90), readers, elsewhere, GrantRole.READER))
+    if visible_follows:
+        world.store.seed_grant(Grant(_late_grant_id(91), readers, PROJECT_A_REF, GrantRole.READER))
+
+    page = await world.admin.list_grants(actor, group_id=readers, limit=len(shown), cursor=None)
+
+    assert page.items == tuple(shown)
+    assert page.next_cursor == (shown[-1].grant_id if visible_follows else None)
 
 
 @pytest.mark.asyncio

@@ -146,7 +146,8 @@ set; see
   `top_k`); the rerank model orders them and chat keeps the first `top_k`.
 - Results carry `rerank_score` in `metadata` (not in chat citations). `relevance` stays
   the lane's similarity, which `HARBORRAG_CHAT_RETRIEVAL_MIN_RELEVANCE` and the MCP
-  `score_threshold` compare against. A rerank provider error fails the retrieval.
+  `score_threshold` compare against. A rerank provider error fails the retrieval: while
+  the provider is down, HTTP chat answers `503 dependency_unavailable`.
 - `PATCH` and `harborrag settings import` refuse `true` with `422 validation_error`
   (`field = "retrieval.rerank"`) unless the catalog names a rerank model.
 - The API reads the rerank model at startup: restart it after you set or remove
