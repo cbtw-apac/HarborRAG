@@ -34,8 +34,9 @@ description and comments) carries the issue's typed custom fields under
 - Free-text custom fields are left out; they are searchable as evidence
   instead.
 
-Values keep their Jira type and match exactly, case included. A scalar is an
-equality, a list is "any of", and a mapping of bounds is a numeric range:
+Values keep their Jira type and match exactly, case included. One string, number or
+`true`/`false` is an equality, a list of strings is "any of", and a mapping of bounds is a
+numeric range:
 
 ```json
 {
@@ -82,10 +83,12 @@ Matching rules:
 - A string matches exactly.
 - A list matches any of its members; its items must be unique strings.
 - `created_at` and `last_modified` take exact ISO-8601 strings, not ranges.
-- Every indexed key above matches exactly. A range such as `{"gte": ...}` on
-  one of them is rejected with `exact_match_only`.
-- Range bounds (`gte`, `gt`, `lte`, `lt`) apply only to `fields.<key>` and
-  `facet.<name>` fields stored as numbers.
+- Every indexed key above holds text and takes strings only, so write a page ID as
+  `"123456"`. A number, `true`, `false` or a range such as `{"gte": ...}` on one of them
+  is rejected, and the error says to pass a string or a list of strings.
+- A number, such as `5` or `3.5`, and the range bounds `gte`, `gt`, `lte` and `lt` match
+  only `fields.<key>` and `facet.<name>` fields stored as numbers. A number of more than
+  64 bits is rejected.
 
 ```json
 {

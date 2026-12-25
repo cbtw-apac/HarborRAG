@@ -210,11 +210,9 @@ is in [Retry without duplicates](limits.md#retry-without-duplicates).
 
 `filters` takes `{"and": [...]}` of conditions `{"field", "op", "value"}`:
 
-- `eq` or `in` on an indexed evidence field, such as `document_kind` or
-  `labels`;
-- `gt`, `gte`, `lt` or `lte` on a number field (`fields.<key>`); the evidence
-  fields above match exactly and take no range;
-- `source_scope_id` takes source scope IDs, never numbers;
+- `eq` or `in` on an indexed evidence field, such as `document_kind` or `labels`, with
+  strings only: a page ID is `"123456"`, never a number;
+- `eq`, `gt`, `gte`, `lt` or `lte` with a number on a number field (`fields.<key>`);
 - `connection` with `eq` or `in` and connection refs, which narrows like
   `connections`.
 
