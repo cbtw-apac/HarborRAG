@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -27,3 +28,17 @@ def test_control_plane_probe_engine_hides_sql_parameters(
     _probe_control_db(f"sqlite+aiosqlite:///{tmp_path}/control.db")
 
     assert calls == [{"hide_parameters": True}]
+
+
+def test_a_failed_probe_logs_where_it_failed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The migrations used this database just before, so no failure here is expected."""
+    with caplog.at_level(logging.WARNING):
+        status = _probe_control_db(f"sqlite+aiosqlite:///{tmp_path}/missing/control.db")
+
+    assert status["ping"] != "ok"
+    (record,) = caplog.records
+    assert "control_plane.database_probe_failed" in record.getMessage()
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None

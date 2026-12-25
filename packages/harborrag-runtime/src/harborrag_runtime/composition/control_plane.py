@@ -529,7 +529,6 @@ def _probe_control_db(dsn: str) -> dict[str, object]:
                 logger,
                 "control_plane.database_probe_failed",
                 exc,
-                FailureKind.EXPECTED,
                 database_kind=_database_kind(dsn),
             )
             return _failed_database_status(dsn, f"probe failed ({type(exc).__name__})")

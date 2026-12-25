@@ -36,7 +36,7 @@ from harborrag_core.domain.project_removal import (
     is_deleting,
     project_delete_job,
 )
-from harborrag_core.observability.log_events import FailureKind, log_failure
+from harborrag_core.observability.log_events import log_failure
 from harborrag_engine.control_plane.connection_views import project_view, resolve_any_version
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, FieldIssue
@@ -46,7 +46,7 @@ from .connections import CLAIMABLE_STATUSES, ConnectionService
 from .effect_recovery import log_activity
 from .grant_guard import refuse_if_granted
 from .project_deletes import refuse_if_project_deleting, running_deletes
-from .removal_hold import RemovalFailure, removal_error
+from .removal_hold import RemovalFailure, removal_error, removal_failure_kind
 from .removal_pass import finished_job
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.projects")
@@ -592,7 +592,7 @@ def _log_pass_failure(error: Exception, *, job_id: str, tenant_id: str, project_
         logger,
         "control_plane.project_removal_failed",
         error,
-        FailureKind.EXPECTED,
+        removal_failure_kind(error),
         job_id=job_id,
         tenant_id=tenant_id,
         project_id=project_id,

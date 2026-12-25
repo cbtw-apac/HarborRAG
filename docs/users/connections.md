@@ -396,8 +396,10 @@ project is gone, you can use its `project_id` for a new one.
 A purge or a project delete answers `409 in_use` while an access grant names what it would
 delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
 removed takes no new grant. If a purge still finds a grant once it has started, it removes
-nothing, and the job's `last_error` says why. The API tries again every minute, so revoking
-the grant is enough to let it finish.
+nothing, and the API logs `control_plane.connection_removal_failed`, or
+`control_plane.project_removal_failed` for a project, with the `job_id` the delete returned
+and `error_code=in_use`. It tries again every minute, so revoking the grant is enough to
+let it finish.
 
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see

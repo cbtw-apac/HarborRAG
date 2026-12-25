@@ -235,7 +235,7 @@ A cleanup deletes the version's points and graph records, so the usual cause is 
 that is down or timing out; `uv run harborrag doctor` checks each one. Once the store is
 back, an API process retries every connection still `deleting`, and every project delete
 that runs as a background job, when it starts and then every 60 seconds. A project
-delete that purges inside the request runs again only when you send it again.
+delete that answered `503` runs again only when you send it again.
 
 To retry a connection's removal at once, send the same delete again:
 
