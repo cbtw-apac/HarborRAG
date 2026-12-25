@@ -11,19 +11,27 @@ from harborrag_runtime.temporal_models import TemporalWorkflowOptions
 
 @dataclass(frozen=True, slots=True)
 class ProjectionCleanupResult:
-    """Counts of projection cleanup work."""
+    """Counts of projection cleanup work.
+
+    Attributes:
+        claimed: Jobs the pass claimed, with any that another worker then took over.
+        completed: Claimed jobs whose projections were deleted.
+        cancelled: Claimed jobs skipped because the version is active.
+        failed: Claimed jobs that raised.
+        purged_versions: Retired versions the retention purge after a source's cleanup
+            deleted. Defaulted, so results in older workflow histories still decode.
+        purge_failed_versions: Retired versions whose purge failed.
+    """
 
     claimed: int
     completed: int
     cancelled: int
     failed: int
     purged_versions: int = 0
-    """Retired-version retention purge that runs after source-scope cleanup. Defaulted so results
-    recorded in workflow histories before it existed still decode.
-    """
     purge_failed_versions: int = 0
 
     def __post_init__(self) -> None:
+        """Refuse a negative count, and more outcomes than claimed jobs."""
         counts = (
             self.claimed,
             self.completed,
@@ -34,8 +42,8 @@ class ProjectionCleanupResult:
         )
         if any(count < 0 for count in counts):
             raise ValueError("cleanup counts must not be negative")
-        if self.completed + self.cancelled + self.failed != self.claimed:
-            raise ValueError("cleanup outcomes must equal claimed jobs")
+        if self.completed + self.cancelled + self.failed > self.claimed:
+            raise ValueError("cleanup outcomes must not exceed claimed jobs")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +55,7 @@ class RelationRepairResult:
     unresolved_relations: int
 
     def __post_init__(self) -> None:
+        """Refuse a negative count."""
         counts = (
             self.repaired_documents,
             self.resolved_relations,
@@ -68,6 +77,7 @@ class ReindexInput:
     workflow_options: TemporalWorkflowOptions = field(default_factory=TemporalWorkflowOptions)
 
     def __post_init__(self) -> None:
+        """Refuse a blank identity and a limit out of range."""
         if not self.reindex_job_id.strip() or not self.tenant_id.strip():
             raise ValueError("reindex identities must be non-empty")
         validate_reindex_limit(self.limit)
