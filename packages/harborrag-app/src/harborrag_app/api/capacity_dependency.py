@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Annotated
@@ -11,10 +10,11 @@ from fastapi import Depends, Request
 
 from harborrag_app.api.auth.access import AuthorizedDependency
 from harborrag_app.operations.principal import Principal
-from harborrag_core.contracts.errors import HarborConnectionError, HarborDeadlineExceeded
+from harborrag_core.contracts.errors import HarborConnectionError
 
 from .capacity import ApiCapacityLimiter
 from .capacity_scope import MULTI_TENANT_CAPACITY_KEY, CapacityScope
+from .deadline import server_deadline
 from .settings import ApiSettings
 
 logger = logging.getLogger("harborrag.app.api.capacity")
@@ -85,13 +85,20 @@ async def require_api_capacity(
     request scope it would stay armed across a ``StreamingResponse`` body and
     cancel SSE streams mid-flight with no terminal ``error`` frame; streams
     carry their own deadline instead (``ApiSettings.api_stream_timeout_seconds``).
+
+    Args:
+        request: The request being served.
+        _lease: The capacity slot, held until the response ends.
+
+    Yields:
+        None: Control to the handler.
+
+    Raises:
+        HarborDeadlineExceeded: The handler ran past the deadline.
     """
     settings: ApiSettings = request.app.state.settings
-    try:
-        async with asyncio.timeout(settings.api_request_timeout_seconds):
-            yield
-    except TimeoutError as exc:
-        raise HarborDeadlineExceeded("API request exceeded its server deadline") from exc
+    async with server_deadline(settings.api_request_timeout_seconds):
+        yield
 
 
 ApiCapacityDependency = Annotated[None, Depends(require_api_capacity, scope="function")]

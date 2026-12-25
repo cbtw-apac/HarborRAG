@@ -35,10 +35,12 @@ class MissingOptionalDependencyError(ImportError):
     import, fell through as a bare traceback instead of the configuration
     error naming the extra. The message is still formatted the same way so
     existing tests and log lines are unchanged.
+
+    Args:
+        distribution: Package the provider needs, for the registry to name.
     """
 
     def __init__(self, distribution: str) -> None:
-        """Identify the missing distribution for the provider registry."""
         super().__init__(f"{distribution} is not installed")
         self.distribution = distribution
 
@@ -49,10 +51,13 @@ class SchemaAheadOfBuildError(RuntimeError):
     A newer build migrated it, so there is no path to this build's head, and running this
     build's code against the newer schema is unsafe. The message names both revisions
     and the two ways out, instead of leaving them in an Alembic traceback.
+
+    Args:
+        database_revision: Revision the database is at.
+        build_head: Newest revision this build ships.
     """
 
     def __init__(self, *, database_revision: str, build_head: str) -> None:
-        """Include both revisions so the operator can select a compatible build."""
         super().__init__(
             f"control-plane database is at schema revision {database_revision}, newer than "
             f"this build's head {build_head}; it was migrated by a newer HarborRAG build. "
@@ -80,7 +85,13 @@ class MigrationStoppedError(RuntimeError):
 
 
 class HarborStorageError(RuntimeError):
-    """Stable base exception. Provider details remain available through chaining."""
+    """Stable base exception. Provider details remain available through chaining.
+
+    Args:
+        message: Public message, without the provider's own text.
+        context: Sanitized context of the failed operation.
+        original: The provider's exception, when it is kept.
+    """
 
     def __init__(
         self,
@@ -89,7 +100,6 @@ class HarborStorageError(RuntimeError):
         context: StorageErrorContext,
         original: Exception | None = None,
     ) -> None:
-        """Keep the public message separate from the provider exception."""
         super().__init__(message)
         self.context = context
         self.original = original
@@ -128,8 +138,8 @@ class HarborStorageTimeoutError(HarborStorageError, HarborUnavailableError):
     pass
 
 
-class HarborStorageRateLimitError(HarborStorageError):
-    """Raised when a storage operation fails because of rate limit."""
+class HarborStorageRateLimitError(HarborStorageError, HarborUnavailableError):
+    """A storage backend answered too many requests; a later retry may succeed."""
 
     pass
 

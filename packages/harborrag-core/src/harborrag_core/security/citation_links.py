@@ -144,12 +144,13 @@ def _is_refused_character(character: str) -> bool:
 def _is_object_store_link(parsed: SplitResult, storage_hosts: frozenset[str]) -> bool:
     """Whether a link is presigned, or its host is an object store's or a bucket's under it.
 
-    A host with a percent escape is refused too: a browser decodes it to another host.
+    A host with a percent escape or a backslash is refused too, because a browser reads
+    another host there: it decodes the escape, and it ends the host at the backslash.
     """
     host = _comparable_host(parsed)
     keys = {unquote(parameter.partition("=")[0]).lower() for parameter in parsed.query.split("&")}
     return (
-        "%" in host
+        any(mark in host for mark in ("%", "\\"))
         or any(key.startswith(_SIGNED_STORAGE_KEYS) for key in keys)
         or keys >= _AZURE_SIGNATURE_KEYS
         or _CLOUD_STORAGE_HOST.search(host) is not None

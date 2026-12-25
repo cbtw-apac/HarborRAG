@@ -13,7 +13,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
+from harborrag_app.operations.schemas.common import (
+    MAX_CONNECTION_REF_CHARACTERS,
+    MAX_ID_CHARACTERS,
+    ApiModel,
+    StorableId,
+    VerbatimText,
+)
+from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN
 
 MAX_TITLE_INPUT = 1_000
 """Input-hygiene cap on a session title, well above the stored length; the domain trims and truncates titles."""
@@ -29,10 +36,8 @@ class ChatSessionCreateRequest(ApiModel):
         max_length=MAX_TITLE_INPUT,
         description="Blank leaves the session untitled until its first answer names it",
     )
-    project_id: str | None = Field(
+    project_id: StorableId | None = Field(
         default=None,
-        min_length=1,
-        max_length=128,
         description="Scope for every turn; fixed. Retrieval reads only this project's connections",
     )
     profile_id: str | None = Field(
@@ -103,18 +108,16 @@ class Message(ApiModel):
     )
 
 
-PROJECT_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
-MAX_PROJECT_REF_LENGTH = 128
 ProjectRef = Annotated[
     str,
-    StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
+    StringConstraints(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=RESOURCE_ID_PATTERN),
 ]
-"""A project ID, as ``projects.id`` holds it."""
+"""A project ID that search and chat narrow to. An imported project may have one it refuses."""
 ConnectionRef = Annotated[
     str,
     StringConstraints(
         min_length=3,
-        max_length=192,
+        max_length=MAX_CONNECTION_REF_CHARACTERS,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*/[a-z0-9][a-z0-9_-]{0,62}$",
     ),
 ]

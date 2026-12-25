@@ -5,6 +5,7 @@ Messages carry IDs and fixed codes only, never document content, names or secret
 
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import ClassVar
 
 
 class HarborError(Exception):
@@ -104,7 +105,12 @@ class KeyChecksBusyError(HarborAuthorizationUnavailableError):
     """Too many keys nobody verified lately wait to be checked, so this one was not.
 
     Nothing is known about the key, which may be invented, so it must open no session.
+
+    Attributes:
+        retry_after_seconds: How long a client should wait before it sends the key again.
     """
+
+    retry_after_seconds: ClassVar[int] = 1
 
 
 class AccessChangeNotAppliedError(HarborAuthorizationUnavailableError):

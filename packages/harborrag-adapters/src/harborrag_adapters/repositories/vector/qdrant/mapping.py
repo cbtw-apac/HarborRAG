@@ -154,9 +154,9 @@ class QdrantMapper:
     def condition(cls, condition: VectorFilterCondition, models: SdkModels) -> SdkValue:
         """Translate one typed filter condition without string interpolation."""
         if condition.operator == FilterOperator.EQUALS:
-            return models.FieldCondition(
-                key=condition.field, match=models.MatchValue(value=condition.value)
-            )
+            return cls._equals(condition, models)
+        if condition.operator == FilterOperator.NOT_EQUALS:
+            return models.Filter(must_not=[cls._equals(condition, models)])
         if condition.operator == FilterOperator.IN:
             return models.FieldCondition(
                 key=condition.field, match=models.MatchAny(any=condition.value)
@@ -177,16 +177,29 @@ class QdrantMapper:
                 key=condition.field,
                 range=models.Range(**{ranges[condition.operator]: condition.value}),
             )
-        if condition.operator in {FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN}:
-            matcher = (
-                models.MatchValue(value=condition.value)
-                if condition.operator == FilterOperator.NOT_EQUALS
-                else models.MatchAny(any=condition.value)
-            )
+        if condition.operator == FilterOperator.NOT_IN:
             return models.Filter(
-                must_not=[models.FieldCondition(key=condition.field, match=matcher)]
+                must_not=[
+                    models.FieldCondition(
+                        key=condition.field, match=models.MatchAny(any=condition.value)
+                    )
+                ]
             )
         raise ValueError(f"unsupported Qdrant filter operator {condition.operator}")
+
+    @classmethod
+    def _equals(cls, condition: VectorFilterCondition, models: SdkModels) -> SdkValue:
+        """Match the one value of a condition, a number as the range that holds only it.
+
+        An exact match compares whole numbers only. It never finds the whole number 5 in a
+        field that stores decimals, as source fields do, and it cannot carry a decimal.
+        """
+        value = condition.value
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return models.FieldCondition(
+                key=condition.field, range=models.Range(gte=value, lte=value)
+            )
+        return models.FieldCondition(key=condition.field, match=models.MatchValue(value=value))
 
     @classmethod
     def normalize_score(cls, raw: float, distance: VectorDistance) -> float:
