@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Callable
 from harborrag_core.contracts.errors import HarborConnectionError
 from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.memory.access import MemoryAccess
-from harborrag_runtime.memory.messages import caller_scope_fingerprint
+from harborrag_runtime.memory.messages import AnswerReader, DocumentLookup
 
 from ..memory import ConversationSessionService
 from ..schemas import AppResponse
@@ -20,7 +20,7 @@ from .completion_request import (
     chat_options,
 )
 from .options import ChatExecutionOptions
-from .replay import CompletionAttempt
+from .replay import CompletionAttempt, check_replay
 from .service import ChatApplicationService
 
 
@@ -29,6 +29,7 @@ class ChatClientMixin:
 
     _chat: ChatApplicationService
     _sessions: ConversationSessionService
+    _document_lookup: DocumentLookup
 
     async def create_chat_session(  # noqa: PLR0913 - one component of the new session per argument
         self,
@@ -115,7 +116,8 @@ class ChatClientMixin:
 
         Every refusal of the request comes before the key is claimed and before any model
         call. A repeated ``replay.key`` with the same body, from a caller whose scope is still
-        the same, returns the stored completion without a model call.
+        the same and who can still read every document the answer cites, returns the stored
+        completion without a model call.
 
         Args:
             request: The question and its narrowing.
@@ -132,21 +134,25 @@ class ChatClientMixin:
         Raises:
             ModeUnavailableError: ``request.mode`` is ``advanced`` or ``auto``.
             HarborValidationError: ``request.filters`` cannot be applied, or the key was
-                used with another body or by the caller with other grants.
+                used with another body or by the caller with other grants, or its stored
+                answer cites a document the caller can no longer read.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
             CompletionInProgressError: The first request with the key is still being answered.
             HarborConflictError: The first request with the key failed.
             HarborConnectionError: The turn ended without its answer.
         """
         options = chat_options(request, user_id=caller.user_id, access=caller.access)
+        reader = AnswerReader.for_caller(caller.access, caller.tenant_id, self._document_lookup)
         attempt = CompletionAttempt(
             self._sessions,
             caller.tenant_id,
             caller.user_id or caller.principal_id,
             replay.key,
-            replay.claim_hash(caller_scope_fingerprint(caller.access, caller.tenant_id)),
+            replay.claim_hash(reader.fingerprint),
         )
         stored = await attempt.claim()
         if stored is not None:
+            await check_replay(stored, reader)
             return CompletionOutcome(stored, replayed=True)
         completion = await attempt.settle(
             self._chat.answer(

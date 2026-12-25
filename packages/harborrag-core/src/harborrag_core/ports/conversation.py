@@ -115,6 +115,8 @@ class ConversationTurn:
     assistant_content: str
     access_fingerprint: str | None = None
     """The answer's ``ConversationMessage.access_fingerprint``; ``None`` before access control."""
+    citations_json: str | None = None
+    """The answer's ``ConversationMessage.citations_json``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +134,12 @@ class ConversationMessage:
     created_at: datetime
     token_count: int | None = None
     citations_json: str | None = None
+    """The assistant answer's citations, a JSON list that is empty when it cites nothing.
+
+    A reader who cannot read one of the cited documents now gets the answer redacted.
+    ``None`` on user messages. An answer without the list cannot be checked, so it always
+    reads redacted.
+    """
     partial: bool = False
     """True when the stored text is only what a stream delivered before it ended.
 
@@ -171,7 +179,8 @@ def turns_from_messages(messages: Iterable[ConversationMessage]) -> tuple[Conver
     Partial and blank answers are skipped, as are system messages; a user
     message with no completed assistant reply yet (or displaced by a later
     user message) does not form a turn, and an assistant message without a
-    preceding user message is ignored. Each turn keeps its answer's access fingerprint.
+    preceding user message is ignored. Each turn keeps its answer's access fingerprint and
+    citations.
     """
     turns: list[ConversationTurn] = []
     pending_user: str | None = None
@@ -182,7 +191,12 @@ def turns_from_messages(messages: Iterable[ConversationMessage]) -> tuple[Conver
             )
         elif pending_user is not None and is_complete_reply(message):
             turns.append(
-                ConversationTurn(pending_user, message.content, message.access_fingerprint)
+                ConversationTurn(
+                    pending_user,
+                    message.content,
+                    message.access_fingerprint,
+                    message.citations_json,
+                )
             )
             pending_user = None
     return tuple(turns)

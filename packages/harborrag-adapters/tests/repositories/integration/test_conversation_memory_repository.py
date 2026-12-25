@@ -308,3 +308,24 @@ def test_migration_0026_backfills_legacy_pairs_as_messages(tmp_path: Path) -> No
         assert "conversation_messages" not in tables
     finally:
         sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.whitebox
+async def test_an_appended_turn_keeps_its_answers_fingerprint_and_citations(tmp_path: Path) -> None:
+    """A turn reads back as it was appended, with what decides who may read its answer."""
+    dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
+    run_migrations(dsn)
+    engine = create_control_plane_engine(dsn)
+    repo = SqlConversationMemoryRepository(create_session_factory(engine))
+    identity = ConversationIdentity("ACME", "principal-1", "session-1", "user-1")
+    turn = ConversationTurn(
+        "question", "answer", "a1" * 32, citations_json='[{"document_id": "document-1"}]'
+    )
+    try:
+        await repo.create(identity)
+        await repo.append(identity, turn)
+
+        assert await repo.recent(identity) == (turn,)
+    finally:
+        await engine.dispose()

@@ -89,8 +89,8 @@ A citation's `snippet` is source text: render it as text, not raw HTML.
 Pass `idempotencyKey` in the request options; it is sent as `Idempotency-Key`. A retry
 with the same key and body within 24 hours returns the stored answer without a second
 model call, even when `stream` differs, as long as the key may still read the same part of
-the tenant. Use a new key for each new turn; when a key must
-be replaced after a failure is in
+the tenant and every document the answer cites. Use a new key for each new turn; when a key
+must be replaced after a failure is in
 [Retry without duplicates](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/limits.md#retry-without-duplicates).
 
 ## Stream an answer
@@ -163,9 +163,9 @@ const history = await api.getSessionHistory(session.session_id, { limit: 50 }, {
   not exist, or that the key's grants do not reach, throws `HarborApiRequestError` with
   status `404`.
 - **Redacted answers:** each message has `redacted`. An answer made under other access
-  than the key has in the tenant now, or stored before 2.1.0, comes back with
-  `redacted: true`, an empty `content` and no `citations`. The user's own questions are
-  never redacted.
+  than the key has in the tenant now, one that cites a document the key can no longer read,
+  and one stored before 2.1.0 come back with `redacted: true`, an empty `content` and no
+  `citations`. The user's own questions are never redacted.
 - **Pages:** `listSessions` returns the caller's sessions, newest activity first;
   `getSessionHistory` returns a session's messages, newest first. Both answer
   `{"items", "next_cursor"}`; pass `next_cursor` as `cursor` for the next page, and stop

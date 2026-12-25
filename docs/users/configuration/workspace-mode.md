@@ -179,7 +179,8 @@ sources the key's grants cover. Chat sessions and `Idempotency-Key`
 replay belong to the caller, not the key, so a person's other keys reach the same
 sessions. A key moved from an earlier release keeps its old owner, such as `user-alex`,
 so it still reaches the sessions it started. Reading a session's messages redacts each
-answer made under other access than the key has in the tenant now.
+answer made under other access than the key has in the tenant now, and each one that cites
+a document the key can no longer read.
 
 Order of failure: a missing, invalid, expired or revoked key returns `401`; an invalid
 tenant shape returns `422`; a target outside the grants returns `404`, hiding whether it
@@ -318,7 +319,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `400 tenant_required` | The key's grants span every tenant; send `X-Tenant-Id` or `?tenant_id=`. |
 | API returns `401` | Check that the `Authorization: Bearer <key>` header is present and the key is neither expired nor revoked. `harborrag auth keys list` shows its state. |
 | API returns `403 forbidden` | The key's role is too low for the route; a grant with a higher role is needed. |
-| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, or they were stored before 2.1.0. Ask again to get an answer under the key's current access; see [Redacted answers](../chat/memory.md#redacted-answers). |
+| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, a document they cite was removed, or they were stored before 2.1.0. Ask again to get an answer from what the key may read now; see [Redacted answers](../chat/memory.md#redacted-answers). |
 | API returns `404` for a known item | The item is outside the key's grants, or in another tenant; check the key's tenant and grants with `GET /v1/me`. |
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |

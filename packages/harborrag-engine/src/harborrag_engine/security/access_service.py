@@ -6,7 +6,7 @@ process; ``forget_key`` drops a key from this process's cache at once. A rejecte
 remembered for a few seconds, and keys not verified lately share a few store reads, so a
 flood of bad keys cannot keep the store from everyone else. Nothing here logs or reports
 the key or its hash. Search results are re-checked against the permission store before
-anything else sees them.
+anything else sees them, and so are the documents a stored answer cites.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -396,6 +396,33 @@ class AccessService:
             else:
                 dropped[reason] += 1
         return FinalCheck(kept=tuple(kept), dropped=MappingProxyType(dict(dropped)))
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return which of the documents ``scope`` may read now.
+
+        It decides on text made from the documents earlier, such as a stored answer, so any
+        ACTIVE version will do. A document that is unknown, outside the scope or without an
+        ACTIVE version is left out. Makes one lookup, and none when no document is named.
+
+        Args:
+            scope: Everything the caller may read, from a ``CallerAccess`` taken fresh from
+                ``context_for_key`` for this request.
+            document_ids: Documents to look up.
+
+        Returns:
+            The readable ones among ``document_ids``.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        facts = await self._reader.document_facts(document_ids)
+        return frozenset(
+            document_id
+            for document_id, document in facts.items()
+            if document.active_version_id is not None and in_scope(scope, document.labels)
+        )
 
     def forget_key(self, key_id: ApiKeyId) -> None:
         """Drop every cached context of a key, for example after it is revoked here.

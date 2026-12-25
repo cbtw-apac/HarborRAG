@@ -170,6 +170,10 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         """Add or replace a document, so ``document_facts`` can disagree with a store."""
         self._documents[facts.document_id] = facts
 
+    def remove_document(self, document_id: DocumentId) -> None:
+        """Remove a document's row, as a purge of its connection does."""
+        del self._documents[document_id]
+
     def revoke_grant(self, group_name: str, source_key: str) -> None:
         """Remove the grants a group holds on one source.
 

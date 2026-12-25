@@ -38,10 +38,10 @@ It leaves out:
 
 - Unanswered user messages and assistant messages without a question.
 - Partial or empty answers.
-- Exchanges whose answer the history would show redacted to the asking key: those made
-  under other access than the key has in the tenant now, and every one stored before
-  2.1.0. The question is left out with its answer. The classic-mode scope check reads the same three exchanges and sends
-  each such answer empty. See [Redacted answers](#redacted-answers).
+- Exchanges whose answer the history would show redacted to the asking key; see
+  [Redacted answers](#redacted-answers). The question is left out with its answer. The
+  classic-mode scope check reads the same three exchanges and sends each such answer
+  empty.
 
 The model's context budget may keep fewer exchanges. If history cannot be read,
 the turn continues with an empty window and the log records identifiers, never
@@ -112,14 +112,24 @@ Both lists answer `{"items": [...], "next_cursor": null}`:
 
 Each answer is stored with a fingerprint of the part of the tenant the asking key could
 read. The history shows an answer whole only to a key whose access in the tenant has
-the same fingerprint now. Any other answer comes back with `content: ""`,
-`citations: []` and `redacted: true`:
+the same fingerprint now, and which can still read every document the answer cites. Any
+other answer comes back with `content: ""`, `citations: []` and `redacted: true`:
 
 - An answer stored before 2.1.0 has no fingerprint, so it always comes back redacted.
 - Any change to what the key may read in the tenant redacts the answers made before it,
   a widened grant included. Answers made after the change show whole.
 - A grant change reaches the history within the access cache time,
   `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, at most 60 seconds.
+- An answer that cites a document HarborRAG no longer serves comes back redacted to every
+  key, a tenant-wide one included. That is so once the document's connection or project
+  has been removed, with or without `purge=true`, or an ingestion has retired the document
+  because its source no longer has it. The answer shows again once the same connection
+  ingests the document again. A document that is only updated redacts nothing.
+- Only the documents an answer cites count. An answer that repeats text of a removed
+  document without citing it stays readable, for example a later answer in the same
+  session that built on an earlier one.
+- Redacting hides an answer and does not delete it. To delete the stored text, erase the
+  user's history; see [Erase a user's history](#erase-a-users-history).
 - A redacted answer keeps its `message_id`, `mode` and `trace_id`. Your own questions
   are never redacted.
 - A new turn in the session does not send a redacted answer to the model either; see

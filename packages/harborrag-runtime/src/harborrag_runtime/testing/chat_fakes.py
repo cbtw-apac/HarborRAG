@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -25,9 +25,9 @@ from harborrag_core.models.chat import (
 )
 from harborrag_core.models.chat.enums import FinishReason, StreamEventType
 from harborrag_core.ports.usage import ModelUsageRecord, ModelUsageTotals
-from harborrag_core.schemas.ids import ApiKeyId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GrantId, GroupId, TenantId, UserId
 from harborrag_core.security.access_rules import scope_for
-from harborrag_core.security.context import AccessContext
+from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import (
     Caller,
     CallerAccess,
@@ -237,8 +237,8 @@ class FakeRetrievalFacade:
 
     ``check_request`` gives the caller its grants' scope in the request's tenant and skips
     the lookups that narrow to named projects and sources, so a named item outside the
-    grants is never refused here. ACL tests use the real facade of
-    ``CanarySearchWorld.runtime`` instead.
+    grants is never refused here. ``readable_documents`` finds every document readable. ACL
+    tests use the real facade of ``CanarySearchWorld.runtime`` instead.
 
     Args:
         results: Results every search returns.
@@ -264,6 +264,13 @@ class FakeRetrievalFacade:
             tenant_id=tenant,
             scope=scope_for(caller.grants, tenant),
         )
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return every document asked about."""
+        del scope
+        return frozenset(document_ids)
 
     async def search(self, request: object) -> RetrievalResponse:
         """Remember the request and return the scripted retrieval response."""

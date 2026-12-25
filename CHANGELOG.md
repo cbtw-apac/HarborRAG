@@ -104,6 +104,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - **Breaking.** Chat from the command line reads the whole tenant it acts in, and outside development it needs the read-only access database login. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - Runs started with a personal key record its user; with a service key they record the key's group. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- **Breaking.** A stored chat answer is no longer shown, sent to the model or returned to a retry once a document it cites was removed or left your key's access. [#268](https://github.com/cbtw-apac/HarborRAG/pull/268)
 - **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 - Reading a passage by its ID returns the same fields as a search hit. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
@@ -123,6 +124,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - **Breaking.** `ProjectRepositoryPort` gains `has_any`, which tells whether any project is stored. Custom implementations must add it. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - **Breaking.** `PendingEffectRepositoryPort.list_pending` takes an `after` cursor. Custom implementations must add it. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
+- **Breaking.** `ConversationTurn` carries the citations of its answer. Custom conversation stores must return them. [#268](https://github.com/cbtw-apac/HarborRAG/pull/268)
 - **Breaking.** The Python SDK's access context and scope refuse a tenant ID that a tenant record would refuse, such as the wildcard or one with whitespace. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-engine

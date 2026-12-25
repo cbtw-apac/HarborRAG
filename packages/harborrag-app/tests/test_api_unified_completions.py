@@ -144,6 +144,9 @@ class _RetrievalOutage:
     async def check_request(self, caller: object, request: object) -> object:
         return await self.healthy.check_request(caller, request)  # type: ignore[attr-defined]
 
+    async def readable_documents(self, scope: object, document_ids: object) -> object:
+        return await self.healthy.readable_documents(scope, document_ids)  # type: ignore[attr-defined]
+
     async def search(self, request: object) -> object:
         if self.outages:
             self.outages -= 1

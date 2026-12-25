@@ -7,6 +7,7 @@ resources, so it lives here rather than as private helpers on AppService.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from harborrag_core.invariants import HarborInvariantError
@@ -20,6 +21,8 @@ from .tenant_models import tenant_model_sources
 
 if TYPE_CHECKING:
     from harborrag_core.ports.events import EventBusPort
+    from harborrag_core.schemas.ids import DocumentId
+    from harborrag_core.security.context import AccessScope
     from harborrag_engine.security import AccessService
 
     from ..control_plane.schedule_models import ScheduleTimers
@@ -119,6 +122,28 @@ class AppResources:
             if self._tenant_models is not None:
                 self._retrieval_runtime.configure_tenant_models(self._tenant_models)
         return self._retrieval_runtime
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return which of the documents ``scope`` may read now.
+
+        A lent access service answers alone, so reading stored answers needs no search
+        store. Without one the SDK's retrieval answers, which opens them all.
+
+        Args:
+            scope: Everything the caller may read, from the key check of this request.
+            document_ids: Documents to look up.
+
+        Returns:
+            The readable ones among ``document_ids``.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        if self._access is not None:
+            return await self._access.readable_documents(scope, document_ids)
+        return await self.runtime_sdk().retrieval.readable_documents(scope, document_ids)
 
     async def task_registry(self) -> TaskRegistry:
         """Return the task registry, connecting on first use."""

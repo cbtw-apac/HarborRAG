@@ -373,6 +373,11 @@ A retry of an ingestion from before the delete can fail, because the settings sa
 are gone. Start a new ingestion of the revived connection instead: it indexes every document
 again, the failed ones included.
 
+Once a removal has run, with or without `purge=true`, stored chat answers that cite the
+connection's documents come back redacted, and no later turn sends them to the model. The
+answers themselves stay stored; see
+[Redacted answers](chat/memory.md#redacted-answers).
+
 A purge leaves the files that the connection's ingestions stored in the object store: the
 documents as they were fetched, and the text and chunks made from them. The retention
 sweep finds such files through the Postgres history, so after a purge it no longer

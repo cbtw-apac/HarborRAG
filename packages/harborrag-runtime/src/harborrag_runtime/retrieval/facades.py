@@ -6,7 +6,7 @@ Each façade turns a transport-independent reader request into one
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Protocol
 
@@ -36,7 +36,8 @@ from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCo
 from harborrag_engine.retrieval.access_guards import refuse_graph_search
 
 if TYPE_CHECKING:
-    from harborrag_core.security.context import AccessContext
+    from harborrag_core.schemas.ids import DocumentId
+    from harborrag_core.security.context import AccessContext, AccessScope
     from harborrag_core.security.grants import CallerAccess
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
     from harborrag_engine.security.access_service import AccessRequest
@@ -121,6 +122,29 @@ class RetrievalFacade:
         """
         service = await self._owner._retrieval_service()
         return await service.access_service.check_request(caller, request)
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return which of the documents ``scope`` may read now.
+
+        A document that was removed, that left the scope or that has no ACTIVE version is
+        left out. Without a document to look up, no store is opened.
+
+        Args:
+            scope: Everything the caller may read, from the key check of this request.
+            document_ids: Documents to look up.
+
+        Returns:
+            The readable ones among ``document_ids``.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        if not document_ids:
+            return frozenset()
+        service = await self._owner._retrieval_service()
+        return await service.access_service.readable_documents(scope, document_ids)
 
 
 class GraphFacade:
