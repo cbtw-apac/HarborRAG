@@ -137,6 +137,25 @@ def test_transform_appends_comments_heading_and_strips_html_from_comment_bodies(
     assert comment_elements[1].metadata["comment_kind"] == "INLINE_COMMENT"
 
 
+def test_transform_keeps_the_code_of_a_comment_apart_from_its_language():
+    transform = ConfluenceDocumentTransform()
+    comments = [
+        {
+            "id": "c1",
+            "body": (
+                '<p>Try</p><ac:structured-macro ac:name="code">'
+                '<ac:parameter ac:name="language">bash</ac:parameter>'
+                "<ac:plain-text-body><![CDATA[make install && make check]]></ac:plain-text-body>"
+                "</ac:structured-macro><p>instead</p>"
+            ),
+        }
+    ]
+
+    result = transform.transform(_raw_document(comments=comments), _parsed_document(), _document())
+
+    assert result.content[-1].content == "Try bash make install && make check instead"
+
+
 def test_transform_skips_comments_missing_an_id_or_body():
     transform = ConfluenceDocumentTransform()
     comments = [

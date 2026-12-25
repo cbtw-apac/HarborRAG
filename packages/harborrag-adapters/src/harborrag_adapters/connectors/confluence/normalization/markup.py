@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 from .errors import ConfluenceNormalizationError
+from .macros import normalize_macro_key
 from .nodes import ConfluenceNode
 
 _TAG_KINDS = {
@@ -27,6 +28,21 @@ _TAG_KINDS = {
     "ac:plain-text-body": "group",
 }
 _VOID_TAGS = frozenset({"br", "hr", "img", "meta", "link", "input", "ri:attachment", "ri:page"})
+_CODE_MACROS = frozenset({"code", "noformat"})
+_CDATA_PREFIX = "CDATA["
+
+
+class StorageTextParser(HTMLParser):
+    """HTML parser that reads the CDATA sections of storage format as text.
+
+    Confluence keeps the text of code blocks and of some links in CDATA, which
+    ``HTMLParser`` drops by default.
+    """
+
+    def unknown_decl(self, data: str) -> None:
+        """Pass the content of a CDATA section to ``handle_data``."""
+        if data.startswith(_CDATA_PREFIX):
+            self.handle_data(data.removeprefix(_CDATA_PREFIX))
 
 
 @dataclass(slots=True)
@@ -38,7 +54,7 @@ class _MutableNode:
     children: list[_MutableNode] = field(default_factory=list)
 
 
-class _TreeParser(HTMLParser):
+class _TreeParser(StorageTextParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.root = _MutableNode("document", {}, (0,))
@@ -95,6 +111,12 @@ class ConfluenceMarkupParser:
             or value.attributes.get("ac:macro-id")
             or f"markup:{'.'.join(str(part) for part in value.path)}"
         )
+        if self._is_code_macro(value):
+            return ConfluenceNode(
+                kind="code_block",
+                source_id=source_id,
+                text=self._plain_text_body(value),
+            )
         children = tuple(self._node(child) for child in value.children)
         kind = self._kind(value)
         if tag.startswith("h") and len(tag) == 2 and tag[1].isdigit():
@@ -135,6 +157,20 @@ class ConfluenceMarkupParser:
         if "confluence-information-macro" in classes or "panel" in classes:
             return "panel"
         return _TAG_KINDS.get(tag, "group")
+
+    @staticmethod
+    def _is_code_macro(value: _MutableNode) -> bool:
+        name = value.attributes.get("ac:name", "")
+        return value.tag == "ac:structured-macro" and normalize_macro_key(name) in _CODE_MACROS
+
+    @staticmethod
+    def _plain_text_body(value: _MutableNode) -> str:
+        return "".join(
+            text
+            for child in value.children
+            if child.tag == "ac:plain-text-body"
+            for text in child.text
+        )
 
     @staticmethod
     def _macro_parameters(value: _MutableNode) -> dict[str, str]:

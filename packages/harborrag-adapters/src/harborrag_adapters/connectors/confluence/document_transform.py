@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from html.parser import HTMLParser
 
 from harborrag_core.domain import (
     Document,
@@ -15,6 +14,7 @@ from harborrag_core.domain import (
 )
 
 from .normalization import ConfluencePageNormalizer
+from .normalization.markup import StorageTextParser
 
 
 class ConfluenceDocumentTransform:
@@ -167,9 +167,10 @@ class ConfluenceDocumentTransform:
         return list(relations.values())
 
 
-class _VisibleTextParser(HTMLParser):
+class _VisibleTextParser(StorageTextParser):
     _BLOCK_TAGS = frozenset(
         {
+            "ac:plain-text-body",
             "blockquote",
             "br",
             "div",
