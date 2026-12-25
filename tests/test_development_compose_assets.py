@@ -396,7 +396,7 @@ def test_local_source_mount_is_read_only_and_never_creates_a_directory(
     (mount,) = [volume for volume in base["volumes"] if isinstance(volume, dict)]
     assert mount["type"] == "bind"
     assert mount["source"] == "${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}"
-    assert mount["target"] == "${HARBORRAG_LOCAL_SOURCE_TARGET:-/data/sources}"
+    assert mount["target"] == "/data/${HARBORRAG_LOCAL_SOURCE_NAME:-sources}"
     assert mount["read_only"] is True
     assert mount["bind"]["create_host_path"] is False
 

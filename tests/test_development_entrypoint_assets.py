@@ -854,8 +854,8 @@ printf '%s\n' "$PWD/notes"
 case " $* " in
   *" config --services "*) printf 'api\n' ;;
   *" up "*)
-    printf '%s source_dir=%s target=%s\n' "$*" \
-      "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_TARGET" >> docker.log
+    printf '%s source_dir=%s name=%s\n' "$*" \
+      "$HARBORRAG_LOCAL_SOURCE_DIR" "$HARBORRAG_LOCAL_SOURCE_NAME" >> docker.log
     ;;
 esac
 """,
@@ -868,7 +868,7 @@ esac
         env={
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "HARBORRAG_LOCAL_SOURCE_DIR": str(tmp_path / "stale"),
-            "HARBORRAG_LOCAL_SOURCE_TARGET": "/data/stale",
+            "HARBORRAG_LOCAL_SOURCE_NAME": "stale",
         },
         capture_output=True,
         check=False,
@@ -883,9 +883,9 @@ esac
     assert "docker-compose.temporal.gpu.yml" in worker
     # Without a folder the fallback must stay out of /data/sources, where it would be scanned.
     expected_dir = str(tmp_path / expected_folder) if expected_folder else ""
-    expected_target = "/data/sources" if expected_folder else "/data/local-source-missing"
+    expected_name = "sources" if expected_folder else "local-source-missing"
     for call in (api, worker):
-        assert call.endswith(f"source_dir={expected_dir} target={expected_target}")
+        assert call.endswith(f"source_dir={expected_dir} name={expected_name}")
     if warning:
         assert warning in result.stderr
         assert "Nothing is mounted" in result.stderr

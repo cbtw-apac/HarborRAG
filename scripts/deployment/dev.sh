@@ -18,7 +18,7 @@ TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-tem
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
 # Only resolve_local_source_dir may choose the local source mount.
-unset HARBORRAG_LOCAL_SOURCE_DIR HARBORRAG_LOCAL_SOURCE_TARGET
+unset HARBORRAG_LOCAL_SOURCE_DIR HARBORRAG_LOCAL_SOURCE_NAME
 
 usage() {
     cat <<'EOF'
@@ -245,11 +245,12 @@ api_compose() {
 # A missing or wrong LOCAL_SOURCE_PATH only warns. The Compose fallback folder then goes to
 # a path nothing reads, so /data/sources does not exist, the local-file connector fails to
 # build, and the other connectors still run. An empty folder at /data/sources would be unsafe:
-# an image built before the empty-root check would scan zero files and retire the documents
-# ingested earlier.
+# an image built before the empty-root check would scan zero files, and two such runs in a row
+# retire the documents ingested earlier. The name is not a path, because Git Bash rewrites
+# values that look like one.
 resolve_local_source_dir() {
     unset HARBORRAG_LOCAL_SOURCE_DIR
-    export HARBORRAG_LOCAL_SOURCE_TARGET=/data/local-source-missing
+    export HARBORRAG_LOCAL_SOURCE_NAME=local-source-missing
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
     local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
@@ -283,7 +284,7 @@ resolve_local_source_dir() {
         return 0
     fi
     export HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
-    export HARBORRAG_LOCAL_SOURCE_TARGET=/data/sources
+    export HARBORRAG_LOCAL_SOURCE_NAME=sources
 }
 
 prepare_worker_mount() {

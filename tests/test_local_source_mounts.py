@@ -85,7 +85,7 @@ def test_local_source_mount_lifecycle(
     note = source / "note.md"
     note.write_text("Integration test", encoding="utf-8")
 
-    def discover(target: str = "/data/sources") -> subprocess.CompletedProcess[str]:
+    def discover(name: str = "sources") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 "docker",
@@ -109,7 +109,7 @@ def test_local_source_mount_lifecycle(
             env={
                 **os.environ,
                 "HARBORRAG_LOCAL_SOURCE_DIR": str(source),
-                "HARBORRAG_LOCAL_SOURCE_TARGET": target,
+                "HARBORRAG_LOCAL_SOURCE_NAME": name,
             },
             capture_output=True,
             text=True,
@@ -122,7 +122,7 @@ def test_local_source_mount_lifecycle(
     assert mounted.stdout.splitlines() == ["1", "True"]
 
     # dev.sh moves the target when the configured folder is missing.
-    unmounted = discover("/data/local-source-missing")
+    unmounted = discover("local-source-missing")
     assert unmounted.returncode != 0
     assert "ConnectorConfigurationError" in unmounted.stderr
     if runtime == "image":

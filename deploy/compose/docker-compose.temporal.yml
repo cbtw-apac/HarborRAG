@@ -259,7 +259,7 @@ services:
       # only the local connector fails. The docs/ fallback serves a hand-run compose.
       - type: bind
         source: ${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}
-        target: ${HARBORRAG_LOCAL_SOURCE_TARGET:-/data/sources}
+        target: /data/${HARBORRAG_LOCAL_SOURCE_NAME:-sources}
         read_only: true
         bind:
           # A vanished source must never become a successful empty scan.
