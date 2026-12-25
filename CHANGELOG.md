@@ -35,6 +35,10 @@ server, and give each deployment its own Temporal namespace.
 
 ### Changed
 
+#### Deployment
+
+- **Breaking.** `dev.sh` skips the local source mount when the configured folder is missing or unset. Existing checkouts that relied on the fallback need `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. New checkouts set it explicitly. The local connector refuses to scan an empty mounted root. See the [upgrade steps](docs/users/upgrading/2.0.1.md#1-before-you-upgrade). [#200](https://github.com/cbtw-apac/HarborRAG/pull/200)
+
 #### harborrag-app
 
 - **Breaking.** Configure PDF parsing, page limits and OCR in the shared parser catalog. See the [upgrade steps](docs/users/upgrading/2.0.1.md#parser-settings) for existing settings and runs. [#208](https://github.com/cbtw-apac/HarborRAG/pull/208)
