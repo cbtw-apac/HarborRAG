@@ -23,7 +23,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_core.models.errors import HarborChatError
+from harborrag_core.models.errors import HarborModelError
 from harborrag_core.ports.control_plane import ProjectRepositoryPort
 from harborrag_core.ports.conversation import (
     ConversationHistoryRepository,
@@ -77,7 +77,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.runtime.application.chat.service")
 
-_MODEL_FAILURES = (HarborChatError, HarborConnectionError, HarborUnavailableError)
+_MODEL_FAILURES = (HarborModelError, HarborConnectionError, HarborUnavailableError)
 _CALLER_FAILURES = (
     HarborValidationError,
     HarborNotFoundError,

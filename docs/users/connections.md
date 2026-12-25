@@ -79,6 +79,10 @@ through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
 [Upgrading](upgrading/README.md).
 
+An entry with a `project_id` goes to that project instead. The import keeps the ID as
+written, even one that `PUT /v1/admin/projects/{project_id}` refuses, such as `Team.A`.
+You can list, read and delete such a project, but not rename it.
+
 ## Before you start
 
 - The API's address. On the local stack it is `http://127.0.0.1:8000`; the examples
@@ -348,7 +352,7 @@ project-scoped ingestor or admin gets `403 forbidden` for now.
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
 | `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets and the settings saved for its ingestions are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself, but not its files in the object store. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. While a cleanup of the connection's documents keeps failing, the connection stays `deleting`; see [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting). |
-| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. A `project_id` that a search's `project_ids` would refuse, such as one over 128 characters, answers `422 validation_error`. |
+| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. |
 
 A connection deleted without `purge=true` keeps its source row with the status
 `deleted`, because its documents in Postgres still name that source. The row is hidden
@@ -555,6 +559,9 @@ after `run.completed`.
   expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
   read, one `error` event `{"code", "message"}` ends the stream, with the code the same
   call would get now, such as `unauthenticated`.
+- When the run's events can no longer be read, for example because Postgres went down, one
+  `error` event ends the stream too, such as `dependency_unavailable`. Reconnect with
+  `Last-Event-ID` to continue after the last event you got.
 - A run that ended gets its `run.completed` when a watcher reads it, once, even if no
   event was sent live. Reconnecting to an ended run with nothing stored after
   `Last-Event-ID` answers `204`, so a browser `EventSource` stops reconnecting.
@@ -817,6 +824,11 @@ Errors use `{"error": {"code", "message", "details", "trace_id"}}`. A
 `credentials.<name>`, `config.<name>` or `advanced.<name>`. The CLI prints the same
 envelope on stderr with `-o json`, and exits with the code its
 [status maps to](cli-reference/README.md#read-errors-and-exit-codes).
+
+An ID in an admin path, filter or body is `422 validation_error` when it is empty, holds a
+control character or is longer than 128 characters (192 for a `connection_ref`). To list
+everything, leave a filter out instead of sending it empty. A name or description may hold
+any character except NUL.
 
 ## Removed routes
 

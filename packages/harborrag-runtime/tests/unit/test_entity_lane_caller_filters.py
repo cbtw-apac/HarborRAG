@@ -21,7 +21,7 @@ from harborrag_engine.retrieval.service.entity_summary import (
     split_facet_filters,
 )
 from harborrag_engine.retrieval.service.source_fields import SourceFieldTrace
-from harborrag_runtime.retrieval.facades import _build_vector_filter
+from harborrag_runtime.retrieval.facades import build_vector_filter
 
 pytestmark = pytest.mark.unit
 
@@ -125,7 +125,7 @@ async def test_selection_keeps_only_entity_evidence_the_fields_trace_allows() ->
 def test_retrieve_folds_facet_values_like_find_entities() -> None:
     """Facet values in a retrieval filter are case-folded as ``find_entities`` folds them."""
     facet, rest = split_facet_filters(
-        _build_vector_filter({"facet.stage": "Round 2", "facet.skills": ["Java ", "K8s"]})
+        build_vector_filter({"facet.stage": "Round 2", "facet.skills": ["Java ", "K8s"]})
     )
     by_field = {condition.field: condition.value for condition in facet.must}
     assert by_field["facet.stage"] == facet_filter_from_mapping({"stage": "Round 2"}).must[0].value
@@ -204,7 +204,7 @@ async def test_retrieve_hands_the_entity_lane_the_rest_of_the_callers_filter() -
         "question",
         tenant_id="tenant-1",
         options=RetrievalOptions(
-            filters=_build_vector_filter({"source_scope_id": "HR-2025", "facet.stage": "Round 2"})
+            filters=build_vector_filter({"source_scope_id": "HR-2025", "facet.stage": "Round 2"})
         ),
         access=reader_access(),
     )

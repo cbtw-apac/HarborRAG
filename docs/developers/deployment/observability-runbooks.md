@@ -220,7 +220,7 @@ tool that is not served counts as `unknown` and is audited. It writes a record, 
   its `tenant_id`.
 - A request cancelled before its key was checked, because it says nothing about access or
   about the permission store. One cancelled later, during its access check, is recorded as
-  `unavailable`.
+  `unavailable`, and so is one whose access check fails with an unexpected error.
 
 The `reason` label of `harborrag_mcp_auth_failures_total` tells its refusals apart:
 

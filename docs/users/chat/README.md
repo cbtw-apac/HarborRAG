@@ -191,7 +191,7 @@ the same pipeline.
 | `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body, or after what the key may read has changed |
 | `429` | `rate_limited` | A rate or concurrency limit refused the request; see [Request rates and concurrency](limits.md#request-rates-and-concurrency) |
 | `503` | `llm_unavailable` | No chat model is configured, the provider is down, or it answered nothing; nothing is stored |
-| `503` | `dependency_unavailable` | A store or retrieval is down; `details.dependency` names it when known. If the answer was generated but could not be stored, nothing is returned or stored |
+| `503` | `dependency_unavailable` | A store, or the embedding or rerank model that retrieval calls, is down; `details.dependency` names a store when known. If the answer was generated but could not be stored, nothing is returned or stored |
 | `504` | `deadline_exceeded` | The completion ran past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS`; see [Deadlines](limits.md#deadlines) |
 
 A completion in a busy session is refused at once rather than queued.
@@ -210,11 +210,9 @@ is in [Retry without duplicates](limits.md#retry-without-duplicates).
 
 `filters` takes `{"and": [...]}` of conditions `{"field", "op", "value"}`:
 
-- `eq` or `in` on an indexed evidence field, such as `document_kind` or
-  `labels`;
-- `gt`, `gte`, `lt` or `lte` on a number field (`fields.<key>`); the evidence
-  fields above match exactly and take no range;
-- `source_scope_id` takes source scope IDs, never numbers;
+- `eq` or `in` on an indexed evidence field, such as `document_kind` or `labels`, with
+  strings only: a page ID is `"123456"`, never a number;
+- `eq`, `gt`, `gte`, `lt` or `lte` with a number on a number field (`fields.<key>`);
 - `connection` with `eq` or `in` and connection refs, which narrows like
   `connections`.
 

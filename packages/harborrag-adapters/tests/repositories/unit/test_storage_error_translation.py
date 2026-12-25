@@ -76,12 +76,15 @@ def _qdrant(error: Exception) -> QdrantVectorRepository:
 _QDRANT_CASES = [
     (ResponseHandlingException(httpx.ConnectError("refused")), HarborStorageConnectionError, True),
     (ResponseHandlingException(httpx.ReadTimeout("slow")), HarborStorageTimeoutError, True),
+    (_http(500), HarborStorageConnectionError, True),
     (_http(503), HarborStorageConnectionError, True),
     (_http(429), HarborStorageRateLimitError, True),
     (_http(400), HarborStorageValidationError, False),
     (_http(422), HarborStorageValidationError, False),
     (_grpc(grpc.StatusCode.RESOURCE_EXHAUSTED), HarborStorageRateLimitError, True),
     (_grpc(grpc.StatusCode.UNAVAILABLE), HarborStorageConnectionError, True),
+    (_grpc(grpc.StatusCode.INTERNAL), HarborStorageConnectionError, True),
+    (_grpc(grpc.StatusCode.UNKNOWN), HarborStorageConnectionError, True),
     (_grpc(grpc.StatusCode.DEADLINE_EXCEEDED), HarborStorageTimeoutError, True),
     (_grpc(grpc.StatusCode.INVALID_ARGUMENT), HarborStorageValidationError, False),
     (_http(401), HarborStorageCredentialsError, False),
@@ -126,9 +129,13 @@ async def test_qdrant_error_without_a_storage_meaning_passes_through(error: Exce
 
 
 def test_translated_outages_are_unavailable_errors() -> None:
-    """Translated outages and timeouts are unavailable errors, which callers retry."""
+    """Translated outages, timeouts and rate limits are unavailable errors, which callers retry.
+
+    Mutant killed: a rate limit without the outage base, which HTTP answers with a 500.
+    """
     assert issubclass(HarborStorageConnectionError, HarborUnavailableError)
     assert issubclass(HarborStorageTimeoutError, HarborUnavailableError)
+    assert issubclass(HarborStorageRateLimitError, HarborUnavailableError)
 
 
 def test_refused_credentials_are_unavailable_but_a_foreign_record_is_not() -> None:

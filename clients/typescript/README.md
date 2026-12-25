@@ -52,7 +52,8 @@ A running API returns `ok`. Every `/v1` route needs a HarborRAG key, so return o
   tenant, so `tenant` can only name that tenant, unless the key's grants span every tenant.
 - **Generic helpers:** `request(method, path, body?)` and its shortcuts `get`, `post`,
   `patch` and `delete` take the full route path, such as `/v1/admin/projects`, and no
-  request options. They read JSON responses. Use a separate streaming request for
+  request options. They return the parsed JSON body, or `undefined` when the API answers
+  `204`, for example after you revoke a key. Use a separate streaming request for
   ingestion events.
 - **Errors:** every non-2xx response throws `HarborApiRequestError`, with the HTTP
   `status` and the standard `envelope`

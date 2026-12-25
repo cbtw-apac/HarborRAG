@@ -435,6 +435,35 @@ async def test_a_cancelled_access_check_is_not_recorded_as_allowed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowed_before", [False, True], ids=["first_check", "narrower_check"])
+async def test_an_access_check_that_crashes_is_not_recorded_as_allowed(
+    store: InMemoryAccessStore,
+    telemetry: RecordingAccessTelemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    allowed_before: bool,
+) -> None:
+    """A check that ends in an unexpected error lets nothing through, so it is unavailable.
+
+    Kills: the crash left to the generic note, which records the caller noted before it, or
+    the wider check of the same request that passed, as ``allowed``.
+    """
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+
+    async def crashed(*_: object) -> None:
+        raise ValueError("a stored row the rules cannot read")
+
+    with pytest.raises(ValueError, match="cannot read"):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            if allowed_before:
+                await service.check_request(access, AccessRequest(Action.SEARCH))
+            monkeypatch.setattr(store, "locate", crashed)
+            await service.check_request(access, AccessRequest(Action.SEARCH, narrowing=ONE_PROJECT))
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.UNAVAILABLE]
+
+
+@pytest.mark.asyncio
 async def test_nothing_decided_is_unavailable(telemetry: RecordingAccessTelemetry) -> None:
     """Kills: ``allowed`` as the fallback when nothing was decided.
 

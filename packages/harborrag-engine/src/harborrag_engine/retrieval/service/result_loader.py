@@ -6,15 +6,14 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
-from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
-from harborrag_core.models.errors import HarborEmbedError
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
 from harborrag_core.security.citation_links import safe_citation_locator
 
 from .contracts import RetrievalPolicy
+from .errors import model_outage_as_unavailable
 from .payload import optional_text, section_path
 from .validation import required_text, required_text_values
 
@@ -42,6 +41,12 @@ class EvidenceResultLoader:
     async def dense_vector(self, query: str) -> tuple[float, ...]:
         """Embed ``query`` as a non-cacheable query vector.
 
+        Args:
+            query: The question to search for.
+
+        Returns:
+            The vector, with the policy's number of dimensions.
+
         Raises:
             HarborUnavailableError: The embedding model is down, slow or rate limited, so a
                 later try may succeed.
@@ -55,12 +60,8 @@ class EvidenceResultLoader:
             cacheable=False,
             sensitive=True,
         )
-        try:
+        with model_outage_as_unavailable("embedding"):
             response = await self._embed.aembed(request=request)
-        except HarborEmbedError as error:
-            if not error.retryable:
-                raise
-            raise HarborUnavailableError("the embedding model is unavailable") from error
         value = response.embeddings[0].value
         if not isinstance(value, tuple):
             raise ValueError("retrieval requires a float query embedding")
