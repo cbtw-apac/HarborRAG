@@ -265,7 +265,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             HarborAuthorizationUnavailableError: The permission store could not be
                 read for the final check; nothing is returned.
         """
-        validate_retrieval_request(query, tenant_id, top_k)
+        validate_retrieval_request(query, top_k)
         selected = options or RetrievalOptions()
         validate_evidence_filter(selected.filters)
         started = perf_counter()

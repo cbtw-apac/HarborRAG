@@ -235,6 +235,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Graph readers can see their own tenant's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - A graph label check that times out now says what it was reading. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
+- Filters on a number field find the passages that hold that number, whole or decimal. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
 
 #### harborrag-runtime
 
@@ -289,6 +290,8 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - An admin whose key is revoked during a change gets the usual `401` message. [#264](https://github.com/cbtw-apac/HarborRAG/pull/264)
 - The access log no longer counts a request cancelled before its key was checked as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - `labels verify` reports each unlabelled graph record once. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
+- A number sent for a text field, such as a page ID, is refused with a hint instead of finding nothing. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
+- Search and chat work for tenant IDs longer than 100 characters. [#263](https://github.com/cbtw-apac/HarborRAG/pull/263)
 
 #### harborrag-core
 
