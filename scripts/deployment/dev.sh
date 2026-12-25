@@ -18,6 +18,16 @@ TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-tem
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
 
+# Mount config/, which every checkout has, at a path nothing reads. /data/sources then does
+# not exist, so only the local-file connector fails. The name is not a path, because Git Bash
+# rewrites values that look like one.
+disable_local_source_mount() {
+    export HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/config"
+    export HARBORRAG_LOCAL_SOURCE_NAME=local-source-missing
+}
+# Only resolve_local_source_dir may turn the mount on; commands that skip it need no folder.
+disable_local_source_mount
+
 usage() {
     cat <<'EOF'
 Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
@@ -239,22 +249,47 @@ api_compose() {
 }
 
 # The API and the workers mount the same folder, so connection tests see what runs read.
+#
+# A missing or wrong LOCAL_SOURCE_PATH only warns and leaves the mount disabled, so the other
+# connectors still run. An empty folder at /data/sources would be unsafe: an image built
+# before the empty-root check would scan zero files, and two such runs in a row retire the
+# documents ingested earlier.
 resolve_local_source_dir() {
+    disable_local_source_mount
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
-    local_source_path="$(
-        sed -n 's/^LOCAL_SOURCE_PATH=//p' \
-            "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" | tail -n 1
-    )"
-    local_source_path="${local_source_path:-docs}"
-    if [[ "${local_source_path}" == /* ]]; then
-        HARBORRAG_LOCAL_SOURCE_DIR="${local_source_path}"
-    else
-        HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/${local_source_path#./}"
+    local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
+
+    if [[ -z "${local_source_path}" ]]; then
+        echo "WARNING: LOCAL_SOURCE_PATH is not set in ${CONNECTOR_ENV_FILE}." \
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is set." >&2
+        return 0
     fi
-    [[ -d "${HARBORRAG_LOCAL_SOURCE_DIR}" ]] ||
-        fail "Local connector source directory does not exist: ${HARBORRAG_LOCAL_SOURCE_DIR}"
-    export HARBORRAG_LOCAL_SOURCE_DIR
+    local source_dir
+    if [[ "${local_source_path}" =~ ^[A-Za-z]:[\\/] ]]; then
+        # A Windows drive path is not a directory to WSL's bash; wslpath maps it to /mnt/<drive>/.
+        # Git Bash has no wslpath and reads the drive path as it is.
+        if command -v wslpath >/dev/null 2>&1; then
+            if ! source_dir="$(wslpath -u "${local_source_path}")"; then
+                echo "WARNING: Cannot convert LOCAL_SOURCE_PATH in ${CONNECTOR_ENV_FILE}." \
+                    "Nothing is mounted at /data/sources; check the Windows drive path." >&2
+                return 0
+            fi
+        else
+            source_dir="${local_source_path}"
+        fi
+    elif [[ "${local_source_path}" == /* ]]; then
+        source_dir="${local_source_path}"
+    else
+        source_dir="${ROOT_DIR}/${local_source_path#./}"
+    fi
+    if [[ ! -d "${source_dir}" ]]; then
+        echo "WARNING: Local connector source directory does not exist: ${source_dir}." \
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is fixed." >&2
+        return 0
+    fi
+    export HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
+    export HARBORRAG_LOCAL_SOURCE_NAME=sources
 }
 
 prepare_worker_mount() {

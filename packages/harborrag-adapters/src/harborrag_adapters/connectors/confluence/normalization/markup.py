@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 
 from .errors import ConfluenceNormalizationError
+from .macros import normalize_macro_key
 from .nodes import ConfluenceNode
 
 _TAG_KINDS = {
@@ -24,9 +25,24 @@ _TAG_KINDS = {
     "ri:page": "link",
     "ac:structured-macro": "macro",
     "ac:rich-text-body": "group",
-    "ac:plain-text-body": "group",
+    "ac:plain-text-body": "macro_source",
 }
 _VOID_TAGS = frozenset({"br", "hr", "img", "meta", "link", "input", "ri:attachment", "ri:page"})
+_CODE_MACROS = frozenset({"code", "noformat"})
+_CDATA_PREFIX = "CDATA["
+
+
+class StorageTextParser(HTMLParser):
+    """HTML parser that reads the CDATA sections of storage format as text.
+
+    Confluence keeps the text of code blocks and of some links in CDATA, which
+    ``HTMLParser`` drops by default.
+    """
+
+    def unknown_decl(self, data: str) -> None:
+        """Pass the content of a CDATA section to ``handle_data``."""
+        if data.startswith(_CDATA_PREFIX):
+            self.handle_data(data.removeprefix(_CDATA_PREFIX))
 
 
 @dataclass(slots=True)
@@ -38,7 +54,12 @@ class _MutableNode:
     children: list[_MutableNode] = field(default_factory=list)
 
 
-class _TreeParser(HTMLParser):
+def is_code_macro(name: str) -> bool:
+    """Report whether a macro's plain-text body is code to index, not markup or source."""
+    return normalize_macro_key(name) in _CODE_MACROS
+
+
+class _TreeParser(StorageTextParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.root = _MutableNode("document", {}, (0,))
@@ -95,7 +116,13 @@ class ConfluenceMarkupParser:
             or value.attributes.get("ac:macro-id")
             or f"markup:{'.'.join(str(part) for part in value.path)}"
         )
+        code = self._code_text(value)
+        if code is not None:
+            return ConfluenceNode(kind="code_block", source_id=source_id, text=code)
         children = tuple(self._node(child) for child in value.children)
+        link_text = self._child_text(value, "ac:plain-text-link-body")
+        if tag == "ac:link" and link_text:
+            return self._text_link(source_id, link_text, children)
         kind = self._kind(value)
         if tag.startswith("h") and len(tag) == 2 and tag[1].isdigit():
             attributes["level"] = int(tag[1])
@@ -107,7 +134,9 @@ class ConfluenceMarkupParser:
             attributes["parameters"] = self._macro_parameters(value)
             if self._is_include_macro(macro_name):
                 attributes.update(self._include_target(value))
-            children = tuple(child for child in children if child.kind != "macro_parameter")
+            children = tuple(
+                child for child in children if child.kind not in {"macro_parameter", "macro_source"}
+            )
         if tag == "ri:attachment":
             attributes["filename"] = value.attributes.get("ri:filename", "")
             attributes["attachment_id"] = value.attributes.get("ri:content-id", "")
@@ -135,6 +164,31 @@ class ConfluenceMarkupParser:
         if "confluence-information-macro" in classes or "panel" in classes:
             return "panel"
         return _TAG_KINDS.get(tag, "group")
+
+    @classmethod
+    def _code_text(cls, value: _MutableNode) -> str | None:
+        """Return the text of a code macro, or ``None`` for any other element."""
+        if value.tag != "ac:structured-macro" or not is_code_macro(
+            value.attributes.get("ac:name", "")
+        ):
+            return None
+        return cls._child_text(value, "ac:plain-text-body")
+
+    @staticmethod
+    def _child_text(value: _MutableNode, tag: str) -> str | None:
+        """Return the text of the first direct child with this tag, or ``None`` without one."""
+        child = next((child for child in value.children if child.tag == tag), None)
+        return None if child is None else "".join(child.text)
+
+    @staticmethod
+    def _text_link(
+        source_id: str, text: str, children: tuple[ConfluenceNode, ...]
+    ) -> ConfluenceNode:
+        """Put a link's custom text on its target, so that it is one inline reference."""
+        target = next((child for child in children if child.kind in {"link", "media"}), None)
+        if target is None:
+            return ConfluenceNode(kind="link", source_id=source_id, text=text)
+        return replace(target, text=text)
 
     @staticmethod
     def _macro_parameters(value: _MutableNode) -> dict[str, str]:

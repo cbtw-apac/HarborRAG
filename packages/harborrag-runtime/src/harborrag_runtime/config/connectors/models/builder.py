@@ -7,6 +7,7 @@ from typing import Any, Self
 
 from ...errors import ConnectorConfigurationError
 from ..providers import ConnectorConfigFactory, coerce_config_values
+from .local_file import LOCAL_FILE, check_local_source_mount
 from .registry import SourceTypeRegistry, source_types
 from .spec import ConnectionValidationError, FieldIssue, SourceTypeSpec, ValidatedConnection
 
@@ -17,6 +18,7 @@ class ConnectorConfigBuilder:
     """Assemble provider config keywords step by step, then construct the dataclass."""
 
     def __init__(self, spec: SourceTypeSpec, factory: ConnectorConfigFactory) -> None:
+        """Bind the source schema to its provider's configuration factory."""
         self._spec = spec
         self._factory = factory
         self._credentials: Mapping[str, Any] = {}
@@ -77,10 +79,13 @@ class ConnectorConfigBuilder:
 
         Raises:
             ConnectionValidationError: A secret reference has no resolved value.
-            ConnectorConfigurationError: The dataclass rejects the values.
+            ConnectorConfigurationError: The source mount or provider config is invalid.
+
         """
         values = self.values()
         try:
+            if self._spec is LOCAL_FILE:
+                check_local_source_mount(values.get("source_path"))
             return self._factory(**values)
         except (TypeError, ValueError) as error:
             raise ConnectorConfigurationError(
@@ -113,6 +118,7 @@ def to_connector_config(  # noqa: PLR0913 - the parts of one stored connection
     Raises:
         ConnectionValidationError: The type is unknown or a secret is unresolved.
         ConnectorConfigurationError: The dataclass rejects the values.
+
     """
     return (
         ConnectorConfigBuilder.for_source_type(source_type)
@@ -147,6 +153,7 @@ def validate_connection(
 
     Raises:
         ConnectionValidationError: A schema or the connector rejects the values.
+
     """
     validated = spec.validate(credentials, config, tuning)
     issues = connector_config_issues(spec, validated, tenant_id=tenant_id)
@@ -171,6 +178,7 @@ def connector_config_issues(
     Returns:
         One issue naming the rejected field when it can be told, else ``config``;
         none for a type whose ``build_check`` is off.
+
     """
     if not spec.build_check:
         return []
