@@ -29,6 +29,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
     TenantRequiredError,
 )
+from harborrag_core.models.errors import HarborModelError
 
 CATALOG: Mapping[str, int] = {
     "tenant_required": 400,
@@ -84,6 +85,7 @@ OPAQUE_ERRORS = (
     HarborConfigurationError,
     HarborSecretDecryptionError,
     HarborAccessFilterRequiredError,
+    HarborModelError,
 )
 INTERNAL_MESSAGE = "the server could not complete the request"
 
@@ -114,7 +116,7 @@ class ErrorBody:
     Attributes:
         status: HTTP status, which the CLI maps onto its exit code.
         code: Stable string from ``CATALOG``.
-        message: Client-safe text; opaque for configuration and secret failures.
+        message: Client-safe text; opaque for configuration, secret and model failures.
         details: ``[{field, issue}]``, ``{"dependency": name}``, other details, or ``None``.
     """
 

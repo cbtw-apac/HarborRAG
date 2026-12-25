@@ -94,6 +94,14 @@ async def _connect(
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """Open a connection to the first of ``host``'s addresses that accepts one.
 
+    Args:
+        host: Name or address of the server.
+        port: Port the server listens on.
+        tls: Whether to speak TLS and verify the server's certificate for ``host``.
+
+    Returns:
+        The connection's reader and writer; the caller closes the writer.
+
     Raises:
         OSError: No address accepted the connection.
     """
@@ -166,12 +174,32 @@ async def http_ready(url: str) -> bool:
     return int(fields[1]) < _HTTP_OK_UPPER_BOUND
 
 
-def _postgres_check(url: str) -> Check | None:
-    """Probe the control database when it is Postgres."""
-    parts = urlsplit(url)
-    if not parts.scheme.startswith("postgres"):
+def _postgres_address(url: SecretStr | None) -> tuple[str, int] | None:
+    """Return the host and port of a Postgres URL, read as the database driver reads it.
+
+    The driver accepts a password with ``/``, ``?`` or ``#`` in it, which ``urlsplit`` takes
+    for the end of the host. Another store has no address here, and neither has a URL that
+    cannot be parsed: opening the store refuses that one and names its setting.
+    """
+    from sqlalchemy import make_url
+    from sqlalchemy.exc import ArgumentError
+
+    if url is None:
         return None
-    host, port = parts.hostname or "localhost", parts.port or _POSTGRES_PORT
+    try:
+        target = make_url(url.get_secret_value())
+    except (ArgumentError, ValueError):
+        return None
+    if target.get_backend_name() != "postgresql":
+        return None
+    return (target.host or "localhost").lower(), target.port or _POSTGRES_PORT
+
+
+def _postgres_check(address: tuple[str, int] | None) -> Check | None:
+    """Probe the Postgres server at ``address``, if there is one."""
+    if address is None:
+        return None
+    host, port = address
     return lambda: postgres_answers(host, port)
 
 
@@ -211,9 +239,10 @@ def build_readiness_checks(
 ) -> dict[str, Check]:
     """Build one check per dependency this API process uses.
 
-    Postgres is checked only for a Postgres control database, Redis only when the runtime
-    or the capacity limiter names one, and Qdrant and the graph store only when they
-    are the configured providers.
+    Postgres is checked only for a Postgres control database, and the access login's
+    database only when it is on another host or port than that one. Redis is checked only
+    when the runtime or the capacity limiter names one, and Qdrant and the graph store only
+    when they are the configured providers.
 
     Args:
         runtime: Runtime settings naming the stores.
@@ -228,8 +257,11 @@ def build_readiness_checks(
         for secret in (capacity_redis_url, runtime.redis_url)
         if secret is not None
     ]
+    control = _postgres_address(runtime.control_db_url)
+    access = _postgres_address(runtime.access_db_url)
     checks: dict[str, Check | None] = {
-        "postgres": _postgres_check(runtime.control_db_url.get_secret_value()),
+        "postgres": _postgres_check(control),
+        "access": _postgres_check(access) if access != control else None,
         "redis": _redis_check(redis_urls),
         "temporal": temporal,
         "qdrant": _qdrant_check(runtime),

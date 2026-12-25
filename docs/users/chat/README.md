@@ -191,7 +191,7 @@ the same pipeline.
 | `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body or other grants |
 | `429` | `rate_limited` | A rate or concurrency limit refused the request; see [Request rates and concurrency](limits.md#request-rates-and-concurrency) |
 | `503` | `llm_unavailable` | No chat model is configured, the provider is down, or it answered nothing; nothing is stored |
-| `503` | `dependency_unavailable` | A store or retrieval is down; `details.dependency` names it when known. If the answer was generated but could not be stored, nothing is returned or stored |
+| `503` | `dependency_unavailable` | A store, or the embedding or rerank model that retrieval calls, is down; `details.dependency` names a store when known. If the answer was generated but could not be stored, nothing is returned or stored |
 | `504` | `deadline_exceeded` | The completion ran past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS`; see [Deadlines](limits.md#deadlines) |
 
 A completion in a busy session is refused at once rather than queued.

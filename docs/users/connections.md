@@ -550,6 +550,9 @@ after `run.completed`.
   expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
   read, one `error` event `{"code", "message"}` ends the stream, with the code the same
   call would get now, such as `unauthenticated`.
+- When the run's events can no longer be read, for example because Postgres went down, one
+  `error` event ends the stream too, such as `dependency_unavailable`. Reconnect with
+  `Last-Event-ID` to continue after the last event you got.
 - A run that ended gets its `run.completed` when a watcher reads it, once, even if no
   event was sent live. Reconnecting to an ended run with nothing stored after
   `Last-Event-ID` answers `204`, so a browser `EventSource` stops reconnecting.

@@ -21,8 +21,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.mcp.server.key_checks")
 
-_RETRY_AFTER_SECONDS = 1
-
 
 class BusyKeyChecks:
     """ASGI middleware that answers ``KeyChecksBusyError`` with 503 and ``Retry-After``.
@@ -46,7 +44,7 @@ class BusyKeyChecks:
             response = error_response(
                 refusal_text(exc),
                 status_code=refusal_status(exc),
-                headers={"Retry-After": str(_RETRY_AFTER_SECONDS)},
+                headers={"Retry-After": str(exc.retry_after_seconds)},
             )
             await response(scope, receive, send)
 
