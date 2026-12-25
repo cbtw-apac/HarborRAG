@@ -126,8 +126,8 @@ def test_confluence_text_chunks_carry_page_owner_and_contributors() -> None:
     assert text.metadata["page_owner"] == "Ada Lovelace"
     assert text.metadata["page_contributors"] == ("Ada Lovelace", "Grace Hopper")
     assert code.chunk_kind == ChunkKind.CODE
-    assert "page_owner" not in code.metadata
-    assert "page_contributors" not in code.metadata
+    assert code.metadata["page_owner"] == "Ada Lovelace"
+    assert code.metadata["page_contributors"] == ("Ada Lovelace", "Grace Hopper")
     assert "owner" not in text.metadata
     assert "contributors" not in text.metadata
 

@@ -63,12 +63,14 @@ from harborrag_runtime.errors import (
 
 from .ports import (
     ClientProvider,
+    ExpectedProcessing,
     PublicTaskStore,
     SourceInputBuilder,
     TaskIdFactory,
     TaskStoreProvider,
 )
 from .progress_bridge import CONTROL_AUDIT
+from .retry_processing import require_current_processing
 from .retry_selection import retryable_document_ids
 
 logger = logging.getLogger("harborrag.runtime.application.ingestion.service")
@@ -130,9 +132,11 @@ class IngestionApplicationService:
         task_store_provider: Returns the durable task store.
         source_input_builder: Prepares a submission from the connection it names.
         task_id_factory: Generates task IDs; random UUIDs when omitted.
+        expected_processing: Builds the processing profile a stored run would get now. Without
+            it, a retry of an outdated run is refused by the worker instead of here.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the collaborators the service composes
         self,
         settings: RuntimeSettings,
         *,
@@ -140,12 +144,14 @@ class IngestionApplicationService:
         task_store_provider: TaskStoreProvider,
         source_input_builder: SourceInputBuilder,
         task_id_factory: TaskIdFactory | None = None,
+        expected_processing: ExpectedProcessing | None = None,
     ) -> None:
         self._settings = settings
         self._client_provider = client_provider
         self._task_store_provider = task_store_provider
         self._source_input_builder = source_input_builder
         self._task_id_factory = task_id_factory or task_id
+        self._expected_processing = expected_processing
 
     async def submit(
         self,
@@ -715,7 +721,8 @@ class IngestionApplicationService:
 
         Raises:
             IngestionNotFoundError: No such run.
-            IngestionRetryConflictError: The run is not finished or has no retryable failures.
+            IngestionRetryConflictError: The run is not finished, has no retryable failures or
+                was processed with a profile this deployment no longer builds.
             HarborConnectionError: The submission timeout failed the retry run before this
                 call could claim it.
         """
@@ -733,6 +740,10 @@ class IngestionApplicationService:
         if not selected:
             raise IngestionRetryConflictError(
                 "The ingestion task has no matching retryable document failures."
+            )
+        if self._expected_processing is not None:
+            await require_current_processing(
+                store, original, self._expected_processing, settings=self._settings
             )
         retry_task_id = self._task_id_factory()
         registration = await store.register_retry(

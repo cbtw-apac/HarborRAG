@@ -26,6 +26,13 @@ CLOUD_CONTENT_EXPAND = f"body.atlas_doc_format,history.ownedBy,{CONTENT_EXPAND}"
 LIGHT_EXPAND = "version,metadata.labels,space"
 DESCRIPTOR_EXPAND = "version,metadata.labels,history,space,ancestors,children.page"
 COMMENT_EXPAND = "body.storage,history"
+# Cloud's ``content/search`` (CQL) endpoint returns 410 Gone -- Atlassian is
+# retiring v1 content endpoints. ``search`` (the general CQL search, not
+# content-scoped) is still served, but it wraps each hit in a ``content``
+# envelope and expects expand paths prefixed with ``content.`` accordingly.
+CLOUD_SEARCH_EXPAND = ",".join(
+    f"content.{field}" for field in (*DESCRIPTOR_EXPAND.split(","), "history.ownedBy")
+)
 DEFAULT_PAGE_SIZE = 25
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -173,7 +180,7 @@ def build_search_params(
     cursor: str | None = None,
     expand: str = LIGHT_EXPAND,
 ) -> dict[str, str | int]:
-    """Build the query parameters of one Confluence ``content/search`` page.
+    """Build the query parameters of one Confluence CQL search page.
 
     Args:
         cql: Search expression from ``build_cql``.

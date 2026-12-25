@@ -30,6 +30,7 @@ from .maintenance_schemas import (
     ReindexResult,
     RelationRepairResult,
 )
+from .processing_gate import require_processing_for_activity
 from .schemas import (
     SourceIngestionInput,
 )
@@ -236,6 +237,7 @@ class MaintenanceActivities:
         request: ReindexInput,
     ) -> ReindexResult:
         """Run the reindex job and return its counts, warning about isolated document failures."""
+        require_processing_for_activity(self._runtime.sources, request.processing, None)
         job = await self._runtime.reindex.run(
             ReindexRequest(
                 reindex_job_id=request.reindex_job_id,
