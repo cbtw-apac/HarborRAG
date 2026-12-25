@@ -80,7 +80,7 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
         if kind is None:
             self._append_group(parent, node, context)
             return
-        text = node.visible_text(exclude_kinds=_NESTED_BLOCK_KINDS)
+        text = self._block_text(node)
         draft = self._draft(
             node,
             kind,
@@ -100,6 +100,13 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
         if child_nodes:
             self._populate(draft, child_nodes, child_context)
         self._append_inline_references(draft, node, child_context)
+
+    @staticmethod
+    def _block_text(node: ConfluenceNode) -> str:
+        """Return a block's own text, keeping the indentation of plain code."""
+        if node.kind == "code_block" and not node.children:
+            return node.text.strip("\n") if node.text.strip() else ""
+        return node.visible_text(exclude_kinds=_NESTED_BLOCK_KINDS)
 
     def _append_group(
         self,

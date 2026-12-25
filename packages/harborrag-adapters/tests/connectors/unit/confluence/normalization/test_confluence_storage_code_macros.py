@@ -54,6 +54,19 @@ def test_storage_code_that_contains_a_cdata_end_marker_is_joined_again() -> None
     ]
 
 
+def test_storage_code_keeps_the_indentation_of_its_first_line() -> None:
+    document = _normalize(_code_macro("\n    first()\n    second()\n"))
+
+    assert [element.content for element in document.content] == ["    first()\n    second()"]
+
+
+@pytest.mark.parametrize("code", ["", "  \n "])
+def test_blank_storage_code_macro_adds_no_element(code: str) -> None:
+    document = _normalize(f"<p>Before</p>{_code_macro(code)}")
+
+    assert [element.content for element in document.content] == ["Before"]
+
+
 def test_storage_code_macro_inside_a_panel_stays_a_code_element() -> None:
     document = _normalize(
         '<ac:structured-macro ac:name="info"><ac:rich-text-body>'
@@ -79,12 +92,6 @@ def test_storage_code_macro_in_a_table_cell_keeps_its_text() -> None:
         "Install",
         "make install",
     ]
-
-
-def test_empty_storage_code_macro_adds_no_element() -> None:
-    document = _normalize(f"<p>Before</p>{_code_macro('')}")
-
-    assert [element.content for element in document.content] == ["Before"]
 
 
 def test_code_macro_without_a_plain_text_body_keeps_its_visible_content() -> None:

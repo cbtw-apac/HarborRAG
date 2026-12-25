@@ -156,6 +156,26 @@ def test_transform_keeps_the_code_of_a_comment_apart_from_its_language():
     assert result.content[-1].content == "Try bash make install && make check instead"
 
 
+def test_transform_keeps_link_text_but_not_other_macro_sources_in_comments():
+    transform = ConfluenceDocumentTransform()
+    comments = [
+        {
+            "id": "c1",
+            "body": (
+                '<p>See <ac:link><ri:page ri:content-title="Runbook" />'
+                "<ac:plain-text-link-body><![CDATA[the guide]]></ac:plain-text-link-body>"
+                '</ac:link></p><ac:structured-macro ac:name="html">'
+                "<ac:plain-text-body><![CDATA[<style>p{color:red}</style>]]></ac:plain-text-body>"
+                "</ac:structured-macro><p>first</p>"
+            ),
+        }
+    ]
+
+    result = transform.transform(_raw_document(comments=comments), _parsed_document(), _document())
+
+    assert result.content[-1].content == "See the guide first"
+
+
 def test_transform_skips_comments_missing_an_id_or_body():
     transform = ConfluenceDocumentTransform()
     comments = [

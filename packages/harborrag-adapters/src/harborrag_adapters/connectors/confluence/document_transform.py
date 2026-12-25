@@ -14,7 +14,7 @@ from harborrag_core.domain import (
 )
 
 from .normalization import ConfluencePageNormalizer
-from .normalization.markup import StorageTextParser
+from .normalization.markup import StorageTextParser, is_code_macro
 
 
 class ConfluenceDocumentTransform:
@@ -189,20 +189,30 @@ class _VisibleTextParser(StorageTextParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.fragments: list[str] = []
+        self._macro_names: list[str] = []
+        self._in_macro_source = False
 
     def handle_starttag(
         self,
         tag: str,
         attrs: list[tuple[str, str | None]],
     ) -> None:
-        del attrs
+        if tag == "ac:structured-macro":
+            self._macro_names.append(dict(attrs).get("ac:name") or "")
+        if tag == "ac:plain-text-body":
+            macro_name = self._macro_names[-1] if self._macro_names else ""
+            self._in_macro_source = not is_code_macro(macro_name)
         if tag in self._BLOCK_TAGS:
             self.fragments.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "ac:structured-macro" and self._macro_names:
+            self._macro_names.pop()
+        if tag == "ac:plain-text-body":
+            self._in_macro_source = False
         if tag in self._BLOCK_TAGS:
             self.fragments.append(" ")
 
     def handle_data(self, data: str) -> None:
-        if data:
+        if data and not self._in_macro_source:
             self.fragments.append(data)

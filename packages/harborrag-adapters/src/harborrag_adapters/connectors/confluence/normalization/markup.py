@@ -54,6 +54,11 @@ class _MutableNode:
     children: list[_MutableNode] = field(default_factory=list)
 
 
+def is_code_macro(name: str) -> bool:
+    """Report whether a macro's plain-text body is code to index, not markup or source."""
+    return normalize_macro_key(name) in _CODE_MACROS
+
+
 class _TreeParser(StorageTextParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -163,8 +168,9 @@ class ConfluenceMarkupParser:
     @classmethod
     def _code_text(cls, value: _MutableNode) -> str | None:
         """Return the text of a code macro, or ``None`` for any other element."""
-        name = value.attributes.get("ac:name", "")
-        if value.tag != "ac:structured-macro" or normalize_macro_key(name) not in _CODE_MACROS:
+        if value.tag != "ac:structured-macro" or not is_code_macro(
+            value.attributes.get("ac:name", "")
+        ):
             return None
         return cls._child_text(value, "ac:plain-text-body")
 
