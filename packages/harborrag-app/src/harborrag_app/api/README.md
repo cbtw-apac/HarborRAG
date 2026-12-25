@@ -275,6 +275,10 @@ stream with one `error` frame `{"code", "message"}` in the error envelope's term
 when the key loses grants in its own tenant; the ingestion check ends once the key's
 grants no longer allow ingestions in the tenant.
 
+A stream whose events can no longer be read, for example because Postgres went down, ends
+with one such `error` frame too, here `dependency_unavailable`, and the API logs
+`api.stream_failed`.
+
 ## Writes and paging
 
 | Mechanism | Rule |

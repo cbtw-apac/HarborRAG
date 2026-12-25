@@ -21,6 +21,7 @@ from harborrag_app.api.sse import StreamRecheck
 from harborrag_app.api.v1.ingestion.routes import stream_ingestion
 from harborrag_app.operations import LocalOperations, Scope
 from harborrag_app.operations.principal import Principal
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent
 
 pytestmark = pytest.mark.unit
@@ -326,6 +327,50 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
     assert chunks[0].startswith(b"id: 1\nevent: run.status\n")
     assert chunks[-1].startswith(b"event: error\n")
     assert json.loads(chunks[-1].split(b"data: ")[1])["code"] == "deadline_exceeded"
+
+
+class _FailingAppService(MockAppService):
+    """A run whose events can no longer be read after the first one."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__()
+        self._failure = failure
+
+    async def stream_ingestion_events(
+        self, task_id: str, *, after_seq: int | None = None
+    ) -> AsyncIterator[HarborEvent]:
+        del task_id, after_seq
+        yield HarborEvent(name="task.t1.run.status", trace_id="t1", payload={"n": 1}, seq=1)
+        raise self._failure
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (
+            HarborUnavailableError("postgres is unavailable"),
+            {"code": "dependency_unavailable", "message": "postgres is unavailable"},
+        ),
+        (TimeoutError(), {"code": "internal_error", "message": "Internal server error"}),
+    ],
+    ids=["store_down", "timeout_of_the_source"],
+)
+def test_a_run_whose_events_can_no_longer_be_read_ends_with_one_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
+    failure: Exception,
+    error: dict[str, object],
+) -> None:
+    """A source that fails while a run is tailed ends the stream with the reason.
+
+    Mutant killed: a timeout of the source taken for the stream's own deadline, which tells
+    a watcher that the stream was open too long.
+    """
+    with _client(_FailingAppService(failure), monkeypatch, access) as client:
+        response = client.get("/v1/admin/ingestions/t1/events")
+
+    assert response.status_code == 200
+    assert _sse_frames(response.text) == [("run.status", {"n": 1}), ("error", error)]
 
 
 def test_route_streams_the_whole_run_sequence_with_increasing_ids(

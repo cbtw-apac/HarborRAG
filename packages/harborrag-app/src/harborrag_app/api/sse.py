@@ -2,7 +2,8 @@
 
 Owns the server-side wall-clock budget, keep-alive pings and the periodic key check of a
 streamed response. The event framing itself lives in ``harborrag_app.operations.sse``. A
-stream ends with exactly one in-band ``error`` frame, never a truncated body.
+stream that cannot go on ends with exactly one in-band ``error`` frame, never a truncated
+body.
 
 Typical usage example:
 
@@ -48,16 +49,17 @@ async def rechecked_frames(
 
     The check runs on a timer, so a quiet stream is checked too, and a due check always
     runs before the next frame is sent. A failed check, whatever its cause, ends the
-    stream with one ``error`` frame in the HTTP error shape. An access error that fails
-    the check is noted as the request's refusal. One pending ``anext`` is kept across
-    checks, because cancelling it would finalize the source generator.
+    stream with one ``error`` frame in the HTTP error shape, and so does a failure of
+    ``frames``. An access error that fails the check is noted as the request's refusal. One
+    pending ``anext`` is kept across checks, because cancelling it would finalize the source
+    generator.
 
     Args:
         frames: The stream's encoded frames.
         recheck: How the stream re-runs its key check, and when the first run is due.
 
     Yields:
-        bytes: Each frame of ``frames``, or the ``error`` frame of a failed check last.
+        bytes: Each frame of ``frames``, and the ``error`` frame of a failure last.
     """
     loop = asyncio.get_running_loop()
     due = recheck.due_at
@@ -81,6 +83,9 @@ async def rechecked_frames(
                 frame = finished.result()
             except StopAsyncIteration:
                 return
+            except Exception as exc:  # noqa: BLE001 - any failed source ends the stream in-band
+                yield _error_frame("api.stream_failed", exc)
+                return
             yield frame
     finally:
         if pending is not None:
@@ -94,8 +99,13 @@ async def rechecked_frames(
 def _refusal_frame(error: Exception) -> bytes:
     """Note and log a failed key check, and return the stream's last ``error`` frame."""
     note_refusal(error)
+    return _error_frame("api.stream_access_ended", error)
+
+
+def _error_frame(event: str, error: Exception) -> bytes:
+    """Log why a stream ends as ``event``, and return its last ``error`` frame."""
     kind = FailureKind.CLASSIFIED if isinstance(error, HarborError) else FailureKind.UNEXPECTED
-    log_failure(logger, "api.stream_access_ended", error, kind)
+    log_failure(logger, event, error, kind)
     body = error_body(error)
     return sse_frame("error", {"code": body.code, "message": body.message})
 

@@ -144,7 +144,8 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     (``api_stream_timeout_seconds``) ends it with an in-band ``error`` event,
     ``deadline_exceeded``. Nothing here waits on the first event, so the request-level
     deadline never cuts a quiet stream. The key check runs again at least every
-    ``access_cache_ttl_seconds``; once it fails, one ``error`` event ends the stream.
+    ``access_cache_ttl_seconds``. Once it fails, or the run's events can no longer be read,
+    one ``error`` event ends the stream.
 
     A run that has ended is read first: its events come from the store alone, so that wait is
     bounded, and a reconnect with nothing left after ``Last-Event-ID`` answers ``204``, which
