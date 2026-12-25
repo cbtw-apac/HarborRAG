@@ -107,14 +107,14 @@ def release_held_logs() -> None:
 class ReportedError(Exception):
     """A failure the command has worded itself, such as one after its write was committed.
 
-    ``run_operation`` prints ``error`` as it is, with its status's exit code.
+    ``run_operation`` prints ``error`` as it is, with its status's exit code. The exception's
+    own message is only the public error code.
 
     Args:
         error: The failure as the command reports it.
     """
 
     def __init__(self, error: ErrorBody) -> None:
-        """Expose only the public error code as the exception message."""
         super().__init__(error.code)
         self.error = error
 
@@ -122,12 +122,14 @@ class ReportedError(Exception):
 class LocalSetupError(Exception):
     """The local application service could not be built or is not ready to use.
 
+    The exception's message names only the cause's type; the cause itself is kept for
+    classification.
+
     Args:
         cause: What failed: settings validation, composition or the readiness check.
     """
 
     def __init__(self, cause: Exception) -> None:
-        """Keep the cause for classification without printing its message."""
         super().__init__(type(cause).__name__)
         self.cause = cause
 
@@ -349,11 +351,8 @@ def control_plane_failure(service: BaseAppService) -> AppResponse | None:
 
 async def close(service: BaseAppService) -> None:
     """Close the service; a failure is logged, never raised over the printed result."""
-    aclose = getattr(service, "aclose", None)
-    if aclose is None:
-        return
     try:
-        result = aclose()
+        result = service.aclose()
         if inspect.isawaitable(result):
             await result
     except Exception:  # noqa: BLE001 - a failed close never hides the printed result

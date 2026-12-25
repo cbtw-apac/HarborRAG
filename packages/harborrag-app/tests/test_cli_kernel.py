@@ -510,6 +510,28 @@ def test_a_command_runs_the_real_operation_over_the_built_service(
     assert "jira" in {item["source_type"] for item in json.loads(out)["items"]}
 
 
+def test_a_command_closes_its_service_and_prints_the_result_when_that_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The service is closed after the operation, and a close that fails still exits 0.
+
+    Kills the mutant that never closes the service, which leaves its database pools open.
+    """
+    closed: list[str] = []
+
+    class _FailsToClose(MockAppService):
+        async def aclose(self) -> None:
+            closed.append("app service")
+            raise RuntimeError("the pool is already gone")
+
+    monkeypatch.setattr(invoke, "runtime_app_service", _FailsToClose)
+
+    code, out, err = _run(capsys, "source-types", "list", "--tenant", "DEMO")
+
+    assert (code, closed) == (0, ["app service"]), err
+    assert "jira" in {item["source_type"] for item in json.loads(out)["items"]}
+
+
 def test_an_unready_control_plane_is_one_unavailable_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

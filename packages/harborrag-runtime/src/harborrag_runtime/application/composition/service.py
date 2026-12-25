@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import cast
+from typing import cast, override
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
@@ -160,7 +160,8 @@ class AppService(
         )
         self._direct = DirectIngestionOperations(self._resources.runtime_sdk)
         self._search_runtime = self._resources.runtime_sdk
-        access_admin = getattr(getattr(composition, "control_plane", None), "access_admin", None)
+        control_plane = composition.control_plane
+        access_admin = None if control_plane is None else control_plane.access_admin
         grants_naming = None if access_admin is None else access_admin.grants_naming
         self._connection_service = ConnectionService(
             control_plane=self._control_plane,
@@ -221,10 +222,14 @@ class AppService(
         """The runtime settings the service was composed from."""
         return self._settings
 
+    @override
     def lend_access(self, access: AccessService) -> None:
         """Check access in search and chat through ``access``, which its lender closes.
 
         Without it, retrieval opens an access pool of its own.
+
+        Args:
+            access: The access service that checks the API's keys.
 
         Raises:
             HarborInvariantError: Search or chat already built its runtime.
@@ -281,6 +286,7 @@ class AppService(
         """Schedule use cases behind the ``/v1/admin/schedules`` routes."""
         return self._schedule_service
 
+    @override
     async def run_schedule_slots(self) -> None:
         """Run the worker that fires schedule slots in this process until cancelled.
 
@@ -298,6 +304,7 @@ class AppService(
         )
         await serve(self._settings, self._schedule_service)
 
+    @override
     async def import_connectors_once(self) -> int:
         """Import ``connectors.yaml`` on the first start of a fresh install."""
         control_plane = self._control_plane()
@@ -310,6 +317,7 @@ class AppService(
         )
         return len(plan.writes) if plan is not None else 0
 
+    @override
     async def seed_settings_once(self) -> SeedOutcome:
         """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""
         return await seed_settings_once(
@@ -318,6 +326,7 @@ class AppService(
             tenant_id=self._settings.tenant_id,
         )
 
+    @override
     async def resume_connection_removals(self) -> int:
         """Finish removals a previous process left running; one API process at a time."""
         acquired = await self._control_plane().leases.try_acquire(
@@ -381,6 +390,7 @@ class AppService(
         """Whether the tenant holds a project, a connection or a saved settings revision."""
         return await tenant_has_data(self._control_plane(), tenant_id)
 
+    @override
     async def source_freshness(self, *, limit: int) -> SourceFreshnessReport:
         """Read every tenant's source freshness, stalest first, for the operator metrics.
 
@@ -399,10 +409,12 @@ class AppService(
             raise HarborUnavailableError("source freshness reader is not configured")
         return await reader.source_freshness(limit=limit)
 
+    @override
     async def sync_declared_schedules(self) -> dict[str, int] | None:
         """Reconcile the declared schedules into the schedule engine; ``None`` when it has none."""
         return await self._schedules.sync_declared()
 
+    @override
     async def recover_pending_control_plane_effects(self, *, limit: int = 100) -> int:
         """Drain the durable secret-retirement/audit-logging outbox to its end, once.
 
@@ -432,6 +444,7 @@ class AppService(
             connection_busy=self._connection_service.connection_busy,
         )
 
+    @override
     async def sync_ingestion_progress(self) -> int:
         """One poll tick fanning active tasks' progress out via the event bus.
 
@@ -512,10 +525,12 @@ class AppService(
             if tail is not None:
                 await tail.close()
 
+    @override
     async def start_config_provider(self) -> None:
         """Start the composition's configuration provider."""
         await self._composition.start()
 
+    @override
     async def aclose(self) -> None:
         """Close the connection service, resources and composition in turn."""
         try:
