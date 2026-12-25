@@ -37,6 +37,8 @@ from harborrag_app.operations.schemas.ingestions import (
 from harborrag_core.contracts.events import HarborEvent, event_prefix
 
 HEARTBEAT_SECONDS = 15.0
+_LARGEST_EVENT_SEQ = 2**31 - 1
+"""The largest sequence the event store's column holds; the driver refuses a larger one."""
 _SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 router = APIRouter(
@@ -184,13 +186,14 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
 
 
 def _parse_after_seq(last_event_id: str | None) -> int | None:
+    """Return the event sequence a client resumes after, ``None`` for one no event can have."""
     if last_event_id is None:
         return None
     try:
         sequence = int(last_event_id)
-        return sequence if sequence >= 0 else None
     except ValueError:
         return None
+    return sequence if 0 <= sequence <= _LARGEST_EVENT_SEQ else None
 
 
 def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:

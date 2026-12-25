@@ -121,28 +121,42 @@ def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
     assert [event_id for _, _, event_id in frames] == ["5", "6"]
 
 
+@pytest.mark.parametrize("sequence", [5, 2**31 - 1], ids=["small", "largest-stored"])
 def test_stream_forwards_last_event_id_header_as_the_backlog_cursor(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
+    sequence: int,
 ) -> None:
     """A reconnecting EventSource's Last-Event-ID resumes the backlog past it."""
     service = _StreamingAppService(events=[])
     with _client(service, monkeypatch, access) as client:
-        response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "5"})
+        response = client.get(
+            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": str(sequence)}
+        )
 
     assert response.status_code == 200
-    assert service.last_after_seq == 5
+    assert service.last_after_seq == sequence
 
 
+@pytest.mark.parametrize(
+    "last_event_id",
+    ["not-a-number", "-1", str(2**31), "9" * 20],
+    ids=["text", "negative", "past-the-column", "past-64-bits"],
+)
 def test_stream_ignores_a_malformed_last_event_id_header(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
+    last_event_id: str,
 ) -> None:
-    """A Last-Event-ID that is not a number is ignored and the stream starts from the beginning."""
+    """A Last-Event-ID no stored event has is ignored, and the stream starts from the beginning.
+
+    Mutant killed: a number the event store cannot compare passed on, which PostgreSQL's
+    driver refuses, so a malformed header reads as a server failure.
+    """
     service = _StreamingAppService(events=[])
     with _client(service, monkeypatch, access) as client:
         response = client.get(
-            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "not-a-number"}
+            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": last_event_id}
         )
 
     assert response.status_code == 200
