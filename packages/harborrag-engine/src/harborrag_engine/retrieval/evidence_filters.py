@@ -38,8 +38,8 @@ _RANGE_OPERATORS = frozenset(
         FilterOperator.LESS_THAN_OR_EQUAL,
     }
 )
-_LARGEST_NUMBER = 2**63 - 1
-"""The largest number, positive or negative, that a filter may name."""
+_SMALLEST_NUMBER, _LARGEST_NUMBER = -(2**63), 2**63 - 1
+"""The bounds of a whole number of 64 bits, and so of any number a filter may name."""
 
 _TEXT = {"type": "string", "minLength": 1}
 _RANGE_VALUE: dict[str, object] = {
@@ -165,4 +165,4 @@ def _compares_text(condition: VectorFilterCondition) -> bool:
 
 def _is_scalar(value: object) -> bool:
     """Whether ``value`` is a bool or a number of 64 bits; NaN and infinity are neither."""
-    return isinstance(value, int | float) and -_LARGEST_NUMBER <= value <= _LARGEST_NUMBER
+    return isinstance(value, int | float) and _SMALLEST_NUMBER <= value <= _LARGEST_NUMBER

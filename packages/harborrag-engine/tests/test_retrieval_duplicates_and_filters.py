@@ -186,6 +186,7 @@ def test_an_exact_match_key_takes_text_only(operator: FilterOperator, value: obj
     [
         pytest.param(FilterOperator.EQUALS, None, id="nothing"),
         pytest.param(FilterOperator.EQUALS, 2**63, id="beyond-64-bits"),
+        pytest.param(FilterOperator.EQUALS, -(2**63) - 1, id="below-64-bits"),
         pytest.param(FilterOperator.EQUALS, 10**400, id="beyond-a-double"),
         pytest.param(FilterOperator.EQUALS, math.nan, id="not-a-number"),
         pytest.param(FilterOperator.GREATER_THAN, 10**400, id="bound-beyond-a-double"),
@@ -210,6 +211,8 @@ def test_a_value_no_source_field_holds_is_refused(operator: FilterOperator, valu
         ("fields.points", FilterOperator.EQUALS, 5),
         ("fields.points", FilterOperator.NOT_EQUALS, 3.5),
         ("fields.points", FilterOperator.LESS_THAN, -2.5),
+        ("fields.points", FilterOperator.GREATER_THAN_OR_EQUAL, -(2**63)),
+        ("fields.points", FilterOperator.LESS_THAN_OR_EQUAL, 2**63 - 1),
         ("fields.remote", FilterOperator.EQUALS, True),
         ("fields.skill_set", FilterOperator.EQUALS, "BE-Java"),
         ("fields.skill_set", FilterOperator.IN, ["BE-Java", "QA"]),
