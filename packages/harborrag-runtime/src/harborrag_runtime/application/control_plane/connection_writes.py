@@ -20,7 +20,7 @@ from harborrag_runtime.config.connectors.models import (
 from harborrag_runtime.config.connectors.models.builder import validate_connection
 from harborrag_runtime.config.connectors.models.spec import METHOD_KEY
 from harborrag_runtime.connections import reuses_stored_reference
-from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
+from harborrag_runtime.ingestion.connections import refuse_if_deleting
 
 from .connection_models import ConnectionKey, ConnectionWrite, WriteOrigin
 
@@ -54,8 +54,7 @@ def check_preconditions(
             raise HarborPreconditionFailedError("connection does not exist")
         _refuse_source_type_change(deleted_source_type, spec)
         return
-    if existing.status == "deleting":
-        raise ConnectionUnavailableError(f"connection {existing.ref!r} is being deleted")
+    refuse_if_deleting(existing)
     _refuse_source_type_change(existing.source_type, spec)
     if create_only:
         raise HarborPreconditionFailedError("connection already exists")

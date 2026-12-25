@@ -42,6 +42,8 @@ from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.ingestion.connections import (
     ConnectionNotFoundError,
     ConnectionUnavailableError,
+    being_deleted,
+    refuse_if_deleting,
 )
 from harborrag_runtime.observability.schedule_metrics import (
     SCHEDULE_SLOT_METRICS,
@@ -620,7 +622,7 @@ class ConnectionScheduleService:
         try:
             await self._sync_timer(key)
             return
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; the write's own error is raised
             logger.warning(
                 "Could not read a schedule to set its timer back schedule_id=%s",
                 key.schedule_id,
@@ -647,6 +649,10 @@ class ConnectionScheduleService:
         The schedule is removed even when its timer cannot be: the timer's slots then
         find no schedule and do nothing, and the log names it for an operator.
 
+        Args:
+            key: The schedule that was written.
+            write: What was written, which names the connection.
+
         Raises:
             UnknownReferenceError: The connection no longer exists.
             ConnectionUnavailableError: The connection is being deleted.
@@ -670,7 +676,7 @@ class ConnectionScheduleService:
             raise UnknownReferenceError(
                 f"connection {write.connection_id!r} not found", {"field": "input.connection_id"}
             )
-        raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        raise being_deleted(connection)
 
     async def _put_timer(self, schedule: Schedule, *, period_seconds: int) -> None:
         """Set the timer to one stored schedule and store its next slot time."""
@@ -713,8 +719,7 @@ class ConnectionScheduleService:
             raise UnknownReferenceError(
                 f"connection {write.connection_id!r} not found", {"field": "input.connection_id"}
             )
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        refuse_if_deleting(connection)
         others = [
             schedule
             for schedule in await self._schedules().list_for_connection(

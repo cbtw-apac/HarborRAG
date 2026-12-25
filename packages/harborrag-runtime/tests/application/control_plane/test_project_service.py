@@ -8,6 +8,7 @@ import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import (
+    HarborAlreadyRunningError,
     HarborAuthorizationUnavailableError,
     HarborInUseError,
     HarborNotFoundError,
@@ -551,6 +552,32 @@ async def test_deleting_a_project_when_the_grants_cannot_be_read_keeps_everythin
     assert len(removal.calls) == removals_before
     assert await control_plane.projects.get("demo", tenant_ids=None) is not None
     assert len(await _deleted_rows(control_plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cascade_refused_by_an_ingestion_names_the_run_and_its_connection() -> None:
+    """The caller learns which run to wait for or cancel, and nothing is removed.
+
+    Kills the mutants that leave out the run's ID or the connection's ref.
+    """
+    runs = Runs()
+    projects, connections, control_plane, removal = _services(runs)
+    await projects.put(
+        tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
+    )
+    await connections.put(ConnectionKey("acme", "demo", "demo-tickets"), JIRA_WRITE, actor="u")
+    runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
+
+    with pytest.raises(HarborAlreadyRunningError, match="'demo/demo-tickets' is ingesting") as busy:
+        await projects.delete(tenant_id="acme", project_id="demo", actor="u", cascade=True)
+    await connections.aclose()
+
+    assert busy.value.details == {
+        "ingestion_id": "ing_running",
+        "connection_ref": "demo/demo-tickets",
+    }
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert removal.calls == []
 
 
 @pytest.mark.acl

@@ -57,7 +57,7 @@ from harborrag_runtime.connections import (
     reference_issues,
 )
 from harborrag_runtime.ingestion.connection_checks import ConnectionTestReport
-from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
+from harborrag_runtime.ingestion.connections import being_deleted, refuse_if_deleting
 
 from .active_runs import active_run
 from .connection_models import (
@@ -554,8 +554,7 @@ class ConnectionService:
         if item_refs:
             raise HarborCapabilityError("syncing selected items is not supported yet")
         connection = await self._require(key)
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        refuse_if_deleting(connection)
         validate_connection(
             source_types.get(connection.source_type),
             connection.credentials,
@@ -637,12 +636,9 @@ class ConnectionService:
             return self._join_removal(connection, purge=purge)
         if purge:
             await refuse_if_granted(self._grants_naming, connection)
-        active = await self._active_run(key.tenant_id, connection.source_key)
-        if active is not None:
-            raise HarborAlreadyRunningError(
-                "an ingestion is running for this connection",
-                details={"ingestion_id": active.task_id},
-            )
+        await self.refuse_if_running(
+            key.tenant_id, connection.source_key, "an ingestion is running for this connection"
+        )
         job = await self._start_job(connection, actor=actor, purge=purge)
         if not await self.claim_removal(connection, job_id=job.id, purge=purge):
             await control_plane.jobs.save(finished_job(job, "cancelled"))
@@ -696,7 +692,7 @@ class ConnectionService:
         job_id = removal_job_id(connection)
         running_purge = bool((connection.status_detail or {}).get("purge", False))
         if not job_id or running_purge is not purge:
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+            raise being_deleted(connection)
         self.spawn(self.finish_deletion(connection, job_id=job_id, purge=purge))
         return job_id
 
@@ -803,21 +799,27 @@ class ConnectionService:
                 )
         return len(connections)
 
-    async def refuse_if_running(self, tenant_id: str, source_key: str) -> None:
-        """Refuse a new ingestion of a connection that has a pending, running or paused one.
+    async def refuse_if_running(
+        self,
+        tenant_id: str,
+        source_key: str,
+        message: str = "an ingestion is already running",
+        **more: str,
+    ) -> None:
+        """Refuse a request while the connection has a pending, running or paused ingestion.
 
         Args:
             tenant_id: Tenant of the connection.
             source_key: The connection's source key, which its runs carry.
+            message: The refusal's text.
+            **more: What the refusal's ``details`` hold besides ``ingestion_id``.
 
         Raises:
             HarborAlreadyRunningError: An ingestion is active; ``details.ingestion_id`` names it.
         """
-        active = await self._active_run(tenant_id, source_key)
-        if active is not None:
-            raise HarborAlreadyRunningError(
-                "an ingestion is already running", details={"ingestion_id": active.task_id}
-            )
+        run = await self._active_run(tenant_id, source_key)
+        if run is not None:
+            raise HarborAlreadyRunningError(message, details={"ingestion_id": run.task_id, **more})
 
     async def _active_run(self, tenant_id: str, source_key: str) -> IngestionTask | None:
         """Return the connection's pending, running or paused run, settling ended ones first."""

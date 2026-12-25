@@ -20,6 +20,8 @@ ConnectionStatus = Literal["active", "needs_reauth", "error", "deleting", "delet
 ConnectionPutOutcome = Literal["created", "overwritten"]
 
 ATTENTION_STATUSES: frozenset[str] = frozenset({"needs_reauth", "error"})
+REMOVED_STATUSES: frozenset[str] = frozenset({"deleting", "deleted"})
+"""A connection that nothing ingests any more: its removal runs, or left only its row."""
 CONNECTION_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 CONNECTION_ID_MAX_LENGTH = 63
 SYSTEM_ACTOR = "system"

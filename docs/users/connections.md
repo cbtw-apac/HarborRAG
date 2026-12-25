@@ -388,6 +388,10 @@ ones, and an API process retries it every 60 seconds until the project is gone. 
 cleanup that keeps failing, see
 [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
 
+A delete answers `409 already_running` while an ingestion of the connection runs, or of a
+connection in the project. `details.ingestion_id` names the run, so you can cancel it or
+wait for it. For a project, `details.connection_ref` names the connection too.
+
 While a project is being deleted, a `PUT` of it or of a connection in it answers
 `409 invalid_state`, because the delete would take what you save. Sending the `DELETE` with
 `cascade=true` again returns the `job_id` of the removal that is already running. Once the

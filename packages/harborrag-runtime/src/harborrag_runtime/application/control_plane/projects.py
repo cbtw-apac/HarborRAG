@@ -18,7 +18,6 @@ from typing import Any
 from uuid import uuid4
 
 from harborrag_core.contracts.errors import (
-    HarborAlreadyRunningError,
     HarborConflictError,
     HarborInUseError,
     HarborNotFoundError,
@@ -228,7 +227,8 @@ class ProjectService:
                 grants name it or one of its sources; then ``details["grant_ids"]`` lists
                 them.
             HarborAuthorizationUnavailableError: The grants could not be read.
-            HarborAlreadyRunningError: One of its connections is ingesting.
+            HarborAlreadyRunningError: One of its connections is ingesting;
+                ``details`` names it and the run.
             HarborUnavailableError: A connection deleted without purge could not be
                 purged, or a connection appeared meanwhile; the project is kept, so try
                 again.
@@ -244,11 +244,12 @@ class ProjectService:
         if not cascade:
             raise _still_in_use(connections)
         for connection in connections:
-            if await self._connections.connection_busy(tenant_id, connection.source_key):
-                raise HarborAlreadyRunningError(
-                    f"connection {connection.ref!r} is ingesting",
-                    details={"connection_ref": connection.ref},
-                )
+            await self._connections.refuse_if_running(
+                tenant_id,
+                connection.source_key,
+                f"connection {connection.ref!r} is ingesting",
+                connection_ref=connection.ref,
+            )
         job = await self._start_job(project, actor=actor, cascade=True)
         for connection in [*await self._deleted_connections(project), *connections]:
             await self._claim(project, connection, job_id=job.id)
