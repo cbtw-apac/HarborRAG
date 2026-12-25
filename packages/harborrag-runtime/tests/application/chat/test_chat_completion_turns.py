@@ -6,8 +6,9 @@ import asyncio
 
 import pytest
 
+from harborrag_adapters.models.runtime import HarborNoHealthyDeploymentError
 from harborrag_core.contracts.errors import ChatModelUnavailableError, HarborConflictError
-from harborrag_core.models.errors import HarborChatConnectionError
+from harborrag_core.models.errors import HarborChatConnectionError, HarborModelError
 from harborrag_runtime.application.chat import ChatApplicationService, ChatExecutionOptions
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
@@ -176,11 +177,21 @@ async def test_another_worker_is_refused_through_the_shared_lease() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
-    """A turn that fails releases the session so the next turn succeeds."""
-    chat = FakeChatFacade(
-        ChatScript(failure=HarborChatConnectionError("provider unreachable"), answer=ANSWER)
-    )
+@pytest.mark.parametrize(
+    "failure",
+    [
+        HarborChatConnectionError("provider unreachable"),
+        HarborNoHealthyDeploymentError("no healthy deployment", retryable=True),
+    ],
+    ids=["down", "no-healthy-deployment"],
+)
+async def test_a_failed_turn_frees_the_session_for_the_next_one(failure: HarborModelError) -> None:
+    """A turn whose model is down reads as unavailable and releases the session.
+
+    Mutant killed: only the chat family caught, which misses the router's own error once a
+    provider has failed a few times, and HTTP answers it with a 500.
+    """
+    chat = FakeChatFacade(ChatScript(failure=failure, answer=ANSWER))
     service, memory, _ = await _service(chat)
 
     with pytest.raises(ChatModelUnavailableError):
