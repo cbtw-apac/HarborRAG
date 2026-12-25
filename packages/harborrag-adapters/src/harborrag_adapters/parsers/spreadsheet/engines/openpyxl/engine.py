@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
 from harborrag_adapters.parsers.common.resources import (
     parse_input_suffix,
     read_parse_input_bytes,
@@ -58,7 +59,11 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
     )
 
     def parse(self, input: ParseInput) -> ParsedDocument:
-        """Route legacy `.xls` through xlrd and OpenXML workbooks through openpyxl."""
+        """Route legacy `.xls` through xlrd and OpenXML workbooks through openpyxl.
+
+        An OpenXML workbook renamed to `.xls` is still a zip container, which only
+        openpyxl can read.
+        """
 
         parse_input = self.coerce_input(input)
         source_bytes = guard_input_size(read_parse_input_bytes(parse_input))
@@ -85,7 +90,10 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                 metadata=self.metadata_for(parse_input, sheets=[]),
             )
 
-        if parse_input_suffix(parse_input) == ".xls":
+        if (
+            parse_input_suffix(parse_input) == ".xls"
+            and sniff_container(source_bytes) is not ContainerKind.ZIP
+        ):
             content, elements, sheet_names = self._parse_xls(parse_input, source_bytes)
         else:
             content, elements, sheet_names = self._parse_openxml(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 from typing import ClassVar
 
+from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
 from harborrag_adapters.parsers.common.limits import SPREADSHEET_MAX_ROWS
 from harborrag_adapters.parsers.common.resources import (
     parse_input_suffix,
@@ -19,12 +20,16 @@ from harborrag_adapters.parsers.common.validation import (
 )
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
 from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine
+from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+    ExcelSpreadsheetEngine,
+)
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 parser_logger = get_parser_logger("csv")
 
 _DELIMITERS = ",;\t|"
+_WORKBOOK_CONTAINERS = frozenset({ContainerKind.ZIP, ContainerKind.OLE})
 
 
 def _header_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
@@ -56,16 +61,42 @@ def _header_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
     return HeaderDialect
 
 
+def _file_dialect(lines: list[str], *, tsv: bool) -> type[csv.Dialect]:
+    """Sniff the dialect from the start of the file, or fall back to its header.
+
+    The sniffer turns quote escaping off when its sample holds no escaped quote.
+    Later rows can still hold one, so escaping is always turned back on.
+    """
+
+    try:
+        dialect = csv.Sniffer().sniff("".join(lines)[:4096], delimiters=_DELIMITERS)
+    except csv.Error:
+        return _header_dialect(lines, tsv=tsv)
+    dialect.doublequote = True
+    return dialect
+
+
+def _cell_text(cell: str) -> str:
+    """Return a cell on one line, since tabs and line breaks delimit the table."""
+
+    return " ".join(cell.strip().splitlines()).replace("\t", " ")
+
+
 class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
     """Render CSV and TSV inputs as tab-separated table text."""
 
     parser_name: ClassVar[str] = "csv"
     parser_engine: ClassVar[str] = "python/csv"
+    parser_version: ClassVar[str | None] = "1.1.0"
     suffixes: ClassVar[frozenset[str]] = frozenset({"csv", "tsv"})
     content_types: ClassVar[frozenset[str]] = frozenset({"text/csv", "text/tab-separated-values"})
 
     def parse(self, input: ParseInput) -> ParsedDocument:
-        """Sniff the dialect when possible and emit a single table element."""
+        """Sniff the dialect when possible and emit a single table element.
+
+        A workbook saved under a CSV name goes to the Excel engine, because its
+        binary rows would be dropped as undecodable text.
+        """
 
         parse_input = self.coerce_input(input)
         parser_logger.debug(
@@ -78,6 +109,8 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
             ),
         )
         data = guard_input_size(read_parse_input_bytes(parse_input))
+        if sniff_container(data) in _WORKBOOK_CONTAINERS:
+            return ExcelSpreadsheetEngine().parse(parse_input)
         physical_rows = (
             data.count(b"\n")
             + data.count(b"\r")
@@ -87,12 +120,7 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
         if physical_rows > SPREADSHEET_MAX_ROWS:
             raise ParseError(f"CSV physical row count exceeds parser limit {SPREADSHEET_MAX_ROWS}")
         lines, warnings = self._decode_lines(parse_input, data)
-        sample = "".join(lines)[:4096]
-        try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=_DELIMITERS)
-        except csv.Error:
-            dialect = _header_dialect(lines, tsv=parse_input_suffix(parse_input) == ".tsv")
-
+        dialect = _file_dialect(lines, tsv=parse_input_suffix(parse_input) == ".tsv")
         reader = csv.reader(lines, dialect=dialect, strict=True)
         rendered_rows: list[str] = []
         malformed_rows: list[dict[str, object]] = []
@@ -135,7 +163,7 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
                     }
                 )
                 continue
-            rendered = "\t".join(cell.strip() for cell in row).rstrip()
+            rendered = "\t".join(_cell_text(cell) for cell in row).rstrip()
             budget.consume_output(len(rendered) + 1)
             rendered_rows.append(rendered)
 

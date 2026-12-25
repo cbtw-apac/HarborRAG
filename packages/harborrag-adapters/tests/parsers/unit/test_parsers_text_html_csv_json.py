@@ -379,6 +379,27 @@ def test_csv_header_fallback_ignores_delimiters_inside_quoted_fields():
     assert dialect.delimiter == ";"
 
 
+def test_csv_parser_reads_escaped_quotes_that_the_sniffed_sample_lacks():
+    """The sniffer turns quote escaping off when its sample holds no escaped quote."""
+    plain_rows = "".join(f"{index},item,plain\n" for index in range(400))
+    content = f'id,name,note\n{plain_rows}400,a,"say ""x, y"" now"\n'
+
+    document = CsvParser().parse(ParseInput(content=content.encode(), filename="notes.csv"))
+
+    assert document.content.splitlines()[-1] == '400\ta\tsay "x, y" now'
+    assert document.warnings is None
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\t", "\u2028"])
+def test_csv_parser_keeps_a_cell_with_separators_in_one_cell(separator):
+    """Tabs and line breaks delimit the rendered table, so a cell cannot hold them."""
+    content = f'id,name,note\n1,a,"first{separator}second"\n'
+
+    document = CsvParser().parse(ParseInput(content=content.encode(), filename="notes.csv"))
+
+    assert document.content.splitlines() == ["id\tname\tnote", "1\ta\tfirst second"]
+
+
 def test_csv_parser_omits_malformed_rows_when_every_row_is_well_formed():
     document = CsvParser().parse(ParseInput(content="a,b\n1,2\n", filename="ok.csv"))
     assert "malformed_rows" not in document.metadata
