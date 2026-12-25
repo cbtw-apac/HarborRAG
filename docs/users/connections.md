@@ -379,12 +379,19 @@ connections. When its only connections are deleted ones, it purges them inside t
 request, with or without `cascade=true`, then deletes the project. If that purge fails,
 the answer is `503`, the project stays, and sending the same request again tries the
 purge again. A purge waits while a cleanup of the connection's documents keeps failing,
-so each retry answers `503` until that cleanup succeeds. A project that still has a live
+so each retry answers `503` until that cleanup succeeds. If the API stops before the
+request ends, an API process finishes the delete, unless the project has a live connection
+or an access grant by then: the project then stays. A project that still has a live
 connection, one still `deleting` included, answers `409 in_use` unless you send
 `cascade=true`. Then a background job purges the deleted connections first, then the live
 ones, and an API process retries it every 60 seconds until the project is gone. To find a
 cleanup that keeps failing, see
 [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
+
+While a project is being deleted, a `PUT` of it or of a connection in it answers
+`409 invalid_state`, because the delete would take what you save. Sending the `DELETE` with
+`cascade=true` again returns the `job_id` of the removal that is already running. Once the
+project is gone, you can use its `project_id` for a new one.
 
 A purge or a project delete answers `409 in_use` while an access grant names what it would
 delete. Revoke the grants in `details.grant_ids` first. A source or project that is being

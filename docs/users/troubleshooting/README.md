@@ -182,7 +182,7 @@ still has:
 - If every one was deleted without `purge=true`, it purges them inside the request, with
   or without `cascade=true`, and starts no background job. While a cleanup of one of them
   keeps failing, it answers `503 dependency_unavailable` with
-  `a deleted connection of the project could not be purged; try again`, and the project
+  `a connection of the project could not be removed or was added; try again`, and the project
   stays. `uv run harborrag projects delete PROJECT_ID` exits 6 with the same message.
 - If any other connection is left, one still `deleting` included, it needs
   `cascade=true` and otherwise answers `409 in_use`. With `cascade=true` it starts a

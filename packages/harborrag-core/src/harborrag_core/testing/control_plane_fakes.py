@@ -27,7 +27,7 @@ from harborrag_core.domain.connection_paging import (
     encode_connection_cursor,
 )
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
-from harborrag_core.domain.job import Job, JobStatus
+from harborrag_core.domain.job import Job, JobStatus, would_reopen
 from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.domain.project import Project
@@ -335,7 +335,10 @@ class FakeJobRepository:
         return job
 
     async def save(self, job: Job) -> Job:
-        """Insert or overwrite a job."""
+        """Insert or overwrite a job, but never set a finished one back."""
+        stored = self.jobs.get(job.id)
+        if stored is not None and would_reopen(stored=stored.status, saved=job.status):
+            return stored
         self.jobs[job.id] = job
         return job
 

@@ -63,7 +63,7 @@ class ConnectionNotFoundError(HarborValidationError):
 
 
 class ConnectionUnavailableError(HarborConflictError):
-    """The connection exists but cannot start a run in its current state."""
+    """The connection or its project is in a state that does not allow the request."""
 
     error_code = "invalid_state"
 

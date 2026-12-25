@@ -268,7 +268,18 @@ class JobRepositoryPort(Protocol):
         """One job by id within ``tenant_ids``, or None."""
 
     async def save(self, job: Job) -> Job:
-        """Insert or update a job row."""
+        """Insert or update a job row, but never set a finished job back.
+
+        A caller may hold an older copy of a job that has ended since. Saving it as
+        ``queued`` or ``running`` changes nothing. A finished job can still be saved with
+        another finished status.
+
+        Args:
+            job: The job to store.
+
+        Returns:
+            The stored job: ``job``, or the finished one it would have set back.
+        """
 
     async def append_event(self, job_id: str, event: HarborEvent) -> None:
         """Append to the job's ordered event log (WS reconnect replay source)."""

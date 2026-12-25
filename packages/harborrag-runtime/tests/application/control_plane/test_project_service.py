@@ -429,8 +429,8 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
 
     The cascade claims the deleted connection with the live one when it starts, so
     the one failure leaves a ``deleting`` row and the next pass purges it. Kills the
-    mutant that deletes the project without checking what remains: the remaining row
-    would refuse the delete.
+    mutants: the project deleted without checking what remains, which the remaining row
+    would refuse; and the reason of the failure replaced by "connections remain".
     """
     projects, connections, control_plane, removal = services
     await _project_with_deleted_connection(services, live=True)
@@ -445,7 +445,7 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     finished = await control_plane.jobs.get(job_id, tenant_ids=None)
 
     assert interrupted is not None
-    assert (interrupted.status, interrupted.last_error) == ("running", "connections remain")
+    assert (interrupted.status, interrupted.last_error) == ("running", "RuntimeError")
     assert kept is not None
     assert finished is not None and finished.status == "succeeded"
     assert await control_plane.projects.get("demo", tenant_ids=None) is None

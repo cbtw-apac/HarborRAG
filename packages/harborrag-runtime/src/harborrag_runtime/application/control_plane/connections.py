@@ -29,6 +29,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import Connection, ConnectionStatus, require_connection_id
 from harborrag_core.domain.job import Job
+from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTask
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
@@ -84,6 +85,7 @@ from .connection_writes import (
 )
 from .effect_recovery import defer_retirement, log_activity, retire_refs
 from .grant_guard import refuse_if_granted
+from .project_deletes import refuse_if_project_deleting
 from .removal_hold import RemovalFailure, RemovalHold, removal_error, removal_job_id
 from .removal_pass import DELETE_CONNECTION_JOB, RemovalPass, finished_job
 from .schedule_settings import read_schedule_settings
@@ -94,7 +96,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.connections")
 
-_CLAIMABLE_STATUSES: frozenset[ConnectionStatus] = frozenset(
+CLAIMABLE_STATUSES: frozenset[ConnectionStatus] = frozenset(
     {"active", "needs_reauth", "error", "deleted"}
 )
 """Every status but ``deleting``, which means another removal already holds the row."""
@@ -294,7 +296,7 @@ class ConnectionService:
             HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
             HarborConflictError: Without either, another write landed twice in a row
                 between reading the connection and saving it.
-            ConnectionUnavailableError: The connection is being deleted.
+            ConnectionUnavailableError: The connection or its project is being deleted.
         """
         _require_connection_id(key)
         guarded = expected_version is None and not create_only
@@ -354,7 +356,7 @@ class ConnectionService:
             ConcurrentWriteError: ``guarded`` and another write landed first.
         """
         control_plane = self._control_plane()
-        await self._require_project(key)
+        await refuse_if_project_deleting(control_plane, await self._require_project(key))
         spec = source_types.get(write.source_type)
         existing = await control_plane.connections.get(
             tenant_id=key.tenant_id, project_id=key.project_id, connection_id=key.connection_id
@@ -704,7 +706,7 @@ class ConnectionService:
         *,
         job_id: str,
         purge: bool,
-        only_from: frozenset[ConnectionStatus] = _CLAIMABLE_STATUSES,
+        only_from: frozenset[ConnectionStatus] = CLAIMABLE_STATUSES,
     ) -> bool:
         """Mark the connection ``deleting`` for ``job_id``, unless a removal already holds it.
 
@@ -728,7 +730,7 @@ class ConnectionService:
             source_key=connection.source_key,
             status="deleting",
             detail={"job_id": job_id, "purge": purge},
-            only_from=only_from & _CLAIMABLE_STATUSES,
+            only_from=only_from & CLAIMABLE_STATUSES,
         )
 
     async def finish_deletion(
@@ -841,12 +843,13 @@ class ConnectionService:
             raise HarborNotFoundError(f"connection {key.connection_id!r} not found")
         return connection
 
-    async def _require_project(self, key: ConnectionKey) -> None:
-        """Raise not found unless the project exists in the tenant, naming a near match."""
+    async def _require_project(self, key: ConnectionKey) -> Project:
+        """Return the tenant's project, or raise not found, naming a near match."""
         projects = self._control_plane().projects
         tenants = frozenset({key.tenant_id})
-        if await projects.get(key.project_id, tenant_ids=tenants) is not None:
-            return
+        project = await projects.get(key.project_id, tenant_ids=tenants)
+        if project is not None:
+            return project
         wanted = key.project_id.casefold()
         match = next(
             (
