@@ -26,6 +26,7 @@ from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.sse import bounded_sse_frames, rechecked_frames, with_heartbeat
 from harborrag_app.api.v1.admin.dependencies import error_responses
 from harborrag_app.operations.contract import route_kwargs
+from harborrag_app.operations.schemas.common import StorableId
 from harborrag_app.operations.schemas.connections import IngestionOut, IngestionStartRequest
 from harborrag_app.operations.schemas.ingestions import (
     IngestionDocumentPage,
@@ -103,7 +104,7 @@ async def list_ingestions(
     **route_kwargs("get_ingestion"),
 )
 async def get_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """One ingestion run of the tenant."""
     return await operations.get_ingestion(scope, ingestion_id)
@@ -115,7 +116,7 @@ async def get_ingestion(
     **route_kwargs("list_ingestion_documents"),
 )
 async def list_ingestion_documents(
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     query: Annotated[IngestionDocumentQuery, Query()],
@@ -130,7 +131,7 @@ async def list_ingestion_documents(
     **route_kwargs("stream_ingestion"),
 )
 async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and header
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     context: ResponseContextDependency,
@@ -204,7 +205,7 @@ def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:
     **route_kwargs("pause_ingestion"),
 )
 async def pause_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Pause a run; 409 when its status does not allow it."""
     return await operations.pause_ingestion(scope, ingestion_id)
@@ -216,7 +217,7 @@ async def pause_ingestion(
     **route_kwargs("resume_ingestion"),
 )
 async def resume_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Resume a run; 409 when its status does not allow it."""
     return await operations.resume_ingestion(scope, ingestion_id)
@@ -228,7 +229,7 @@ async def resume_ingestion(
     **route_kwargs("cancel_ingestion"),
 )
 async def cancel_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Cancel a run; 409 when its status does not allow it."""
     return await operations.cancel_ingestion(scope, ingestion_id)
@@ -240,7 +241,7 @@ async def cancel_ingestion(
     **route_kwargs("retry_ingestion_failures"),
 )
 async def retry_ingestion_failures(  # noqa: PLR0913 - the route's dependencies and body
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     response: Response,

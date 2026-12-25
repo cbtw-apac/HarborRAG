@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, WithJsonSchema
 from pydantic.json_schema import JsonDict
 
-from harborrag_app.operations.schemas.common import ApiModel
+from harborrag_app.operations.schemas.common import ApiModel, StorableId, StorableText
 
 SourceTypeName = Literal["jira", "confluence", "sharepoint", "local_file", "github"]
 ConnectionStatusName = Literal["active", "needs_reauth", "error", "deleting"]
@@ -91,7 +91,7 @@ class ConnectionWriteRequest(ApiModel):
     """``PUT`` body: everything about one connection, config replaced as a whole."""
 
     source_type: SourceTypeName = Field(description="Required on create; can't change later")
-    name: str | None = Field(
+    name: StorableText | None = Field(
         default=None,
         min_length=1,
         max_length=255,
@@ -117,7 +117,7 @@ class ConnectionTestRequest(ApiModel):
     """``test`` body: form values to check before saving them."""
 
     source_type: SourceTypeName
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: StorableText | None = Field(default=None, min_length=1, max_length=255)
     credentials: dict[str, CredentialValueIn] = Field(
         default_factory=dict, description=_CREDENTIALS_HELP, json_schema_extra=_CREDENTIALS_SCHEMA
     )
@@ -137,7 +137,7 @@ class ConnectionTestRequest(ApiModel):
 class IngestionStartRequest(ApiModel):
     """``POST /v1/admin/ingestions`` body: the connection to ingest and how."""
 
-    project_id: str = Field(min_length=1, max_length=128, description="The connection's project")
+    project_id: StorableId = Field(description="The connection's project")
     connection_id: str = Field(pattern=ID_PATTERN, description="The connection to ingest")
     mode: Literal["incremental", "force"] = Field(
         default="incremental",
@@ -160,8 +160,8 @@ class IngestionStartRequest(ApiModel):
 class ProjectWriteRequest(ApiModel):
     """``PUT`` body of a project."""
 
-    project_name: str = Field(min_length=1, max_length=255)
-    project_description: str | None = Field(default=None, max_length=2000)
+    project_name: StorableText = Field(min_length=1, max_length=255)
+    project_description: StorableText | None = Field(default=None, max_length=2000)
 
 
 class LastIngestionOut(BaseModel):

@@ -199,6 +199,10 @@ one envelope:
   refuses HarborRAG's own credentials, and no service handles that itself, the answer is
   `503 dependency_unavailable` with that name in `details.dependency`.
 - A `405` keeps its `Allow` header and uses code `not_found`.
+- An ID that is empty, holds a control character or is over 128 characters (192 for a
+  `connection_ref`) is `422 validation_error` before any lookup, because PostgreSQL cannot
+  store a NUL and would answer like an outage. Type a new ID field as `StorableId` from
+  `operations/schemas/common.py`. The connection picker alone answers `404 not_found`.
 
 Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appear in the
 logs. The API keeps a valid `X-Trace-Id` or W3C `traceparent` the caller sends, and mints
