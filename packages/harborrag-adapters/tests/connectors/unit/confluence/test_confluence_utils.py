@@ -106,6 +106,6 @@ def test_content_id_from_record_with_path_fragments_raises() -> None:
         content_id_from_record(record)
 
 
-def test_display_url_for_datacenter_uses_display_path() -> None:
-    url = display_url(DC_BASE, ConfluenceDeploymentType.DATACENTER, "ENG", "1", "Page One")
-    assert url == f"{DC_BASE}/display/ENG/Page+One"
+def test_display_url_for_datacenter_keeps_the_context_path() -> None:
+    url = display_url(f"{DC_BASE}/wiki", ConfluenceDeploymentType.DATACENTER, "ENG", "1")
+    assert url == f"{DC_BASE}/wiki/pages/viewpage.action?pageId=1"
