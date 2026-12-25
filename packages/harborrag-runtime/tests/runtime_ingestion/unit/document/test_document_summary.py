@@ -77,7 +77,28 @@ async def test_published_result_title_falls_back_to_the_source_record_name() -> 
 
 
 @pytest.mark.asyncio
-async def test_published_result_title_is_none_without_title_filename_or_name() -> None:
+async def test_published_result_title_falls_back_to_the_file_name_in_the_path() -> None:
+    """GitHub's ``SourceRecord`` names its file only in ``path``."""
+    recorded = AsyncMock()
+    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
+    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
+
+    await service.record_published_document(
+        "task-1",
+        _planned_with_metadata({"path": "docs/guide.pdf"}),
+        DocumentReleaseOutcome(
+            document_id="document-1",
+            document_version_id="version-1",
+            decision=SourceAdmissionDecision.NEW,
+        ),
+    )
+
+    result = recorded.await_args.args[0]
+    assert result.result["title"] == "guide.pdf"
+
+
+@pytest.mark.asyncio
+async def test_published_result_title_is_none_without_a_title_or_file_name() -> None:
     recorded = AsyncMock()
     control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
     service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))

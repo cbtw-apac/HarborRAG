@@ -1,12 +1,13 @@
 """Table-mode views of operation bodies, for a person at a terminal.
 
 They draw the same serialized body that JSON and YAML print. Values are printed as
-plain text, never read as Rich markup.
+plain text, never read as Rich markup, and cannot send terminal escape codes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from unicodedata import category
 
 from rich import box
 from rich.console import Console
@@ -105,7 +106,7 @@ def _print_completion(console: Console, data: Mapping[str, object]) -> None:
     console.print()
     for citation in citations:
         if isinstance(citation, Mapping):
-            link = f" ({citation['url']})" if citation.get("url") else ""
+            link = f" ({_scalar(citation['url'])})" if citation.get("url") else ""
             console.print(Text(f"[{citation.get('n')}] {_scalar(citation.get('title'))}{link}"))
 
 
@@ -189,9 +190,11 @@ def _secret(status: Mapping[str, object]) -> str:
 
 
 def _scalar(value: object) -> str:
-    """A leaf value as text; ``-`` for null or empty."""
+    """A leaf value as text; ``-`` for null or empty. Only line-break and tab controls are kept."""
     if value is None or value == {} or value == []:
         return _EMPTY
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(value)
+    return "".join(
+        character for character in str(value) if character in "\n\t" or category(character) != "Cc"
+    )

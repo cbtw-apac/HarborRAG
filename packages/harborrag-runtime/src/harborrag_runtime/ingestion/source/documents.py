@@ -7,6 +7,7 @@ alongside its document_ref; logs carry its IDs, stage and codes.
 from __future__ import annotations
 
 import logging
+from pathlib import PurePosixPath
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -201,6 +202,7 @@ class SourceDocumentService:
                     source.metadata.get("title"),
                     source.metadata.get("filename"),
                     source.metadata.get("name"),
+                    PurePosixPath(str(source.metadata.get("path") or "")).name,
                 )
                 if candidate and (stripped := str(candidate).strip())
             ),
