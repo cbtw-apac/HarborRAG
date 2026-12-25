@@ -96,16 +96,19 @@ async def test_published_result_title_is_none_without_title_filename_or_name() -
     assert result.result["title"] is None
 
 
+@pytest.mark.parametrize("unusable", ["   ", "", False])
 @pytest.mark.asyncio
-async def test_published_result_title_skips_a_blank_candidate_for_the_next_one() -> None:
-    """A blank ``title`` (e.g. an empty Graph field) must not block the ``name`` fallback."""
+async def test_published_result_title_skips_an_unusable_candidate_for_the_next_one(
+    unusable: object,
+) -> None:
+    """A blank or false ``title`` (e.g. an empty Graph field) must not block the fallback."""
     recorded = AsyncMock()
     control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
     service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
 
     await service.record_published_document(
         "task-1",
-        _planned_with_metadata({"title": "   ", "name": "Report.pdf"}),
+        _planned_with_metadata({"title": unusable, "name": "Report.pdf"}),
         DocumentReleaseOutcome(
             document_id="document-1",
             document_version_id="version-1",

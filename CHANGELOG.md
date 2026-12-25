@@ -17,6 +17,7 @@ server, and give each deployment its own Temporal namespace.
 - Manage ingestion schedules with `harborrag schedules`. Use `get --etag-only` and `update --if-match` to protect changes against concurrent edits. [#176](https://github.com/cbtw-apac/HarborRAG/pull/176)
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Read each document's `title`, such as its file name, page title or issue summary, in the failure inbox and in an ingestion's documents, and find failures by title with `q`. SharePoint and local files have no title in ingestions run before the upgrade. `document_ref` stays the source's own ID. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 #### harborrag-adapters

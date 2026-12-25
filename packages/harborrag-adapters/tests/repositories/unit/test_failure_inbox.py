@@ -265,6 +265,25 @@ async def test_search_matches_the_readable_title_not_just_the_opaque_source_item
 
 
 @pytest.mark.asyncio
+async def test_search_matches_an_exact_copy_of_a_title_with_accented_capitals(
+    inbox: Inbox,
+) -> None:
+    control_plane, seed = inbox
+    await seed.task("run-accent")
+    await seed.result(
+        "run-accent",
+        "doc-accent",
+        "failed",
+        400,
+        {**_failed("parse_failed"), "title": "ÉTÉ.pdf"},
+    )
+
+    by_title = await _page(control_plane, q="ÉTÉ.pdf")
+
+    assert [item.document_id for item in by_title.items] == ["doc-accent"]
+
+
+@pytest.mark.asyncio
 async def test_keyset_pages_walk_every_item_newest_first(inbox: Inbox) -> None:
     control_plane, _ = inbox
 

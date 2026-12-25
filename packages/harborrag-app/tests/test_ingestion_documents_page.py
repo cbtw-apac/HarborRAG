@@ -199,7 +199,7 @@ def test_status_filter_keeps_one_status(client: TestClient) -> None:
     assert [item["document_id"] for item in skipped] == ["doc-b"]
 
 
-def test_document_ref_prefers_title_over_the_opaque_source_item_id(
+def test_document_ref_keeps_the_source_id_beside_the_title(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A connector like SharePoint stores an opaque ``source_item_id``; ``document_ref``
@@ -232,6 +232,14 @@ def test_document_ref_prefers_title_over_the_opaque_source_item_id(
             "duration_ms": None,
         }
     ]
+
+
+def test_a_blank_stored_title_is_null(client: TestClient, runs: _Runs) -> None:
+    runs.add("doc-blank", "published", 5, title="")
+
+    items = client.get(_URL, params={"status": "succeeded"}).json()["items"]
+
+    assert {item["document_id"]: item["title"] for item in items}["doc-blank"] is None
 
 
 def test_document_ref_disambiguates_local_files_sharing_a_title(

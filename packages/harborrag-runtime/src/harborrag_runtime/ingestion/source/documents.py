@@ -202,7 +202,7 @@ class SourceDocumentService:
                     source.metadata.get("filename"),
                     source.metadata.get("name"),
                 )
-                if candidate is not None and (stripped := str(candidate).strip())
+                if candidate and (stripped := str(candidate).strip())
             ),
             None,
         )

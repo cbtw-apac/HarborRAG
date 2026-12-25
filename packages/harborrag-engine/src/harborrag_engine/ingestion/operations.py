@@ -473,7 +473,7 @@ def _document_item(result: StoredTaskDocumentResult) -> dict[str, Any]:
     document_id = str(result.document_id)
     base = {
         "document_ref": str(result.result.get("source_item_id") or document_id),
-        "title": result.result.get("title"),
+        "title": _text(result.result.get("title")),
         "document_id": document_id,
         # TODO: record per-document duration so duration_ms can be filled.
         "duration_ms": None,

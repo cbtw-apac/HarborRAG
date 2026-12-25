@@ -256,13 +256,12 @@ def _item_conditions(
     if stage_condition is not None:
         conditions.append(stage_condition)
     if q:
-        needle = q.lower()
         conditions.append(
             or_(
-                func.lower(ranked.c.document_id).contains(needle, autoescape=True),
-                func.lower(_text(ranked, "source_item_id")).contains(needle, autoescape=True),
-                func.lower(_text(ranked, "safe_error_code")).contains(needle, autoescape=True),
-                func.lower(_text(ranked, "title")).contains(needle, autoescape=True),
+                ranked.c.document_id.icontains(q, autoescape=True),
+                _text(ranked, "source_item_id").icontains(q, autoescape=True),
+                _text(ranked, "safe_error_code").icontains(q, autoescape=True),
+                _text(ranked, "title").icontains(q, autoescape=True),
             )
         )
     return conditions

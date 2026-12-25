@@ -93,7 +93,7 @@ class _Runs:
             "retryable": retryable,
             "source_item_id": f"item-{document_id}",
         }
-        if title:
+        if title is not None:
             result["title"] = title
         if code:
             result["safe_error_code"] = code
@@ -404,7 +404,7 @@ def test_error_category_unknown_matches_failures_without_a_code(
     assert body["counts"] == {"unknown": 1}
 
 
-def test_document_ref_prefers_title_over_the_opaque_source_item_id(
+def test_document_ref_keeps_the_source_id_beside_the_title(
     client: TestClient, seeded: _Runs, keys: dict[str, str]
 ) -> None:
     """A connector like SharePoint stores an opaque ``source_item_id``; ``document_ref``
@@ -416,6 +416,16 @@ def test_document_ref_prefers_title_over_the_opaque_source_item_id(
 
     assert [item["document_ref"] for item in body["items"]] == ["item-doc-sp"]
     assert [item["title"] for item in body["items"]] == ["Report.pdf"]
+
+
+def test_a_blank_stored_title_is_null(
+    client: TestClient, seeded: _Runs, keys: dict[str, str]
+) -> None:
+    seeded.fail("run-wiki", "doc-blank", source_key=keys["demo-wiki"], minutes=61, title="")
+
+    body = client.get(_LIST, params={"q": "doc-blank"}).json()
+
+    assert [item["title"] for item in body["items"]] == [None]
 
 
 def test_filters_narrow_by_project_connection_and_category(
