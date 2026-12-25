@@ -55,7 +55,18 @@ class ProjectRepositoryPort(Protocol):
         """One project by id within ``tenant_ids``, or None."""
 
     async def create(self, project: Project) -> Project:
-        """Persist a new project and return it."""
+        """Persist a new project and return it.
+
+        Args:
+            project: The project; its ID is unique across all tenants.
+
+        Returns:
+            The stored project at version 1.
+
+        Raises:
+            HarborConflictError: A project already has this ID, for example one that another
+                request created after the caller looked.
+        """
 
     async def update(self, project: Project, *, expected_version: int | None = None) -> Project:
         """Persist changes to an existing project, advance its version and return it.
@@ -68,7 +79,9 @@ class ProjectRepositoryPort(Protocol):
             The stored project with its new version.
 
         Raises:
-            HarborPreconditionFailedError: ``expected_version`` is not the stored version.
+            HarborPreconditionFailedError: ``expected_version`` is not the stored version, or
+                the project is gone.
+            HarborConflictError: The project is gone and no ``expected_version`` was given.
         """
 
     async def delete(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> None:

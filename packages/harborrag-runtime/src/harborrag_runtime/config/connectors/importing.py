@@ -203,8 +203,20 @@ class ConnectionImportService:
         return ImportResult(created, updated, plan.projects_to_create)
 
     async def _create_projects(self, plan: ImportPlan) -> list[str]:
-        """Create the plan's missing projects; return the ones this call created."""
+        """Create the plan's missing projects.
+
+        Args:
+            plan: The plan being applied.
+
+        Returns:
+            The projects this call created, without those another process created first.
+
+        Raises:
+            HarborConflictError: Another tenant has a project with the same ID, so the
+                plan's connections cannot be written into it.
+        """
         created: list[str] = []
+        scope = frozenset({plan.tenant_id})
         for project_id in plan.projects_to_create:
             try:
                 await self._projects.create(
@@ -216,6 +228,8 @@ class ConnectionImportService:
                     )
                 )
             except (HarborConflictError, HarborPreconditionFailedError):
+                if await self._projects.get(project_id, tenant_ids=scope) is None:
+                    raise
                 log_event(
                     logger,
                     "config.connection_import_project_exists",

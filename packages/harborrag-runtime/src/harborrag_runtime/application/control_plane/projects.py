@@ -159,6 +159,8 @@ class ProjectService:
                 holds it that no longer builds as a project, such as one in tenant ``*``.
             ConnectionUnavailableError: The project is being deleted.
             HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
+            HarborConflictError: Another request created or deleted the project meanwhile, and
+                no precondition was sent.
         """
         if not CONNECTION_ID_PATTERN.fullmatch(project_id):
             raise ConnectionValidationError(
@@ -176,14 +178,15 @@ class ProjectService:
         if existing is None:
             if expected_version is not None:
                 raise HarborPreconditionFailedError("project does not exist")
-            created = await projects.create(
+            created = await self._create(
                 Project(
                     id=project_id,
                     name=name,
                     collection=project_id,
                     tenant_id=tenant_id,
                     description=description or "",
-                )
+                ),
+                create_only=create_only,
             )
             await self._record(created, "created", actor)
             return await self._view(created), True, created.version
@@ -199,6 +202,27 @@ class ProjectService:
         updated = await projects.update(replacement, expected_version=expected)
         await self._record(updated, "updated", actor)
         return await self._view(updated), False, updated.version
+
+    async def _create(self, project: Project, *, create_only: bool) -> Project:
+        """Store a new project, or refuse one that another request created first.
+
+        Args:
+            project: The project to store.
+            create_only: ``If-None-Match: *`` was sent.
+
+        Returns:
+            The stored project.
+
+        Raises:
+            HarborPreconditionFailedError: The project exists and ``create_only`` is set.
+            HarborConflictError: The project exists.
+        """
+        try:
+            return await self._control_plane().projects.create(project)
+        except HarborConflictError as error:
+            if create_only:
+                raise HarborPreconditionFailedError("project already exists") from error
+            raise
 
     async def delete(
         self, *, tenant_id: str, project_id: str, actor: str, cascade: bool = False

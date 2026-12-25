@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     HarborAuthorizationUnavailableError,
+    HarborConflictError,
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
@@ -189,6 +191,90 @@ async def test_put_with_an_unchanged_body_keeps_version_and_activity(services: S
             actor="u",
             expected_version=0,
         )
+
+
+def _change_after_the_next_read(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[FakeProjectRepository], Awaitable[object]]
+) -> None:
+    """Let another request run ``change`` between the next read of a project and its write."""
+    read = FakeProjectRepository.get
+
+    async def read_then_change(
+        store: FakeProjectRepository, project_id: str, *, tenant_ids: frozenset[str] | None
+    ) -> Project | None:
+        found = await read(store, project_id, tenant_ids=tenant_ids)
+        monkeypatch.setattr(FakeProjectRepository, "get", read)
+        await change(store)
+        return found
+
+    monkeypatch.setattr(FakeProjectRepository, "get", read_then_change)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("create_only", "refusal"),
+    [(False, HarborConflictError), (True, HarborPreconditionFailedError)],
+    ids=["unconditional", "if-none-match"],
+)
+async def test_two_first_puts_of_a_project_create_it_once(
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    create_only: bool,
+    refusal: type[HarborConflictError],
+) -> None:
+    """The slower one is refused; with ``If-None-Match: *`` as when the project was there.
+
+    Kills the mutants: the faster one's project written over; the header answered with 409.
+    """
+    projects, _, control_plane, _ = services
+    first = Project(id="demo", name="First", collection="demo", tenant_id="acme")
+    _change_after_the_next_read(monkeypatch, lambda store: store.create(first))
+
+    with pytest.raises(HarborConflictError) as refused:
+        await projects.put(
+            tenant_id="acme",
+            project_id="demo",
+            name="Second",
+            description=None,
+            actor="u",
+            create_only=create_only,
+        )
+
+    assert type(refused.value) is refusal
+    assert control_plane.projects.projects["demo"].name == "First"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expected_version", "refusal"),
+    [(None, HarborConflictError), (1, HarborPreconditionFailedError)],
+    ids=["unconditional", "if-match"],
+)
+async def test_a_put_does_not_bring_back_a_project_deleted_after_its_read(
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    expected_version: int | None,
+    refusal: type[HarborConflictError],
+) -> None:
+    """Kills the mutants: the deleted project stored again; the header answered with 409."""
+    projects, _, control_plane, _ = services
+    await projects.put(
+        tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
+    )
+    _change_after_the_next_read(monkeypatch, lambda store: store.delete("demo", tenant_ids=None))
+
+    with pytest.raises(HarborConflictError) as refused:
+        await projects.put(
+            tenant_id="acme",
+            project_id="demo",
+            name="DEMO runbooks",
+            description=None,
+            actor="u",
+            expected_version=expected_version,
+        )
+
+    assert type(refused.value) is refusal
+    assert "demo" not in control_plane.projects.projects
 
 
 @pytest.mark.asyncio

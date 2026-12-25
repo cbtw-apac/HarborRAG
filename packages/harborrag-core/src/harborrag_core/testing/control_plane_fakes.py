@@ -86,6 +86,8 @@ class FakeProjectRepository:
 
     async def create(self, project: Project) -> Project:
         """Store a new project at version 1."""
+        if project.id in self.projects:
+            raise HarborConflictError(f"project {project.id!r} already exists")
         project.version = 1
         self.projects[project.id] = project
         return project
@@ -95,7 +97,9 @@ class FakeProjectRepository:
         stored = self.projects.get(project.id)
         if expected_version is not None and (stored is None or stored.version != expected_version):
             raise HarborPreconditionFailedError("project version does not match")
-        project.version = (stored.version if stored else 0) + 1
+        if stored is None:
+            raise HarborConflictError(f"project {project.id!r} no longer exists")
+        project.version = stored.version + 1
         self.projects[project.id] = project
         return project
 
