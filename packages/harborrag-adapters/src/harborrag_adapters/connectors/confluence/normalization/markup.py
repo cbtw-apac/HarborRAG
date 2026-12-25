@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 
 from .errors import ConfluenceNormalizationError
@@ -25,7 +25,7 @@ _TAG_KINDS = {
     "ri:page": "link",
     "ac:structured-macro": "macro",
     "ac:rich-text-body": "group",
-    "ac:plain-text-body": "group",
+    "ac:plain-text-body": "macro_source",
 }
 _VOID_TAGS = frozenset({"br", "hr", "img", "meta", "link", "input", "ri:attachment", "ri:page"})
 _CODE_MACROS = frozenset({"code", "noformat"})
@@ -111,13 +111,13 @@ class ConfluenceMarkupParser:
             or value.attributes.get("ac:macro-id")
             or f"markup:{'.'.join(str(part) for part in value.path)}"
         )
-        if self._is_code_macro(value):
-            return ConfluenceNode(
-                kind="code_block",
-                source_id=source_id,
-                text=self._plain_text_body(value),
-            )
+        code = self._code_text(value)
+        if code is not None:
+            return ConfluenceNode(kind="code_block", source_id=source_id, text=code)
         children = tuple(self._node(child) for child in value.children)
+        link_text = self._child_text(value, "ac:plain-text-link-body")
+        if tag == "ac:link" and link_text:
+            return self._text_link(source_id, link_text, children)
         kind = self._kind(value)
         if tag.startswith("h") and len(tag) == 2 and tag[1].isdigit():
             attributes["level"] = int(tag[1])
@@ -129,7 +129,9 @@ class ConfluenceMarkupParser:
             attributes["parameters"] = self._macro_parameters(value)
             if self._is_include_macro(macro_name):
                 attributes.update(self._include_target(value))
-            children = tuple(child for child in children if child.kind != "macro_parameter")
+            children = tuple(
+                child for child in children if child.kind not in {"macro_parameter", "macro_source"}
+            )
         if tag == "ri:attachment":
             attributes["filename"] = value.attributes.get("ri:filename", "")
             attributes["attachment_id"] = value.attributes.get("ri:content-id", "")
@@ -158,19 +160,29 @@ class ConfluenceMarkupParser:
             return "panel"
         return _TAG_KINDS.get(tag, "group")
 
-    @staticmethod
-    def _is_code_macro(value: _MutableNode) -> bool:
+    @classmethod
+    def _code_text(cls, value: _MutableNode) -> str | None:
+        """Return the text of a code macro, or ``None`` for any other element."""
         name = value.attributes.get("ac:name", "")
-        return value.tag == "ac:structured-macro" and normalize_macro_key(name) in _CODE_MACROS
+        if value.tag != "ac:structured-macro" or normalize_macro_key(name) not in _CODE_MACROS:
+            return None
+        return cls._child_text(value, "ac:plain-text-body")
 
     @staticmethod
-    def _plain_text_body(value: _MutableNode) -> str:
-        return "".join(
-            text
-            for child in value.children
-            if child.tag == "ac:plain-text-body"
-            for text in child.text
-        )
+    def _child_text(value: _MutableNode, tag: str) -> str | None:
+        """Return the text of the first direct child with this tag, or ``None`` without one."""
+        child = next((child for child in value.children if child.tag == tag), None)
+        return None if child is None else "".join(child.text)
+
+    @staticmethod
+    def _text_link(
+        source_id: str, text: str, children: tuple[ConfluenceNode, ...]
+    ) -> ConfluenceNode:
+        """Put a link's custom text on its target, so that it is one inline reference."""
+        target = next((child for child in children if child.kind in {"link", "media"}), None)
+        if target is None:
+            return ConfluenceNode(kind="link", source_id=source_id, text=text)
+        return replace(target, text=text)
 
     @staticmethod
     def _macro_parameters(value: _MutableNode) -> dict[str, str]:

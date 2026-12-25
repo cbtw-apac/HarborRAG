@@ -87,11 +87,51 @@ def test_empty_storage_code_macro_adds_no_element() -> None:
     assert [element.content for element in document.content] == ["Before"]
 
 
-def test_storage_page_link_keeps_its_custom_text() -> None:
+def test_code_macro_without_a_plain_text_body_keeps_its_visible_content() -> None:
     document = _normalize(
-        '<p>See <ac:link><ri:page ri:content-title="Runbook" />'
+        '<ac:structured-macro ac:name="code">'
+        "<ac:rich-text-body><p>Keep me</p></ac:rich-text-body></ac:structured-macro>"
+    )
+
+    assert [(element.type, element.content) for element in document.content] == [
+        ("paragraph", "Keep me")
+    ]
+    assert document.warnings == ("unsupported Confluence macro preserved: code",)
+
+
+def test_source_text_of_other_macros_is_not_indexed() -> None:
+    document = _normalize(
+        '<p>Before</p><ac:structured-macro ac:name="html">'
+        "<ac:plain-text-body><![CDATA[<style>body{color:red}</style>]]></ac:plain-text-body>"
+        "</ac:structured-macro>"
+    )
+
+    assert [element.content for element in document.content] == ["Before"]
+    assert document.warnings == ("unsupported Confluence macro preserved: html",)
+
+
+@pytest.mark.parametrize(
+    ("target", "page_id"),
+    [
+        ('<ri:page ri:content-id="99" ri:content-title="Runbook" />', "99"),
+        ('<ri:page ri:content-title="Runbook" />', ""),
+        ("", ""),
+    ],
+)
+def test_storage_link_adds_its_custom_text_once(target: str, page_id: str) -> None:
+    document = _normalize(
+        f"<p>See <ac:link>{target}"
         "<ac:plain-text-link-body><![CDATA[the on-call guide]]></ac:plain-text-link-body>"
         "</ac:link></p>"
     )
 
-    assert "the on-call guide" in document.content[0].content
+    assert [(element.type, element.content) for element in document.content] == [
+        ("paragraph", "See \nthe on-call guide")
+    ]
+    reference = next(
+        block
+        for block in walk(document.blocks[0])
+        if block.kind == DocumentBlockKind.LINK_REFERENCE
+    )
+    assert reference.text == "the on-call guide"
+    assert reference.attributes["target_page_id"] == page_id

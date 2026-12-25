@@ -52,7 +52,8 @@ links, media references and table references (`hierarchy.py`).
 
 - A storage-format `code` or `noformat` macro becomes a code block with no children, like
   an ADF `codeBlock`. Its text comes from the CDATA section of `ac:plain-text-body`, and
-  its parameters, such as the language, are left out.
+  its parameters, such as the language, are left out. The plain-text body of any other
+  macro is source, such as the markup of an `html` macro, and is not indexed.
 - An unknown macro keeps its safe key, identifier, filtered display parameters and
   visible children, and adds a warning.
 - Only allowlisted display parameters are kept. A parameter whose name looks like a
