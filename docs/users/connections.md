@@ -79,6 +79,10 @@ through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
 [Upgrading](upgrading/README.md).
 
+An entry with a `project_id` goes to that project instead. The import keeps the ID as
+written, even one that `PUT /v1/admin/projects/{project_id}` refuses, such as `Team.A`.
+You can list, read and delete such a project, but not rename it.
+
 ## Before you start
 
 - The API's address. On the local stack it is `http://127.0.0.1:8000`; the examples
