@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from app_test_fixtures import MockAppService
@@ -24,6 +25,9 @@ from harborrag_core.ingestion import (
 )
 from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.operations import IngestionOperations
+from harborrag_runtime.application.ingestion.service import IngestionApplicationService
+from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.ingestion_contracts import IngestionGateway
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
 
 pytestmark = pytest.mark.unit
@@ -220,6 +224,46 @@ def test_list_returns_the_ingestion_shape_newest_first_for_the_tenant(client: Te
     assert set(response.json()["items"][0]) == _KEYS
     assert response.json()["items"][0]["connection_id"] == "demo-wiki"
     assert response.json()["next_cursor"] is None
+
+
+def test_get_reconciles_pause_and_unpause_made_outside_the_api(
+    client: TestClient, runs: _Runs, world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = AsyncMock(spec=IngestionGateway)
+    gateway.execution_status.return_value = "running"
+
+    async def provide_gateway() -> IngestionGateway:
+        return gateway
+
+    service = IngestionApplicationService(
+        RuntimeSettings(),
+        client_provider=provide_gateway,
+        task_store_provider=_provide(runs),
+        source_input_builder=AsyncMock(),
+    )
+    monkeypatch.setattr(world.submitter, "reconcile_task", service.reconcile_task)
+    runs.add(
+        "ing_active",
+        tenant="acme",
+        source_key=str(runs.tasks[0].request["connection_id"]),
+        status=IngestionTaskState.RUNNING,
+        age=4,
+    )
+    path = f"{_LIST}/ing_active"
+    assert client.get(path).json()["status"] == "running"
+
+    gateway.execution_status.return_value = "paused"
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert set(response.json()) == _KEYS
+    assert response.json()["status"] == "paused"
+    assert response.json()["finished_at"] is None
+
+    gateway.execution_status.return_value = "running"
+    assert client.get(path).json()["status"] == "running"
+    gateway.pause.assert_not_awaited()
+    gateway.resume.assert_not_awaited()
 
 
 def test_stages_carry_each_run_s_failure_steps(client: TestClient, runs: _Runs) -> None:
