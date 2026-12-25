@@ -56,7 +56,7 @@ ACTION_WAIT_SECONDS: dict[str, int] = {"pause": 10, "resume": 10, "cancel": 30}
 ACTION_POLL_SECONDS = 0.5
 _ALLOWED_FROM: dict[str, frozenset[str]] = {
     "pause": frozenset({"queued", "running"}),
-    "resume": frozenset({"paused", "running"}),
+    "resume": frozenset({"queued", "paused", "running"}),
     "cancel": frozenset({"queued", "running", "paused"}),
     "retry-failures": frozenset({"succeeded", "failed", "cancelled"}),
 }
@@ -397,13 +397,12 @@ class IngestionOperations:
             IngestionNotFoundError: No such run in the tenant.
             IngestionActionStateError: The run's status does not allow ``action``,
                 ``action`` pauses or resumes a retry run, which can only be cancelled,
-                or it resumes a running run that holds no pause.
+                or it resumes a queued or running run that holds no pause.
+            IngestionAlreadyPausedError: ``action`` pauses a run paused in Temporal.
         """
         current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
         _require_allowed(action, current)
         await getattr(self._actions, action)(ingestion_id, actor=actor)
-        if action == "resume":
-            await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=True)
         await self._wait_for(ingestion_id, _TARGET_STATES[action], ACTION_WAIT_SECONDS[action])
         return await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
 

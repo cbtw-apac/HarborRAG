@@ -41,6 +41,7 @@ from harborrag_core.observability.log_events import (
     log_event,
     log_failure,
 )
+from harborrag_engine.control_plane.connection_views import ingestion_status
 from harborrag_engine.ingestion.models import IngestionCreateCommand
 from harborrag_engine.ingestion.presenters import (
     STATUS_NAMES,
@@ -77,6 +78,8 @@ logger = logging.getLogger("harborrag.runtime.application.ingestion.service")
 
 _DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
 _WORKFLOW_LOOKUP_SECONDS = 5.0
+_PAUSED_WORKFLOW = "paused"
+_UNKNOWN_WORKFLOW = "unknown"
 _ENDED_WORKFLOW_STATES = {
     "terminated": IngestionTaskState.CANCELLED,
     "canceled": IngestionTaskState.CANCELLED,
@@ -447,6 +450,9 @@ class IngestionApplicationService:
     async def pause(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Pause a run's workflow and record who asked.
 
+        A run paused in Temporal is refused before it is signalled: its workflow would
+        apply the signal once unpaused there, and pause again.
+
         Args:
             task_id: The run to pause.
             actor: Principal recorded as asking; ``unknown`` when None.
@@ -458,7 +464,7 @@ class IngestionApplicationService:
             IngestionNotFoundError: No such run.
             IngestionActionStateError: The run is a retry run, which can only be cancelled.
             IngestionAlreadyCompletedError: The run already ended.
-            IngestionAlreadyPausedError: The run is already paused.
+            IngestionAlreadyPausedError: The run is already paused, here or in Temporal.
             HarborConnectionError: The workflow service could not take the request.
         """
         store = await self._task_store_provider()
@@ -466,7 +472,10 @@ class IngestionApplicationService:
         _refuse_retry_run(task, "paused")
         if task.status in TERMINAL_STATES:
             raise IngestionAlreadyCompletedError("The ingestion task is already complete.")
-        if task.status is IngestionTaskState.PAUSED:
+        if (
+            task.status is IngestionTaskState.PAUSED
+            or await self._execution_status(task) == _PAUSED_WORKFLOW
+        ):
             raise IngestionAlreadyPausedError("The ingestion task is already paused.")
         try:
             await (await self._client_provider()).pause(task_id)
@@ -482,8 +491,8 @@ class IngestionApplicationService:
     async def resume(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Resume a paused run's workflow and record who asked.
 
-        A running run is resumed too when its workflow holds a pause it has not
-        applied yet, such as one sent during discovery.
+        A queued or running run is resumed too when its workflow is paused in Temporal
+        or holds a pause it has not applied yet, such as one sent during discovery.
 
         Args:
             task_id: The run to resume.
@@ -495,7 +504,7 @@ class IngestionApplicationService:
         Raises:
             IngestionNotFoundError: No such run.
             IngestionActionStateError: The run is a retry run, which can only be cancelled,
-                or it is running with no pause pending.
+                or it is queued or running with no pause pending.
             IngestionAlreadyCompletedError: The run already ended.
             HarborConnectionError: The workflow service could not take the request.
         """
@@ -504,8 +513,10 @@ class IngestionApplicationService:
         _refuse_retry_run(task, "resumed")
         if task.status in TERMINAL_STATES:
             raise IngestionAlreadyCompletedError("The ingestion task is already complete.")
-        if task.status is IngestionTaskState.RUNNING and not await self._pause_pending(task_id):
-            raise IngestionActionStateError("cannot resume an ingestion that is running")
+        if task.status is not IngestionTaskState.PAUSED and not await self._pause_pending(task_id):
+            raise IngestionActionStateError(
+                f"cannot resume an ingestion that is {ingestion_status(task.status)}"
+            )
         try:
             await (await self._client_provider()).resume(task_id)
         except WorkflowOperationError as error:
@@ -518,7 +529,7 @@ class IngestionApplicationService:
         }
 
     async def _pause_pending(self, task_id: str) -> bool:
-        """Whether the run's workflow reports a pause it has not applied yet.
+        """Whether the run's workflow is paused in Temporal or holds an unapplied pause.
 
         The workflow takes a pause at its next batch boundary, so one sent during
         discovery leaves the run RUNNING for hours. An unknown answer counts as none.
@@ -644,13 +655,17 @@ class IngestionApplicationService:
             task_id: The run to check.
 
         Returns:
-            True when the run is over and its record says so; False while it may run.
+            True when the run is over and its record says so, or its record is gone;
+            False while it may run.
         """
         store = await self._task_store_provider()
         task = await store.get(task_id)
         if task is None or task.status in TERMINAL_STATES:
             return True
-        return (await self.reconcile_task(task)).status in TERMINAL_STATES
+        try:
+            return (await self.reconcile_task(task)).status in TERMINAL_STATES
+        except IngestionNotFoundError:
+            return True
 
     async def reconcile_task(self, task: IngestionTask) -> IngestionTask:
         """Read the effective run state, settling ended workflows in the registry.
@@ -659,29 +674,25 @@ class IngestionApplicationService:
         Reflect it in the read without changing the durable ingestion lifecycle: an
         in-flight activity must still be able to finalize the run. Unpausing then exposes
         the stored lifecycle again, including any cooperative ingestion pause.
+
+        Args:
+            task: The run as the caller read it.
+
+        Returns:
+            The run as it now stands; the stored run when Temporal cannot be read.
+
+        Raises:
+            IngestionNotFoundError: The run was deleted meanwhile.
         """
         if task.status in TERMINAL_STATES:
             return task
         task_id = task.task_id
         store = await self._task_store_provider()
-        try:
-            async with asyncio.timeout(_WORKFLOW_LOOKUP_SECONDS):
-                status = await (await self._client_provider()).execution_status(
-                    task_id, RunKind.of(task.request)
-                )
-        except Exception as error:  # noqa: BLE001 - an unknown answer keeps the run active
-            log_event(
-                logger,
-                "ingestion.workflow_status_unavailable",
-                level=logging.DEBUG,
-                task_id=task_id,
-                error=error,
-            )
-            return await self._required_task(store, task_id)
+        status = await self._execution_status(task)
         state = _ENDED_WORKFLOW_STATES.get(status)
         if state is None:
             current = await self._required_task(store, task_id)
-            if status == "paused" and current.status not in TERMINAL_STATES:
+            if status == _PAUSED_WORKFLOW and current.status not in TERMINAL_STATES:
                 return current.model_copy(update={"status": IngestionTaskState.PAUSED})
             return current
         await store.close_abandoned(task_id, state, reason=f"workflow_{status}")
@@ -694,6 +705,23 @@ class IngestionApplicationService:
             task_status=state.value,
         )
         return await self._required_task(store, task_id)
+
+    async def _execution_status(self, task: IngestionTask) -> str:
+        """Return the status of the run's workflow in Temporal, ``unknown`` when it cannot be read."""
+        try:
+            async with asyncio.timeout(_WORKFLOW_LOOKUP_SECONDS):
+                return await (await self._client_provider()).execution_status(
+                    task.task_id, RunKind.of(task.request)
+                )
+        except Exception as error:  # noqa: BLE001 - an unknown answer keeps the run active
+            log_event(
+                logger,
+                "ingestion.workflow_status_unavailable",
+                level=logging.DEBUG,
+                task_id=task.task_id,
+                error=error,
+            )
+            return _UNKNOWN_WORKFLOW
 
     async def retry_failures(
         self,
