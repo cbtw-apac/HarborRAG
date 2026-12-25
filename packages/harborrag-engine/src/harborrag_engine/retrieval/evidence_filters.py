@@ -16,7 +16,7 @@ import re
 from collections.abc import Iterable
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.indexing import FilterOperator, VectorFilter
+from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
 from harborrag_engine.ingestion.projections.vector import EVIDENCE_PAYLOAD_INDEXES
 
 SOURCE_FIELD_FILTER_PREFIX = "fields."
@@ -38,6 +38,8 @@ _RANGE_OPERATORS = frozenset(
         FilterOperator.LESS_THAN_OR_EQUAL,
     }
 )
+_LARGEST_NUMBER = 2**63 - 1
+"""The largest number, positive or negative, that a filter may name."""
 
 _TEXT = {"type": "string", "minLength": 1}
 _RANGE_VALUE: dict[str, object] = {
@@ -62,7 +64,7 @@ def evidence_filters_schema() -> dict[str, object]:
 
     Every key shares one value shape, which keeps the schema small in each tool
     listing. ``validate_evidence_filter`` enforces the stricter per-key rules,
-    such as no range on a keyword key.
+    such as text only on a keyword key.
 
     Returns:
         A JSON schema object for the ``filters`` argument.
@@ -71,13 +73,13 @@ def evidence_filters_schema() -> dict[str, object]:
         "type": "object",
         "description": (
             "Narrow evidence by indexed payload fields; all conditions must hold. A "
-            "string matches exactly and a list matches any member; created_at and "
-            "last_modified are exact ISO-8601 strings, not ranges. 'fields.<key>' "
-            "filters a source item's own typed field (e.g. fields.skill_set) and "
-            "reaches its attachments; only fields a source scope declares as a facet "
-            "(see list_sources) are indexed, and number-typed ones also take a range "
-            "such as {\"gte\": 5}. A 'facet.<name>' key is refused while graph search "
-            "is closed. Other keys are rejected."
+            "string matches exactly and a list matches any member. The listed keys take "
+            "strings only, IDs included; created_at and last_modified are exact ISO-8601 "
+            "strings, not ranges. 'fields.<key>' filters a source item's own typed field "
+            "(e.g. fields.skill_set) and reaches its attachments; only fields a source "
+            "scope declares as a facet (see list_sources) are indexed, and number-typed "
+            "ones take a number or a range such as {\"gte\": 5}. A 'facet.<name>' key is "
+            "refused while graph search is closed. Other keys are rejected."
         ),
         "propertyNames": {
             "anyOf": [
@@ -117,30 +119,50 @@ def validate_evidence_filter_keys(keys: Iterable[str]) -> None:
 def validate_evidence_filter(filters: VectorFilter | None) -> None:
     """Validate a caller's filter before any permission conditions are added.
 
-    A range on a keyword-indexed key is refused too. The keyword index cannot
-    answer it, so it would scan every payload like an unknown key.
+    A keyword-indexed key takes text only. Its index answers neither a range nor
+    a number, so one would scan every payload like an unknown key and match
+    nothing. A source field also takes a bool, a number or a range of numbers.
 
     Args:
         filters: The caller's filter, or ``None`` for no filter.
 
     Raises:
-        HarborValidationError: A key is not filterable, or a keyword key has a
-            range.
+        HarborValidationError: A key is not filterable, a keyword key is compared
+            with something other than text, or a source field with a value it
+            cannot hold, such as a list of numbers or a number beyond 64 bits.
     """
     if filters is None:
         return
     conditions = [*filters.must, *filters.should, *filters.must_not]
     validate_evidence_filter_keys(condition.field for condition in conditions)
-    ranged = sorted(
-        {
-            condition.field
-            for condition in conditions
-            if condition.operator in _RANGE_OPERATORS and condition.field in EVIDENCE_FILTER_KEYS
-        }
-    )
-    if ranged:
+    without_text = [condition for condition in conditions if not _compares_text(condition)]
+    exact = sorted({item.field for item in without_text if item.field in EVIDENCE_FILTER_KEYS})
+    if exact:
         raise HarborValidationError(
-            f"evidence filter key(s) {', '.join(ranged)} are exact-match only; "
+            f"evidence filter key(s) {', '.join(exact)} are exact-match only; "
             "pass a string or a list of strings",
-            details={"exact_match_only": ranged},
+            details={"exact_match_only": exact},
         )
+    unsupported = sorted({item.field for item in without_text if not _is_scalar(item.value)})
+    if unsupported:
+        raise HarborValidationError(
+            f"unsupported value for evidence filter key(s) {', '.join(unsupported)}; pass a "
+            "string, true or false, a 64-bit number, a list of strings or a range of numbers",
+            details={"unsupported_value": unsupported},
+        )
+
+
+def _compares_text(condition: VectorFilterCondition) -> bool:
+    """Whether a condition compares text, or only asks whether the key has a value."""
+    if condition.operator == FilterOperator.EXISTS:
+        return True
+    value = condition.value
+    members = value if isinstance(value, list | tuple) else (value,)
+    return condition.operator not in _RANGE_OPERATORS and all(
+        isinstance(member, str) for member in members
+    )
+
+
+def _is_scalar(value: object) -> bool:
+    """Whether ``value`` is a bool or a number of 64 bits; NaN and infinity are neither."""
+    return isinstance(value, int | float) and -_LARGEST_NUMBER <= value <= _LARGEST_NUMBER

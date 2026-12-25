@@ -353,7 +353,7 @@ def test_a_filter_narrows_retrieval_and_an_unsupported_one_is_refused(
         {"field": "document_kind", "op": "gte", "value": 3},
         {"field": "document_kind", "op": "contains", "value": "jira"},
         {"field": "no_such_key", "op": "eq", "value": "x"},
-        {"field": "fields.years", "op": "eq", "value": 2.5},
+        {"field": "page_id", "op": "eq", "value": 123456},
         {"field": "fields.years", "op": "eq", "value": 2**63},
         {"field": "fields.years", "op": "gte", "value": 10**400},
     ],
@@ -363,7 +363,7 @@ def test_a_filter_narrows_retrieval_and_an_unsupported_one_is_refused(
         "range-on-keyword",
         "contains",
         "unindexed",
-        "decimal-eq",
+        "number-on-keyword",
         "eq-beyond-64-bits",
         "range-beyond-64-bits",
     ],
@@ -384,6 +384,24 @@ def test_a_filter_retrieval_cannot_apply_is_refused_on_filters(
     assert _code(body) == "validation_error"
     assert _field(body) == "filters"
     assert service.retrieval.request is None
+
+
+@pytest.mark.parametrize("years", [5, 2.5])
+def test_a_number_field_takes_one_number(
+    client: TestClient, service: MockAppService, years: float, access: AccessFixture
+) -> None:
+    """A whole number and a decimal both reach retrieval as the value to equal."""
+    session_id = _session(client, access)
+    condition = {"field": "fields.years", "op": "eq", "value": years}
+
+    status, body = _ask(
+        client,
+        access,
+        {"session_id": session_id, "message": QUESTION, "filters": {"and": [condition]}},
+    )
+
+    assert status == 200, body
+    assert service.retrieval.request.filters["fields.years"] == years  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(

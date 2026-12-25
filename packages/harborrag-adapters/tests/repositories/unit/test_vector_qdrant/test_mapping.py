@@ -12,6 +12,8 @@ from harborrag_core.schemas.vector import (
 
 from .fakes import Condition, ExtendedModels, FakeModels
 
+pytestmark = pytest.mark.unit
+
 
 def test_distance_and_vector_distance_round_trip_all_metrics() -> None:
     for distance in VectorDistance:
@@ -47,9 +49,9 @@ def test_filter_combines_must_should_and_must_not() -> None:
 
 def test_condition_covers_every_supported_filter_operator() -> None:
     equals = QdrantMapper.condition(
-        Condition(field="a", operator=FilterOperator.EQUALS, value=1), ExtendedModels
+        Condition(field="a", operator=FilterOperator.EQUALS, value="x"), ExtendedModels
     )
-    assert equals.match.value == 1
+    assert equals.match.value == "x"
 
     in_condition = QdrantMapper.condition(
         Condition(field="a", operator=FilterOperator.IN, value=[1, 2]), ExtendedModels
@@ -93,10 +95,10 @@ def test_condition_covers_every_supported_filter_operator() -> None:
     assert less_or_equal.range.lte == 5
 
     not_equals = QdrantMapper.condition(
-        Condition(field="a", operator=FilterOperator.NOT_EQUALS, value=1),
+        Condition(field="a", operator=FilterOperator.NOT_EQUALS, value="x"),
         ExtendedModels,
     )
-    assert not_equals.must_not[0].match.value == 1
+    assert not_equals.must_not[0].match.value == "x"
 
     not_in = QdrantMapper.condition(
         Condition(field="a", operator=FilterOperator.NOT_IN, value=[1, 2]),
@@ -106,6 +108,33 @@ def test_condition_covers_every_supported_filter_operator() -> None:
 
     with pytest.raises(ValueError, match="unsupported Qdrant filter operator"):
         QdrantMapper.condition(Condition(field="a", operator="unsupported"), ExtendedModels)
+
+
+@pytest.mark.parametrize("value", [5, 5.0, 3.5, -2, 0])
+def test_equality_on_a_number_is_the_range_that_holds_only_that_number(value: float) -> None:
+    """Qdrant matches exactly on whole numbers only, and source fields store decimals."""
+    only_value = FakeModels.FieldCondition(
+        key="fields.points", range=ExtendedModels.Range(gte=value, lte=value)
+    )
+
+    equals, not_equals = (
+        QdrantMapper.condition(
+            VectorFilterCondition(field="fields.points", operator=operator, value=value),
+            ExtendedModels,
+        )
+        for operator in (FilterOperator.EQUALS, FilterOperator.NOT_EQUALS)
+    )
+
+    assert equals == only_value
+    assert not_equals.must_not == [only_value]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_equality_on_a_bool_is_an_exact_match(value: object) -> None:
+    """A bool is not read as the number 1 or 0, which no stored bool lies between."""
+    condition = VectorFilterCondition(field="fields.remote", value=value)
+
+    assert QdrantMapper.condition(condition, ExtendedModels).match.value is value
 
 
 def test_normalize_score_covers_every_distance_branch() -> None:
