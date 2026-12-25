@@ -129,7 +129,7 @@ class RetrievalFacade:
         """Return which of the documents ``scope`` may read now.
 
         A document that was removed, that left the scope or that has no ACTIVE version is
-        left out.
+        left out. Without a document to look up, no store is opened.
 
         Args:
             scope: Everything the caller may read, from the key check of this request.
@@ -141,6 +141,8 @@ class RetrievalFacade:
         Raises:
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
+        if not document_ids:
+            return frozenset()
         service = await self._owner._retrieval_service()
         return await service.access_service.readable_documents(scope, document_ids)
 

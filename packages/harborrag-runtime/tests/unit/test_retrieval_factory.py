@@ -439,6 +439,29 @@ async def test_app_resources_look_up_documents_with_the_access_service_they_have
     assert providers.vectors.connect.await_count == (0 if lent else 1)
 
 
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_open_no_store_to_look_up_no_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a lent access service too, looking up no documents opens no search store.
+
+    Mutant killed: the retrieval service opened first, so a page of history that cites
+    nothing fails while Qdrant or the graph store is down.
+    """
+    providers = _providers(monkeypatch)
+    providers.access.service = Mock(spec=AccessService)
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+
+    readable = await resources.readable_documents(AccessScope.whole_tenant(_TENANT), frozenset())
+    await resources.aclose()
+
+    providers.vectors.connect.assert_not_awaited()
+    assert readable == frozenset()
+
+
 @pytest.mark.acl
 def test_app_resources_refuse_an_access_service_lent_too_late(tmp_path: Path) -> None:
     """Lending after the SDK is built raises, as the SDK would open a second pool in silence."""
