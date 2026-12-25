@@ -135,6 +135,12 @@ def test_url_falls_back_to_the_sanitized_locator_uri(uri: str, expected: str | N
     assert from_payload == from_chunk == expected
 
 
+def test_a_chunks_web_url_wins_over_its_locator_uri() -> None:
+    """Both links are safe here, so only their order decides."""
+    chunk = _chunk(SAFE_PAGE, uri="https://graph.example/items/1")
+    assert draft_from_chunk(chunk).ref.url == SAFE_PAGE
+
+
 @pytest.mark.asyncio
 async def test_legacy_payloads_are_backfilled_with_one_lookup() -> None:
     lookup = _Lookup({f"doc_{i}": _identity(i) for i in range(20)})
@@ -234,12 +240,12 @@ def _linked_attachment(index: int, parent_key: str):
 
 @pytest.mark.asyncio
 async def test_an_attachment_keeps_the_parent_link_only_when_the_parent_is_readable() -> None:
-    parents = {"CPM-1": "doc_1", "CPM-9": "doc_hidden"}
+    parents = {"ALPHA-1": "doc_1", "ALPHA-9": "doc_hidden"}
     lookup = _Lookup({f"doc_{i}": _identity(i, source_item_to_document=parents) for i in (2, 3)})
     resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
 
     shown, hidden = await resolver.resolve(
-        CONTEXT, [_linked_attachment(2, "CPM-1"), _linked_attachment(3, "CPM-9")]
+        CONTEXT, [_linked_attachment(2, "ALPHA-1"), _linked_attachment(3, "ALPHA-9")]
     )
 
     assert (shown.parent_document_id, shown.url) == ("doc_1", PARENT_PAGE)
@@ -254,7 +260,7 @@ async def test_an_attachment_keeps_the_parent_link_only_when_the_parent_is_reada
 )
 async def test_an_attachment_whose_parent_is_unresolved_has_no_link(lookup) -> None:
     resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
-    [ref] = await resolver.resolve(CONTEXT, [_linked_attachment(2, "CPM-1")])
+    [ref] = await resolver.resolve(CONTEXT, [_linked_attachment(2, "ALPHA-1")])
     assert (ref.parent_document_id, ref.url) == (None, None)
 
 
