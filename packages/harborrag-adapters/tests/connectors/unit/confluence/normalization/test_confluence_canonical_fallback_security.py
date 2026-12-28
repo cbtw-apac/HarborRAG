@@ -46,6 +46,75 @@ def test_macro_parameter_filter_drops_credentials_and_sanitizes_urls():
     }
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://user:password@example.test/path", "https://example.test/path"),
+        ("https://user:p@ssword@example.test:8443/path", "https://example.test:8443/path"),
+        ("https://user@example.test/path?signature=secret", "https://example.test/path"),
+        ("//example.test/path?token=secret#part", "//example.test/path"),
+        ("//user:password@example.test/path", "//example.test/path"),
+        ("https://user:pass,word@example.test/path", "https://example.test/path"),
+        ("https://alex@example.com:password@example.test/path", "https://example.test/path"),
+        (
+            "Runbook #1: https://user:password@example.test/path?token=secret (draft)",
+            "Runbook #1: https://example.test/path (draft)",
+        ),
+        ("See //user:password@example.test/path?token=secret", "See //example.test/path"),
+    ],
+)
+def test_macro_parameter_urls_lose_their_credentials(value: str, expected: str) -> None:
+    assert filter_macro_parameters({"title": value}) == {"title": expected}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://example.test/@alex",
+        "https://example.test and mail alex@example.com",
+        "https://example.test,alex@example.com",
+        "https://example.test:8443/@alex",
+        "file:///shared/alex@example.com",
+        "TCP // UDP?",
+        "//Team #1",
+        "//Why? Because",
+        "//[Draft] notes",
+        "https://[Draft]/notes",
+    ],
+)
+def test_macro_parameters_without_url_credentials_are_kept_as_written(value: str) -> None:
+    assert filter_macro_parameters({"title": value}) == {"title": value}
+
+
+def test_a_native_expand_title_loses_its_url_credentials() -> None:
+    title = "What's new? https://user:password@example.test/path?token=secret"
+    page = page_input(
+        [{"type": "expand", "attrs": {"title": title}, "content": [paragraph("Body")]}]
+    )
+
+    blocks = tuple(walk(ConfluencePageNormalizer().normalize(page).blocks[0]))
+
+    expand = next(block for block in blocks if block.kind == DocumentBlockKind.EXPAND)
+    assert expand.title == "What's new? https://example.test/path"
+
+
+@pytest.mark.parametrize(
+    ("href", "expected"),
+    [
+        ("https://user:password@example.test/path?token=secret", "https://example.test/path"),
+        ("//user:password@example.test:8443/path#part", "//example.test:8443/path#part"),
+        ("https://example.test/@alex", "https://example.test/@alex"),
+    ],
+)
+def test_a_link_target_loses_its_credentials(href: str, expected: str) -> None:
+    page = page_input([paragraph("Runbook", marks=[{"type": "link", "attrs": {"href": href}}])])
+
+    blocks = tuple(walk(ConfluencePageNormalizer().normalize(page).blocks[0]))
+
+    link = next(block for block in blocks if block.kind == DocumentBlockKind.LINK_REFERENCE)
+    assert link.attributes["target_url"] == expected
+
+
 def test_equal_heading_paths_in_sibling_tabs_have_independent_section_identities():
     page = page_input(
         [

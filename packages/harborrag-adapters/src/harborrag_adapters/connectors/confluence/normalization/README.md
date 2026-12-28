@@ -57,8 +57,10 @@ links, media references and table references (`hierarchy.py`).
 - An unknown macro keeps its safe key, identifier, filtered display parameters and
   visible children, and adds a warning.
 - Only allowlisted display parameters are kept. A parameter whose name looks like a
-  credential, such as `token`, `password` or `signature`, is dropped, and a URL value
-  loses its query string and fragment, which removes signed URL queries.
+  credential, such as `token`, `password` or `signature`, is dropped.
+- A URL in a macro parameter or in the title of an expand, panel or tab loses its user
+  name, password, query string and fragment, which removes signed URL queries.
+- A link target keeps its fragment and loses its user name, password and query string.
 - Native include macros and the common `localtabgroup` and `localtab` aliases keep
   their navigation structure.
 - An include becomes a reference, not recursively inlined content. This holds for

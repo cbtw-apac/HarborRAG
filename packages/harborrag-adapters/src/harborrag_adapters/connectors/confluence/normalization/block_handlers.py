@@ -13,7 +13,7 @@ from harborrag_core.domain import (
 
 from .block_models import BlockContext, BlockDraft, BlockPresentation
 from .include_handlers import ConfluenceIncludeTableHandlers
-from .macros import ConfluenceMacroHandlerRegistry
+from .macros import ConfluenceMacroHandlerRegistry, strip_url_secrets
 from .nodes import ConfluenceNode
 from .tables import TableArtifactBuilder
 
@@ -288,7 +288,7 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
     ) -> str | None:
         value = node.attributes.get("title")
         if value and str(value).strip():
-            return str(value).strip()
+            return strip_url_secrets(str(value).strip())
         if kind == DocumentBlockKind.EXPAND:
             return "Details"
         return None
@@ -334,4 +334,5 @@ def _safe_url(value: str) -> str:
     parsed = urlsplit(value)
     if parsed.scheme and parsed.scheme not in {"http", "https"}:
         return ""
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", parsed.fragment))
+    host = parsed.netloc.rpartition("@")[2]
+    return urlunsplit((parsed.scheme, host, parsed.path, "", parsed.fragment))

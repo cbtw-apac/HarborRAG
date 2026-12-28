@@ -4,7 +4,6 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import urlsplit, urlunsplit
 
 from harborrag_core.domain import DocumentBlockKind
 
@@ -12,6 +11,21 @@ _SENSITIVE_PARAMETER = re.compile(
     r"(?:authorization|credential|password|secret|session|signature|signed|token)",
     re.IGNORECASE,
 )
+_URL = re.compile(
+    r"""
+    (?P<start> (?: : | (?:^|[\s(\[<]) (?=//[^\s/?#]+[/.@]) ) // )
+    (?: [^\s/?#:]*:[^\s/?#]*@ | [^\s/?#:,|<>()]*@ )?
+    (?P<address> [^\s?#]* )
+    (?: [?#]\S* )?
+    """,
+    re.VERBOSE,
+)
+"""One URL inside free text: its start, userinfo, address, then query and fragment.
+
+A URL without a scheme counts only when a host follows, so a title such as ``//Team #1``
+is not one. A lone user name holds no separator, so ``https://host,alex@example.com``
+keeps its host.
+"""
 _ALLOWED_PARAMETER_NAMES = frozenset(
     {
         "title",
@@ -177,12 +191,20 @@ def filter_macro_parameters(parameters: Mapping[str, object]) -> Mapping[str, st
         value = str(raw_value).strip()
         if not value:
             continue
-        safe[key] = _safe_parameter_value(value)
+        safe[key] = strip_url_secrets(value)[:512]
     return safe
 
 
-def _safe_parameter_value(value: str) -> str:
-    if "://" not in value:
-        return value[:512]
-    parsed = urlsplit(value)
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))[:512]
+def strip_url_secrets(text: str) -> str:
+    """Remove the userinfo, query and fragment of every URL in a title or parameter.
+
+    The text is not parsed as a URL, because ``urlsplit`` raises on a title such as
+    ``https://[Draft]/notes``.
+
+    Args:
+        text: Free text that may be, or hold, a URL.
+
+    Returns:
+        The text with each URL reduced to its scheme, host and path.
+    """
+    return _URL.sub(r"\g<start>\g<address>", text)
