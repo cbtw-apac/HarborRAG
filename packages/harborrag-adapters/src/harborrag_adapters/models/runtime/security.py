@@ -20,6 +20,8 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "credential",
     "cookie",
 )
+_MEASUREMENT_FIELDS = frozenset({"first_token_latency_ms"})
+"""Exact names that measure model tokens, which the shared check reads as credentials."""
 
 
 class SecretReference(BaseModel):
@@ -229,7 +231,7 @@ def _is_sensitive_field(field_name: str, configured_fields: frozenset[str]) -> b
         or lowered.endswith("_token")
         or lowered.startswith("token_")
         or any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
-        or is_sensitive_field_name(field_name)
+        or (lowered not in _MEASUREMENT_FIELDS and is_sensitive_field_name(field_name))
     )
 
 

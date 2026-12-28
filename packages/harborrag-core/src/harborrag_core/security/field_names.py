@@ -53,7 +53,6 @@ _COUNT_QUALIFIERS = frozenset(
         "chunk",
         "count",
         "estimate",
-        "latency",
         "limit",
         "max",
         "min",
