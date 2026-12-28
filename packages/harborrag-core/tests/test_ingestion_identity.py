@@ -126,6 +126,37 @@ def test_descriptor_order_does_not_change_admission_identity() -> None:
     ) == builder.admission_change_key(snapshot=admission_snapshot(reversed_order=True))
 
 
+@pytest.mark.parametrize(
+    ("snapshot", "stored_key"),
+    [
+        (
+            AdmissionSnapshot(source_version="8"),
+            "admission-change:042304084cf3fdb8c86edebd9250b7318d866301fc541a5495658f1ec191bcea",
+        ),
+        (
+            admission_snapshot(),
+            "admission-change:965ec88d7c7490ee8cbe2433b661a2a621969ff8902014f3a0b20a037fe48a33",
+        ),
+    ],
+)
+def test_admission_key_of_an_item_without_an_owner_keeps_its_stored_value(
+    snapshot: AdmissionSnapshot, stored_key: str
+) -> None:
+    """A different key would make the next run fetch every document of every connector."""
+    assert ChangeFingerprintBuilder().admission_change_key(snapshot=snapshot) == stored_key
+
+
+def test_admission_key_follows_the_owner_account() -> None:
+    builder = ChangeFingerprintBuilder()
+    unowned = admission_snapshot()
+    owned = AdmissionSnapshot(**{**dict(unowned), "owner_account_id": "account-ada"})
+    transferred = AdmissionSnapshot(**{**dict(unowned), "owner_account_id": "account-grace"})
+
+    keys = {builder.admission_change_key(snapshot=item) for item in (unowned, owned, transferred)}
+
+    assert len(keys) == 3
+
+
 def test_content_order_and_processing_changes_create_new_version_inputs() -> None:
     builder = ChangeFingerprintBuilder()
 

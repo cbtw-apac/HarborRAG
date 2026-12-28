@@ -145,7 +145,11 @@ class ProjectionArtifactRepository:
         relations: Sequence[GraphEdgeRecord],
         context: StorageOperationContext,
     ) -> ArtifactReference:
-        """Store a version's graph nodes, then its edges, as one JSONL artifact."""
+        """Store a version's graph nodes, then its edges, as one JSONL artifact.
+
+        A graph that an earlier attempt stored for this version is kept and returned,
+        because a newer build may write other node attributes under the same version ID.
+        """
         values = (
             *(
                 {"record_type": "node", "value": node.model_dump(mode="json")}
@@ -170,6 +174,7 @@ class ProjectionArtifactRepository:
             payload=self._jsonl(values),
             kind="graph-projection",
             context=context,
+            adopt_existing=True,
         )
 
     async def put_representation(
@@ -270,6 +275,7 @@ class ProjectionArtifactRepository:
         payload: bytes,
         kind: str,
         context: StorageOperationContext,
+        adopt_existing: bool = False,
     ) -> ArtifactReference:
         return await self._writer.put(
             ImmutableArtifact(
@@ -280,6 +286,7 @@ class ProjectionArtifactRepository:
                 artifact_kind=kind,
             ),
             context=context,
+            adopt_existing=adopt_existing,
         )
 
     @staticmethod

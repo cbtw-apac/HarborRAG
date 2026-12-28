@@ -10,6 +10,10 @@ from typing import Any
 import pytest
 import yaml
 
+from harborrag_core.testing.control_plane_fakes import (
+    FakeConnectionRepository,
+    FakeProjectRepository,
+)
 from harborrag_runtime.config.connectors.importing import ConnectionImportService
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,21 +284,6 @@ def test_falkordb_constraints_use_restart_safe_snapshot_persistence() -> None:
     assert "--appendonly yes" not in falkordb_service
 
 
-def test_worker_source_mount_comes_from_the_connector_environment() -> None:
-    temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
-    script = DEV_SCRIPT.read_text(encoding="utf-8")
-    temporal_env_example = (ROOT / "env-example/.env.temporal.example").read_text(encoding="utf-8")
-
-    # The mount is not a separate knob: the startup script derives it from
-    # LOCAL_SOURCE_PATH in env/.env.connector.
-    assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal
-    assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal_env_example
-    assert "${HARBORRAG_LOCAL_SOURCE_DIR:-" in temporal
-    assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
-    assert "s/^LOCAL_SOURCE_PATH=//p" in script
-    assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script
-
-
 def test_worker_config_paths_are_absolute_container_paths() -> None:
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
@@ -393,40 +382,31 @@ def _service(path: str, name: str) -> dict[str, Any]:
     return service
 
 
-def test_the_api_reads_the_same_local_sources_as_the_workers() -> None:
-    """Connection tests run in the API, so it must see the folder runs read, read-only."""
-    api = _service("deploy/compose/docker-compose.yml", "api")
-    worker = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")
+@pytest.mark.unit
+@pytest.mark.parametrize(("suffix", "service"), [("", "api"), (".temporal", "temporal-worker")])
+def test_local_source_mount_is_read_only_and_never_creates_a_directory(
+    suffix: str, service: str
+) -> None:
+    """Mount one source that dev.sh can move away, and refuse to scan an empty root."""
+    base = _service(f"deploy/compose/docker-compose{suffix}.yml", service)
 
-    def source_mounts(service: dict[str, Any]) -> list[str]:
-        return [
-            str(volume)
-            for volume in service.get("volumes") or []
-            if ":/data/sources" in str(volume)
-        ]
+    assert base["environment"]["LOCAL_SOURCE_PATH"] == "/data/sources"
+    assert base["environment"]["HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT"] == "true"
 
-    api_mounts, worker_mounts = source_mounts(api), source_mounts(worker)
-    assert api_mounts == worker_mounts
-    assert len(api_mounts) == 1 and api_mounts[0].endswith(":/data/sources:ro")
-    assert api["environment"]["LOCAL_SOURCE_PATH"] == worker["environment"]["LOCAL_SOURCE_PATH"]
-
-
-class _FreshInstallStore:
-    """Project and connection store of an install that holds nothing yet."""
-
-    async def get(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    async def get_by_source_key(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    (mount,) = [volume for volume in base["volumes"] if isinstance(volume, dict)]
+    assert mount["type"] == "bind"
+    assert mount["source"] == "${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}"
+    assert mount["target"] == "/data/${HARBORRAG_LOCAL_SOURCE_NAME:-sources}"
+    assert mount["read_only"] is True
+    assert mount["bind"]["create_host_path"] is False
 
 
 def test_the_api_has_every_variable_the_connector_import_reads() -> None:
     """The first-start import runs in the API: it reads plain values there, secrets stay out."""
     environment = set(_service("deploy/compose/docker-compose.yml", "api")["environment"])
     importer = ConnectionImportService(
-        projects=_FreshInstallStore(),
-        connections=_FreshInstallStore(),
+        projects=FakeProjectRepository(),
+        connections=FakeConnectionRepository(),
         environ=dict.fromkeys(environment, "set"),
     )
 

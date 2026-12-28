@@ -6,6 +6,7 @@ import pytest
 
 from harborrag_core.ingestion import ProcessingProfile
 from harborrag_engine.ingestion.maintenance.reindex_plan import (
+    NextScanRequiredError,
     ReindexPlan,
     processing_profile_from_canonical,
 )
@@ -82,8 +83,21 @@ def test_reindex_requires_fresh_fetch_for_legacy_confluence_pages() -> None:
         content_type="confluence_page",
         extra={"page_id": "42", "processing_profile": _profile().model_dump(mode="json")},
     )
-    with pytest.raises(ValueError, match="fresh Confluence fetch"):
+    with pytest.raises(NextScanRequiredError, match="fresh Confluence fetch"):
         processing_profile_from_canonical(legacy)
+
+
+@pytest.mark.parametrize("profile", [None, {"parser_profile": "parser-v1"}])
+def test_an_unusable_profile_is_not_left_to_the_next_scan(profile: object) -> None:
+    """Keep a broken stored profile apart from a page that only needs its next scan."""
+    document = make_document(
+        [],
+        content_type="confluence_page",
+        extra={"page_contributors": [], "processing_profile": profile},
+    )
+    with pytest.raises(ValueError) as raised:
+        processing_profile_from_canonical(document)
+    assert not isinstance(raised.value, NextScanRequiredError)
 
 
 @pytest.mark.parametrize(

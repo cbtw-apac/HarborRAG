@@ -22,7 +22,7 @@ def source_from_task(task: IngestionTask) -> PreparedSourceSubmission:
     from the run's settings; without one the workflow default applies.
     """
     request = task.request
-    processing = _mapping(request.get("processing"), "processing")
+    processing = stored_processing_profile(request)
     query = _mapping(request.get("query"), "query")
     filters = query.get("filters")
     limit = query.get("limit")
@@ -38,7 +38,7 @@ def source_from_task(task: IngestionTask) -> PreparedSourceSubmission:
         connection_id=str(request["connection_id"]),
         source_scope_id=str(request["source_scope_id"]),
         configuration_fingerprint=str(request["configuration_fingerprint"]),
-        processing=_processing_profile(processing),
+        processing=processing,
         query=SourceQuery(
             path=_optional_text(query.get("path")),
             pattern=_optional_text(query.get("pattern")),
@@ -91,12 +91,22 @@ def _required_text(values: Mapping[str, object], name: str) -> str:
     return value
 
 
-def _processing_profile(stored: Mapping[str, object]) -> ProcessingProfileInput:
-    """Rebuild the processing profile, naming each field the durable record must supply.
+def stored_processing_profile(request: Mapping[str, object]) -> ProcessingProfileInput:
+    """Rebuild a run's processing profile, naming each field its stored request must supply.
 
     Splatting the stored mapping would let a schema drift reach the constructor as a
     runtime TypeError; listing the fields turns that into a validation error here.
+
+    Args:
+        request: The durable request of a source run. A retry run's request stores no profile.
+
+    Returns:
+        The profile the run was processed with; fields this release does not know are dropped.
+
+    Raises:
+        HarborValidationError: The request has no profile, or one that lacks a required field.
     """
+    stored = _mapping(request.get("processing"), "processing")
 
     def field(name: str) -> str:
         value = stored.get(name)

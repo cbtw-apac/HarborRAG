@@ -132,8 +132,9 @@ python packages/harborrag-adapters/tests/connectors/smoke/run_all.py
 ```
 
 Model checks need a provider for each family, which `env/.env.models` does not set. Put the
-values in a file of their own, as the [model smoke
-README](../../../packages/harborrag-adapters/tests/models/smoke/README.md) describes:
+values in a file of their own, as the
+[model smoke README](../../../packages/harborrag-adapters/tests/models/smoke/README.md)
+describes:
 
 ```bash
 HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/chat.py

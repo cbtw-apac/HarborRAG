@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 
 from harborrag_core.invariants import HarborInvariantError
+from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_runtime.composition.config_store import build_config_provider
 from harborrag_runtime.composition.connection_stores import (
     ConnectionStores,
@@ -41,8 +42,21 @@ class TemporalIngestionExecutor:
         settings: Runtime settings with the Temporal target and the control database.
     """
 
-    def __init__(self, settings: RuntimeSettings) -> None:
+    def __init__(
+        self,
+        settings: RuntimeSettings,
+        *,
+        chunking_config: ChunkingConfig | None = None,
+        chunking_strategies: tuple[ChunkStrategy, ...] = (),
+    ) -> None:
+        """Keep the chunking inputs of the workers that run the submitted sources.
+
+        The submitted processing identity must match the one those workers accept, so
+        pass the same ``chunking_config`` and ``chunking_strategies`` they are built with.
+        """
         self._settings = settings
+        self._chunking_config = chunking_config
+        self._chunking_strategies = tuple(chunking_strategies)
         self._client: IngestionTemporalClient | None = None
         self._stores: ConnectionStores | None = None
         self._config: CachedConfigProvider | None = None
@@ -78,7 +92,13 @@ class TemporalIngestionExecutor:
         )
         connection = await resolve_request_connection(resolver, request)
         return to_temporal_source(
-            build_ingestion_input(self._settings, request, connection=connection)
+            build_ingestion_input(
+                self._settings,
+                request,
+                connection=connection,
+                chunking_config=self._chunking_config,
+                chunking_strategies=self._chunking_strategies,
+            )
         )
 
     async def submit(self, request: IngestionRequest) -> IngestionTaskReference:

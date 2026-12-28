@@ -245,7 +245,7 @@ def _activities(
     monkeypatch.setattr(
         activity_module,
         "prepare_configured_source_submission",
-        lambda _settings, submission, *, connection: prepare(submission),
+        lambda _settings, submission, *, connection, **_kwargs: prepare(submission),
     )
     scans = SimpleNamespace(has_running_scan=AsyncMock(return_value=busy))
     records = SimpleNamespace(active_task=AsyncMock(return_value=active_run))
@@ -254,6 +254,8 @@ def _activities(
         control=SimpleNamespace(source_scans=scans, connection_records=records),
         source_plans=None,
         connection_resolver=resolver,
+        chunking_config=None,
+        chunking_strategies=(),
     )
     activities = activity_module.IngestionActivities(
         runtime,

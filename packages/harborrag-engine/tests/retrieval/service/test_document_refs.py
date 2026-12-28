@@ -90,7 +90,7 @@ SIGNED_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D
 SAFE_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D"
 
 
-def _chunk(web_url: object) -> SimpleNamespace:
+def _chunk(web_url: object, uri: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         document_id="doc_1",
         document_version_id="dv_1",
@@ -101,7 +101,7 @@ def _chunk(web_url: object) -> SimpleNamespace:
         connector_type=SimpleNamespace(value="sharepoint"),
         connection_id="conn_1",
         source_scope_id="scope_1",
-        citation_locator=SimpleNamespace(page_start=None),
+        citation_locator=SimpleNamespace(page_start=None, uri=uri),
     )
 
 
@@ -118,6 +118,27 @@ def test_url_is_sanitized_by_both_constructors(web_url: str, expected: str | Non
     from_payload = draft_from_payload(_payload(1, web_url=web_url)).ref.url
     from_chunk = draft_from_chunk(_chunk(web_url)).ref.url
     assert from_payload == from_chunk == expected
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        (SIGNED_PAGE, SAFE_PAGE),
+        ("https://u:p@example.atlassian.net/browse/ABC-1", None),
+        ("file:///srv/repo/README.md", None),
+    ],
+)
+def test_url_falls_back_to_the_sanitized_locator_uri(uri: str, expected: str | None) -> None:
+    """Non-SharePoint sources carry their link only in the citation locator."""
+    from_payload = draft_from_payload(_payload(1, citation_locator={"uri": uri})).ref.url
+    from_chunk = draft_from_chunk(_chunk(None, uri=uri)).ref.url
+    assert from_payload == from_chunk == expected
+
+
+def test_a_chunks_web_url_wins_over_its_locator_uri() -> None:
+    """Both links are safe here, so only their order decides."""
+    chunk = _chunk(SAFE_PAGE, uri="https://graph.example/items/1")
+    assert draft_from_chunk(chunk).ref.url == SAFE_PAGE
 
 
 @pytest.mark.asyncio
@@ -200,6 +221,54 @@ async def test_a_parent_that_cannot_be_checked_is_withheld(permissions) -> None:
     )
     assert ref.parent_document_id is None
     assert ref.connection_id == "conn_1"
+
+
+PARENT_PAGE = "https://example.atlassian.net/wiki/spaces/ENG/pages/1"
+
+
+def _linked_attachment(index: int, parent_key: str):
+    locator = {"uri": f"{PARENT_PAGE}#attachment-{index}"}
+    return draft_from_payload(
+        _payload(
+            index,
+            document_kind="attachment",
+            parent_source_item_id=parent_key,
+            citation_locator=locator,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_keeps_the_parent_link_only_when_the_parent_is_readable() -> None:
+    parents = {"ALPHA-1": "doc_1", "ALPHA-9": "doc_hidden"}
+    lookup = _Lookup({f"doc_{i}": _identity(i, source_item_to_document=parents) for i in (2, 3)})
+    resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
+
+    shown, hidden = await resolver.resolve(
+        CONTEXT, [_linked_attachment(2, "ALPHA-1"), _linked_attachment(3, "ALPHA-9")]
+    )
+
+    assert (shown.parent_document_id, shown.url) == ("doc_1", PARENT_PAGE)
+    assert (hidden.parent_document_id, hidden.url) == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lookup",
+    [None, _Lookup({}), _Lookup({"doc_2": _identity(2)})],
+    ids=["no-lookup", "unknown-document", "parent-not-indexed"],
+)
+async def test_an_attachment_whose_parent_is_unresolved_has_no_link(lookup) -> None:
+    resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
+    [ref] = await resolver.resolve(CONTEXT, [_linked_attachment(2, "ALPHA-1")])
+    assert (ref.parent_document_id, ref.url) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_document_without_a_parent_keeps_its_link() -> None:
+    draft = draft_from_payload(_payload(1, citation_locator={"uri": PARENT_PAGE}))
+    [ref] = await DocumentRefResolver(None).resolve(CONTEXT, [draft])
+    assert ref.url == PARENT_PAGE
 
 
 @pytest.mark.parametrize(

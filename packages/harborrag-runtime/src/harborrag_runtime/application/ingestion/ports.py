@@ -18,7 +18,12 @@ from harborrag_core.ingestion import (
     TaskRegistration,
     TaskTrigger,
 )
-from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
+from harborrag_core.ingestion.run_contracts import (
+    PreparedSourceSubmission,
+    RunSettings,
+    SourceSubmission,
+)
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion_contracts import IngestionGateway
 
@@ -28,6 +33,21 @@ type SourceInputBuilder = Callable[
     [RuntimeSettings, SourceSubmission], Awaitable[PreparedSourceSubmission]
 ]
 type TaskIdFactory = Callable[[], str]
+
+
+class ExpectedProcessing(Protocol):
+    """Builds the processing profile a stored run would get now."""
+
+    async def __call__(
+        self,
+        settings: RuntimeSettings,
+        submission: SourceSubmission,
+        *,
+        configuration_fingerprint: str,
+        run_settings: RunSettings | None,
+    ) -> ProcessingProfileInput:
+        """Return the profile for the run's connection revision and pinned settings."""
+        ...
 
 
 class PublicTaskStore(Protocol):

@@ -3,18 +3,23 @@
 Installed deployments provide HARBORRAG_* settings directly. The checkout
 wrapper uses this adapter to read local Compose env files without executing
 their contents as shell code or duplicating backend defaults in Bash.
-The server it configures connects with its read-only accounts, never with the
-Postgres owner or the MinIO root credentials of ``env/.env.database``.
+The server it configures connects with its read-only accounts. No file copies the
+Postgres owner or MinIO root credentials, or the key that decrypts stored connector
+secrets, into its environment. A control-database line that names one as ``${NAME}``
+still gets its value.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence, Set
 from pathlib import Path
 
 from harborrag_runtime.config.checkout import (
     CONTROL_DB_URL,
+    OWNER_PASSWORD,
+    OWNER_USER,
+    SECRETS_ENCRYPTION_KEY,
     control_db_url_from_compose,
     missing_control_db_values,
     read_compose_env_file,
@@ -28,6 +33,14 @@ READER_OBJECT_STORE_PASSWORD = "MINIO_MCP_PASSWORD"  # noqa: S105 - a variable n
 _READER_ROLE_KEY = "harborrag_mcp role"
 _ACCESS_HINT = "; 'scripts/deployment/dev.sh mcp-access' sets the MCP passwords"
 _OBJECT_STORE_SECRET = "HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"  # noqa: S105 - a setting name
+_WITHHELD = (
+    OWNER_USER,
+    OWNER_PASSWORD,
+    "MINIO_ROOT_USER",
+    "MINIO_ROOT_PASSWORD",
+    SECRETS_ENCRYPTION_KEY,
+    f"{SECRETS_ENCRYPTION_KEY}_FILE",
+)
 
 
 def _from_root(root: Path, value: str) -> Path:
@@ -139,6 +152,13 @@ def _resolve_control_db_line(environ: MutableMapping[str, str], *, check: bool) 
         del environ[CONTROL_DB_URL]
 
 
+def _without_owner_secrets(values: Mapping[str, str], protected: Set[str]) -> dict[str, str]:
+    """Drop the owner credentials and secrets key a file supplied, keeping the caller's own."""
+    return {
+        name: value for name, value in values.items() if name in protected or name not in _WITHHELD
+    }
+
+
 def load_launch_environment(
     *,
     checkout_root: Path | None,
@@ -149,7 +169,9 @@ def load_launch_environment(
     """Load data files with process env precedence and checkout-only adapters.
 
     The checkout's database env file never supplies HARBORRAG_CONTROL_DB_URL: its line
-    is the host CLI's owner URL, and the server reads with its own role.
+    is the host CLI's owner URL, and the server reads with its own role. Owner
+    credentials and the secrets key may fill in a ``${NAME}`` reference, but are not
+    copied into the environment themselves.
     """
     target = os.environ if environ is None else environ
     protected = set(target)
@@ -176,4 +198,4 @@ def load_launch_environment(
         _resolve_control_db_line(pending, check=check)
     if root is not None:
         _checkout_defaults(root, pending, check=check)
-    target.update(pending)
+    target.update(_without_owner_secrets(pending, protected))

@@ -109,9 +109,11 @@ class AppService(
         self._instance_id = uuid.uuid4().hex
         selected = factories or AppServiceFactories()
         self._runtime_config = selected.ingestion_description(self._settings)
+        connection_sources = ConnectionSourceInputBuilder(
+            self._control_plane, selected.source_preparation
+        )
         self._source_input_builder: SourceInputBuilder = (
-            selected.source_input_builder
-            or ConnectionSourceInputBuilder(self._control_plane, selected.source_preparation)
+            selected.source_input_builder or connection_sources
         )
         self._resources = AppResources(
             self._settings,
@@ -123,6 +125,11 @@ class AppService(
             client_provider=self._resources.runtime_client,
             task_store_provider=self._resources.public_task_store,
             source_input_builder=self._source_input_builder,
+            expected_processing=(
+                connection_sources.expected_processing
+                if selected.source_input_builder is None
+                else None
+            ),
         )
         self._schedules = ScheduleApplicationService(
             self._settings,

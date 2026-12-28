@@ -127,8 +127,9 @@ What a turn may read:
   `[1][3]` or `[2][3]`. A bracket that looks like a citation but names no
   retrieved passage, such as `[9]` when fewer than nine were found, is removed
   and counted in `usage.citations_dropped`. Every other bracket stays as
-  written: a year such as `[2024]`, a list glued to a word (`m[1, 2]`), and
-  anything inside inline code or a code block.
+  written: a year such as `[2024]`, anything with the number 0 (`[0, 1]`), a
+  list glued to a word (`m[1, 2]`), and anything inside inline code or a code
+  block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
   or `page` when the source has one.

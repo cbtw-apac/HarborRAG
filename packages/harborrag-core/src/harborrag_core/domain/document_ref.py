@@ -48,7 +48,8 @@ class DocumentRef:
         source_type: Connector type, such as ``jira``.
         connection_id: Connection the document was ingested through.
         project_id: Source scope the document belongs to.
-        url: Deep link to the source item; for an attachment, its parent item. Only a safe
+        url: Deep link to the source item: the SharePoint ``web_url`` when present, otherwise
+            the chunk's citation locator ``uri`` (Jira, Confluence, GitHub...). Only a safe
             http or https page, without query credentials (see ``safe_citation_uri``).
         parent_document_id: Set for attachments, the document they hang from. ``None`` when the
             caller may not read that document.
@@ -172,7 +173,9 @@ def normalize_section_path(value: object) -> tuple[str, ...]:
 def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
     """Read a reference from a vector payload after validating its document and version IDs."""
     locator = payload.get("citation_locator")
-    page = locator.get("page_start") if isinstance(locator, Mapping) else None
+    if not isinstance(locator, Mapping):
+        locator = {}
+    page = locator.get("page_start")
     ref = DocumentRef(
         document_id=str(payload["document_id"]),
         document_version_id=str(payload["document_version_id"]),
@@ -182,7 +185,7 @@ def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
         source_type=_text(payload.get("connector_type")),
         connection_id=_text(payload.get("connection_id")),
         project_id=_text(payload.get("source_scope_id")),
-        url=safe_citation_uri(payload.get("web_url")),
+        url=safe_citation_uri(payload.get("web_url")) or safe_citation_uri(locator.get("uri")),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
         section_path=normalize_section_path(payload.get("section_path")),
         updated_at=_text(payload.get("last_modified")),
@@ -202,7 +205,10 @@ def draft_from_chunk(chunk: ChunkRecord) -> DocumentRefDraft:
         source_type=chunk.connector_type.value,
         connection_id=chunk.connection_id,
         project_id=chunk.source_scope_id,
-        url=safe_citation_uri(metadata.get("web_url")),
+        url=(
+            safe_citation_uri(metadata.get("web_url"))
+            or safe_citation_uri(chunk.citation_locator.uri)
+        ),
         page=chunk.citation_locator.page_start,
         section_path=normalize_section_path(chunk.hierarchy.section_path),
         updated_at=_text(metadata.get("updated_at")) or _text(metadata.get("source_updated_at")),

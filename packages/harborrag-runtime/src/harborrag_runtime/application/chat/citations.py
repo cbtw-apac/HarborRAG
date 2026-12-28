@@ -7,8 +7,9 @@ whose every number names a passage in scope is rewritten; one that looks like a
 citation but names no retrieved passage -- an invented ``[7]`` when only 3 were
 retrieved -- or names a passage retrieval should never have handed to this turn, is
 dropped from the answer and counted in ``dropped``. Every other bracket is left as
-written: a year such as ``[2024]``, a list or range glued to a word such as
-``m[1, 2]``, and anything inside inline code or a fenced code block.
+written: a year such as ``[2024]``, anything with the number 0 such as ``[0, 1]``
+(passages start at 1), a list or range glued to a word such as ``m[1, 2]``, and anything
+inside inline code or a fenced code block.
 """
 
 from __future__ import annotations
@@ -119,8 +120,8 @@ class CitationNumbering:
         Returns:
             None when the answer had no passages to cite. ``FAILED`` when it cites
             none of them, ``PARTIAL`` when it also has markers that name no passage,
-            and ``PASSED`` otherwise. A bracketed number above 100, such as a year,
-            is not taken for a marker.
+            and ``PASSED`` otherwise. A bracket left as written, such as a year or
+            ``[0, 1]``, is not taken for a marker.
         """
         if not self._passages:
             return None
@@ -192,9 +193,9 @@ class CitationNumbering:
 
 
 def _looks_cited(items: str) -> bool:
-    """Whether every number in a marker is small enough to be a passage number."""
+    """Whether every number in a marker could be a passage number, which starts at 1."""
     numbers = re.findall(r"\d+", items)
-    return all(int(number) <= _MAX_CITED_NUMBER for number in numbers)
+    return all(1 <= int(number) <= _MAX_CITED_NUMBER for number in numbers)
 
 
 def _is_subscript(marker: re.Match[str]) -> bool:
