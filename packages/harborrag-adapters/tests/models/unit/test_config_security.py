@@ -174,6 +174,34 @@ def test_privacy_sanitizer_redacts_hashes_and_bounds_content() -> None:
     assert PrivacySanitizer(PrivacyConfig(max_logged_content_length=0)).content("x") is None
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "private_key",
+        "privateKey",
+        "accessToken",
+        "refreshToken",
+        "aws_access_key_id",
+        "passwd",
+        "x-api-key",
+        "cookie",
+        "vertex_credentials",
+    ],
+)
+def test_privacy_sanitizer_redacts_common_spellings_of_a_credential_field(name: str) -> None:
+    sanitizer = PrivacySanitizer(PrivacyConfig())
+
+    assert sanitizer.sanitize({"call": {name: "value"}}) == {"call": {name: "[REDACTED]"}}
+    assert sanitizer.sanitize({"arguments": json.dumps({name: "value"})}) == {
+        "arguments": json.dumps({name: "[REDACTED]"}, separators=(",", ":"))
+    }
+
+
+@pytest.mark.parametrize("name", ["first_token_latency_ms", "prompt_tokens", "max_tokens"])
+def test_privacy_sanitizer_keeps_token_measurements(name: str) -> None:
+    assert PrivacySanitizer(PrivacyConfig()).sanitize({name: 12}) == {name: 12}
+
+
 def test_configuration_sanitization_and_header_protection() -> None:
     deployment = HarborChatProviderConfig(
         name="d",
