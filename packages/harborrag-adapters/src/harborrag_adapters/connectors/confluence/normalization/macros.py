@@ -11,14 +11,15 @@ _SENSITIVE_PARAMETER = re.compile(
     r"(?:authorization|credential|password|secret|session|signature|signed|token)",
     re.IGNORECASE,
 )
+_QUERY = r"(?:(?![\s,;|](?:[a-z][a-z0-9+.-]*:)?//)[^\x20\xa0])*(?<![\s)\]>])"
 _URL = re.compile(
-    r"""
-    (?P<start> (?: : | (?:^|[\s(\[<]) (?=//[^\x20\xa0/?#]+(?:[/.@]|[?#][^\s=]+=)) ) // )
+    rf"""
+    (?P<start> (?: : | (?:^|[^\w/:]) (?=//[^\x20\xa0/?#]+(?:[/.@]|[?#][^\s=/]+=)) ) // )
     (?: [^\x20\xa0/?#:]*:[^\x20\xa0/?#]*@ | [^\s/?#:,|<>()]*@ )?
-    (?P<address> (?: (?!://)[^\x20\xa0?#] )* )
-    (?: [?#](?:[^\x20\xa0]*[^\s)\]>])? )?
+    (?P<address> (?: (?!://|[\s,;|]//)[^\x20\xa0?#] )* )
+    (?: [?#]{_QUERY} (?: (?:(?!//).)* &[\w.%-]+={_QUERY} )? )?
     """,
-    re.VERBOSE,
+    re.VERBOSE | re.IGNORECASE | re.DOTALL,
 )
 """One URL inside free text: its start, userinfo, address, then query and fragment.
 
@@ -26,7 +27,8 @@ _URL = re.compile(
   ``//Team #1`` is not one.
 - A lone user name holds no separator, so ``https://host,alex@example.com`` keeps its host.
 - A space ends a URL, and a tab or line break does not, because URL parsers ignore those.
-- Another ``://`` ends the address, so each URL of a comma-separated list is cleaned.
+- A separator followed by another URL ends this one, so each URL of a list is cleaned.
+- A query goes on after a space when ``&name=`` follows, as in ``?name=My File&token=...``.
 - Closing brackets after a query belong to the text around the URL.
 """
 _ALLOWED_PARAMETER_NAMES = frozenset(

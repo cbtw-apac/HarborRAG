@@ -329,10 +329,19 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
 
 
 def _safe_url(value: str) -> str:
+    """Return a link target without its userinfo and query, or nothing if it is invalid.
+
+    An address without a host or with a port that is not a number is dropped, because it
+    may hold a password that no longer reads as userinfo, as in ``https://user:p#w@host``.
+    """
     if not value:
         return ""
-    parsed = urlsplit(value)
-    if parsed.scheme and parsed.scheme not in {"http", "https"}:
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if parsed.scheme and (parsed.scheme not in {"http", "https"} or not parsed.netloc):
         return ""
     host = parsed.netloc.rpartition("@")[2]
     return urlunsplit((parsed.scheme, host, parsed.path, "", parsed.fragment))

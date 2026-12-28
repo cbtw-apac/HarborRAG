@@ -61,6 +61,7 @@ links, media references and table references (`hierarchy.py`).
 - A URL in a macro parameter or in the title of an expand, panel or tab loses its user
   name, password, query string and fragment, which removes signed URL queries.
 - A link target keeps its fragment and loses its user name, password and query string.
+  A target that is not a valid web address is dropped, and the link text stays.
 - Native include macros and the common `localtabgroup` and `localtab` aliases keep
   their navigation structure.
 - An include becomes a reference, not recursively inlined content. This holds for
