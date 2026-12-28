@@ -10,15 +10,14 @@ export const confluenceAttachmentRef = (space: string, pageId: string, attachmen
 export const pageDocRefs = (refs: string[]): string[] => refs.filter((ref) => !ref.includes('/attachments/'));
 
 /**
- * Pages of one space that carry a label, found by CQL. Fails unless exactly `expectedCount` pages come back, so a stale
+ * Pages of one space that carry a label, found through the v2 API (label, then its pages). Fails unless exactly `expectedCount` pages come back, so a stale
  * page that still has the label stops the run instead of being ingested as one of its pages.
  */
 export async function findPagesByLabel(
   request: APIRequestContext,
   input: { label: string; space: string; expectedCount: number }
 ): Promise<Array<{ id: string; title: string }>> {
-  const cql = `label = "${input.label}" and space = "${input.space}" and type = page`;
-  const found = (await new ConfluenceService(request).searchContent(cql, { limit: 50 })).results;
+  const found = await new ConfluenceService(request).findPagesByLabel(input.space, input.label);
   if (found.length !== input.expectedCount) {
     throw new Error(`expected ${input.expectedCount} pages with label ${input.label} in ${input.space}, found ${found.length}`);
   }

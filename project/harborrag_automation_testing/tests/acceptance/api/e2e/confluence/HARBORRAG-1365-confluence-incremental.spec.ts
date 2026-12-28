@@ -5,8 +5,8 @@
 // Step numbers match the steps of ticket HARBORRAG-1365. The setup check before them is not a ticket step.
 //
 // Steps run in order and share one run state (one tenant per run). Step 1 finds the 7 pages of the run by label and
-// stores their IDs, so the later steps act on those pages only. It searches Confluence with CQL
-// `label = "auto-e2e-confluence-harborrag-1365" and space = "<test space>" and type = page` and fails unless exactly 7 pages
+// stores their IDs, so the later steps act on those pages only. It searches Confluence through the v2 API
+// the pages with label auto-e2e-confluence-harborrag-1365 in the test space, and fails unless exactly 7 pages
 // come back. Then it finds the pages the spec edits or comments on by their exact titles (each title must match one
 // page). A page left with the label by an earlier run makes step 1 fail, so the label must be removed or the page deleted.
 //
@@ -42,10 +42,18 @@ import { skipIfEnvMissing } from '../../../../../src/fixtures/EnvGuard';
 import { labelledConfluenceConnectionBody } from '../../../../../src/services/atlassian/ConfluenceConnection';
 import { ConfluenceService } from '../../../../../src/services/atlassian/ConfluenceService';
 import { ConfluenceWriter } from '../../../../../src/services/atlassian/ConfluenceWriter';
+import { readConfluencePage } from '../../../../../src/services/atlassian/ConfluencePageSnapshot';
+import { splitConfluenceAttachments } from '../../../../../src/services/atlassian/ConfluenceAttachments';
 import { createRunContext, requireStored } from '../../../../../src/e2e/RunContext';
 import { sleep } from '../../../../../src/utils/sleep';
 import { waitUntil } from '../../../../../src/utils/waitUntil';
-import { confluencePageRef, findPagesByLabel, pageDocRefs, pageIdByTitle } from '../../../../../src/services/atlassian/ConfluenceRefs';
+import {
+  confluenceAttachmentRef,
+  confluencePageRef,
+  findPagesByLabel,
+  pageDocRefs,
+  pageIdByTitle
+} from '../../../../../src/services/atlassian/ConfluenceRefs';
 import { McpClient } from '../../../../../src/services/mcp/McpClient';
 import { listDocuments } from '../../../../../src/services/mcp/McpReaders';
 import { chunkIds, chunkSnapshot, hitsFromSource, mentioning, searchHits, type ChunkSnapshot } from '../../../../../src/services/mcp/McpVectorSearch';
@@ -80,6 +88,8 @@ const PDF_KEYWORD = 'AUTO-PDF-KEY-4B7E2D';
 
 const TOP_K = 20;
 const RUN_LIMIT_MS = 15 * 60_000;
+/** How long to wait for the Confluence search index to list a page the spec has just written. */
+const INDEX_WAIT_MS = 10 * 60_000;
 /** Wait after adding a comment, before the next run (comments are not in the search fields that can be polled). */
 const COMMENT_SETTLE_MS = 60_000;
 
@@ -109,6 +119,8 @@ type ConfState = {
   sso?: string;
   comments?: string;
   pdfPage?: string;
+  /** Refs of the supported attachments of the run pages, as Confluence lists them (v2) in step 1. */
+  expectedAttachmentRefs?: string[];
   /** SSO page before the spec changed it. Restored at the end. */
   originalSso?: { title: string; storage: string };
   ssoEdited?: boolean;
@@ -216,14 +228,14 @@ test.describe(
       const cleanupContext = await newEvidenceContext();
       const writer = new ConfluenceWriter(cleanupContext);
       if (state.commentId) {
-        await writer.deleteContent(state.commentId).catch((error) => console.warn(`cleanup comment: ${error}`));
+        await writer.deleteFooterComment(state.commentId).catch((error) => console.warn(`cleanup comment: ${error}`));
       }
       if (state.ssoEdited && state.sso && state.originalSso) {
         await writer.updatePageBody(state.sso, state.originalSso.storage).catch((error) => console.warn(`cleanup SSO page: ${error}`));
       }
       if (state.newPageId) {
         // Delete the page when the account may; otherwise remove its label, so the next run does not count it as one of its 7 pages.
-        const deleted = await writer.deleteContent(state.newPageId).then(() => true, () => false);
+        const deleted = await writer.deletePage(state.newPageId).then(() => true, () => false);
         if (!deleted) {
           await writer
             .removeLabel(state.newPageId, E2E_LABEL)
@@ -249,7 +261,7 @@ test.describe(
       expect(Object.values(body.checks).every((value) => value === 'ok')).toBe(true);
     });
 
-    test('Step 1 Full run: the 7 pages and the PDF attachment are ingested and succeed; list_documents lists them', { tag: '@step-1' }, async ({
+    test('Step 1 Full run: the run pages and their supported attachments are ingested and succeed; list_documents lists them', { tag: '@step-1' }, async ({
       request
     }) => {
       test.setTimeout(RUN_LIMIT_MS + 60_000);
@@ -271,14 +283,23 @@ test.describe(
       // The first run of a tenant processes everything (the mode is incremental: there is nothing to skip yet).
       const run = await runStep(request, '1', 'incremental');
 
-      // Documents: one per page of the run plus one for the PDF attachment, and nothing else.
-      expect(run.documents, '7 page documents and 1 attachment document').toHaveLength(PAGE_COUNT + 1);
+      // Documents: one per run page plus one per supported attachment, as Confluence lists them (v2), and nothing else.
+      const pages = await Promise.all(found.pageIds.map((id) => readConfluencePage(request, confluenceUrl!, id)));
+      const expectedAttachments = pages
+        .flatMap((page) =>
+          splitConfluenceAttachments(page.attachments).supported.map((attachment) => confluenceAttachmentRef(CONFLUENCE_SPACE, page.id, attachment.id))
+        )
+        .sort();
+      state.expectedAttachmentRefs = expectedAttachments;
+      saveState();
+      expect(run.documents, `${found.pageIds.length} page documents and ${expectedAttachments.length} attachment documents`).toHaveLength(
+        found.pageIds.length + expectedAttachments.length
+      );
       for (const id of found.pageIds) {
         expect(run.refs.some((ref) => ref.split('/').pop() === id), `page ${id} has a document`).toBe(true);
       }
       const attachmentRefs = run.refs.filter((ref) => ref.includes('/attachments/'));
-      expect(attachmentRefs, 'one attachment document: the PDF of the run').toHaveLength(1);
-      expect(attachmentRefs[0].includes(found.pdfPage), 'the attachment belongs to the PDF page').toBe(true);
+      expect(attachmentRefs, 'attachment documents are the supported attachments of the run pages in Confluence').toEqual(expectedAttachments);
       for (const doc of run.documents) expect(doc.status, `${doc.document_ref} status`).toBe('succeeded');
 
       const { counters } = run.detail;
@@ -330,9 +351,7 @@ test.describe(
       await writer.updatePageBody(sso, `<p>${ZEPHYR_NEW} replaces ${ZEPHYR_OLD}</p><p>${BOREALIS}</p>`);
       const edited = await writer.getPage(sso);
       await waitUntil(`the SSO page version ${edited.version}`, async () => {
-        const results = (
-          await new ConfluenceService(request).searchContent(`title = "${SSO_TITLE}" and space = "${CONFLUENCE_SPACE}" and type = page`, { limit: 2 })
-        ).results;
+        const results = await new ConfluenceService(request).findPagesByTitle(CONFLUENCE_SPACE, SSO_TITLE);
         return results[0]?.version?.number === edited.version;
       });
 
@@ -384,13 +403,11 @@ test.describe(
     test('Step 5 Create a page under the parent: only the new page is processed, it is searchable, nothing is duplicated', { tag: '@step-5' }, async ({
       request
     }) => {
-      test.setTimeout(RUN_LIMIT_MS + 60_000);
+      test.setTimeout(INDEX_WAIT_MS + RUN_LIMIT_MS + 60_000);
       requireRun('4');
       skipIfEnvMissing(...MCP_ENV);
 
-      const parents = (
-        await new ConfluenceService(request).searchContent(`title = "${PARENT_TITLE}" and space = "${CONFLUENCE_SPACE}" and type = page`, { limit: 5 })
-      ).results;
+      const parents = await new ConfluenceService(request).findPagesByTitle(CONFLUENCE_SPACE, PARENT_TITLE);
       expect(parents, `one page titled "${PARENT_TITLE}"`).toHaveLength(1);
 
       const writer = new ConfluenceWriter(request);
@@ -404,14 +421,26 @@ test.describe(
       saveState();
       await writer.addLabel(state.newPageId, E2E_LABEL);
       const newPageId = state.newPageId;
-      await waitUntil(`the new page ${newPageId} with its label`, async () => {
-        const labelled = (
-          await new ConfluenceService(request).searchContent(`label = "${E2E_LABEL}" and space = "${CONFLUENCE_SPACE}" and type = page`, { limit: 50 })
-        ).results;
-        return labelled.some((page) => String(page.id) === newPageId);
-      });
+      // The connector finds pages through the Confluence search index, which lags behind a write. Wait until the index
+      // lists the new page with its label; the run starts only after that, so it can discover the page.
+      await waitUntil(
+        `the search index lists the new page ${newPageId} with its label`,
+        async () =>
+          (await new ConfluenceService(request).searchIndexedPageIds(`label = "${E2E_LABEL}" and space = "${CONFLUENCE_SPACE}" and type = page`)).includes(
+            newPageId
+          ),
+        INDEX_WAIT_MS
+      );
 
       const run = await runStep(request, '5', 'incremental');
+      // Snapshot the chunks of three keywords before the force run; step 6 compares against them. Taken right after the run,
+      // so a failed assertion below does not leave step 6 without a snapshot.
+      state.beforeForce = {};
+      for (const keyword of [ZEPHYR_NEW, COMMENT_EXISTING[0], PDF_KEYWORD]) {
+        state.beforeForce[keyword] = chunkSnapshot(await searchHits(mcp!, state.tenant, keyword, TOP_K));
+      }
+      saveState();
+
       expect(pageDocRefs(run.processed), 'only the new page is processed').toEqual([pageRef(newPageId)]);
       expect(pageDocRefs(run.refs), `${PAGE_COUNT + 1} page documents`).toHaveLength(PAGE_COUNT + 1);
 
@@ -422,16 +451,10 @@ test.describe(
       expect(onPage(hits, newPageId), 'the new keyword returns the new page').not.toEqual([]);
       expect(new Set(chunkIds(hits)).size, 'no chunk is returned twice').toBe(hits.length);
 
-      // Snapshot the chunks of three keywords before the force run; step 6 compares against them.
-      state.beforeForce = {};
-      for (const keyword of [ZEPHYR_NEW, COMMENT_EXISTING[0], PDF_KEYWORD]) {
-        state.beforeForce[keyword] = chunkSnapshot(await searchHits(mcp!, state.tenant, keyword, TOP_K));
-      }
       expect(
         pdfAttachmentHits(await searchHits(mcp!, state.tenant, PDF_KEYWORD, TOP_K), requirePdfPage()),
         'the PDF keyword returns the attachment chunk'
       ).not.toEqual([]);
-      saveState();
     });
 
     test('Step 6 Force run: every document is processed again, no chunk is repeated, the content equals the content before', { tag: '@step-6' }, async ({
