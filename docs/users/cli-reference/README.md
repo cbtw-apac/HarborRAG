@@ -474,9 +474,9 @@ A run that does not exist is `404 not_found`, exit 3, as without `--watch`.
 
 `ingestions pause`, `resume` and `cancel` apply the same rules as the HTTP API and print
 the run. An action the run's status does not allow is `409 invalid_state`, exit 4, and
-changes nothing. `resume` works on a paused run, and on a running run that holds a
-pause it has not applied yet, such as one sent during discovery; it takes that pause
-back. `ingestions retry-failures` starts a new run of a finished run's failed items;
+changes nothing. `resume` works on a paused run, including one paused in the Temporal UI,
+and on a queued or running run that holds a pause it has not applied yet, such as one sent
+during discovery; it takes that pause back. `ingestions retry-failures` starts a new run of a finished run's failed items;
 `failures list` and `failures retry` work across runs. The rules are in
 [Start and control ingestions](../connections.md#start-and-control-ingestions).
 

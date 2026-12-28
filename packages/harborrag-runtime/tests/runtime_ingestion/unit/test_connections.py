@@ -508,3 +508,20 @@ async def test_a_connector_built_without_a_policy_reaches_public_addresses_only(
 
     with pytest.raises(BlockedDestinationError):
         _github_session(connector).get(local_server, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_build_leaves_no_lock_behind(stores: ConnectionStores) -> None:
+    """Every run has its own key, so a lock kept per refused run would pile up."""
+    _, revisions = stores
+    pool = _pool(revisions)
+
+    for task_id in ("run-1", "run-2"):
+        with pytest.raises(ConnectorConfigurationError, match="unknown"):
+            await pool.connector(
+                tenant_id="tenant-1",
+                task_id=task_id,
+                configuration_fingerprint="connection-missing",
+            )
+
+    assert not pool._locks

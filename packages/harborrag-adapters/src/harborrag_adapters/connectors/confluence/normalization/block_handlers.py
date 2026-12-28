@@ -13,7 +13,7 @@ from harborrag_core.domain import (
 
 from .block_models import BlockContext, BlockDraft, BlockPresentation
 from .include_handlers import ConfluenceIncludeTableHandlers
-from .macros import ConfluenceMacroHandlerRegistry
+from .macros import ConfluenceMacroHandlerRegistry, strip_url_secrets
 from .nodes import ConfluenceNode
 from .tables import TableArtifactBuilder
 
@@ -80,7 +80,7 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
         if kind is None:
             self._append_group(parent, node, context)
             return
-        text = node.visible_text(exclude_kinds=_NESTED_BLOCK_KINDS)
+        text = self._block_text(node)
         draft = self._draft(
             node,
             kind,
@@ -100,6 +100,13 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
         if child_nodes:
             self._populate(draft, child_nodes, child_context)
         self._append_inline_references(draft, node, child_context)
+
+    @staticmethod
+    def _block_text(node: ConfluenceNode) -> str:
+        """Return a block's own text, keeping the indentation of plain code."""
+        if node.kind == "code_block" and not node.children:
+            return node.text.strip("\n") if node.text.strip() else ""
+        return node.visible_text(exclude_kinds=_NESTED_BLOCK_KINDS)
 
     def _append_group(
         self,
@@ -281,7 +288,7 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
     ) -> str | None:
         value = node.attributes.get("title")
         if value and str(value).strip():
-            return str(value).strip()
+            return strip_url_secrets(str(value).strip())
         if kind == DocumentBlockKind.EXPAND:
             return "Details"
         return None
@@ -322,9 +329,19 @@ class ConfluenceBlockHandlers(ConfluenceIncludeTableHandlers, abc.ABC):
 
 
 def _safe_url(value: str) -> str:
+    """Return a link target without its userinfo and query, or nothing if it is invalid.
+
+    An address without a host or with a port that is not a number is dropped, because it
+    may hold a password that no longer reads as userinfo, as in ``https://user:p#w@host``.
+    """
     if not value:
         return ""
-    parsed = urlsplit(value)
-    if parsed.scheme and parsed.scheme not in {"http", "https"}:
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError:
         return ""
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", parsed.fragment))
+    if parsed.scheme and (parsed.scheme not in {"http", "https"} or not parsed.netloc):
+        return ""
+    host = parsed.netloc.rpartition("@")[2]
+    return urlunsplit((parsed.scheme, host, parsed.path, "", parsed.fragment))

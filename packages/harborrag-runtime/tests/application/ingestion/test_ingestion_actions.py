@@ -13,6 +13,7 @@ from harborrag_adapters.repositories.database import IngestionControlPlaneDataba
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     IngestionActionStateError,
+    IngestionAlreadyPausedError,
     IngestionCursorError,
     IngestionNotFoundError,
 )
@@ -118,6 +119,88 @@ async def _finish_with_failures(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", [IngestionTaskState.PENDING, IngestionTaskState.RUNNING])
+async def test_get_reflects_native_temporal_pause_and_unpause(
+    service_resources: _Resources, state: IngestionTaskState
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources, state)
+    operations = _operations(service_resources, _Clock())
+    initial = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    temporal.statuses[task_id] = "paused"
+
+    paused = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    repeated = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+
+    assert paused["status"] == repeated["status"] == "paused"
+    assert paused["finished_at"] is None
+    assert paused["counters"] == initial["counters"]
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is state
+
+    temporal.statuses[task_id] = "running"
+    resumed = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    assert resumed["status"] == initial["status"]
+    assert temporal.paused == temporal.resumed == []
+
+
+@pytest.mark.asyncio
+async def test_native_pause_cannot_hide_a_concurrent_ingestion_completion(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+
+    async def completed_during_lookup(*_args: object) -> str:
+        await control.tasks.finalize(
+            task_id, IngestionTaskState.COMPLETED, summary={"stage": "COMPLETED"}
+        )
+        return "paused"
+
+    with patch.object(temporal, "execution_status", side_effect=completed_during_lookup):
+        view = await _operations(service_resources, _Clock()).get(
+            tenant_id=_TENANT, ingestion_id=task_id
+        )
+
+    assert view["status"] == "succeeded"
+    assert view["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_run_deleted_while_its_workflow_is_looked_up_counts_as_over(
+    service_resources: _Resources,
+) -> None:
+    service, control, temporal = service_resources
+    task_id = await _start(service_resources)
+
+    async def purged_during_lookup(*_args: object) -> str:
+        await control.connection_records.purge(
+            tenant_id=_TENANT, connection_id="harborrag-workspace"
+        )
+        return "running"
+
+    with patch.object(temporal, "execution_status", side_effect=purged_during_lookup):
+        assert await service.settle_if_ended(task_id) is True
+
+    assert await control.tasks.get(task_id) is None
+
+
+@pytest.mark.asyncio
+async def test_native_unpause_does_not_clear_a_cooperative_ingestion_pause(
+    service_resources: _Resources,
+) -> None:
+    _, _, temporal = service_resources
+    task_id = await _start(service_resources, IngestionTaskState.PAUSED)
+    temporal.statuses[task_id] = "running"
+
+    view = await _operations(service_resources, _Clock()).get(
+        tenant_id=_TENANT, ingestion_id=task_id
+    )
+
+    assert view["status"] == "paused"
+
+
+@pytest.mark.asyncio
 async def test_get_settles_a_workflow_terminated_outside_harborrag(
     service_resources: _Resources,
 ) -> None:
@@ -219,12 +302,48 @@ async def test_pause_on_a_running_run_answers_with_the_paused_run(
         view = await _operations(service_resources, clock).act(
             tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
         )
-        lookup.assert_not_awaited()
+        assert lookup.await_count == 1
 
     assert view["status"] == "paused"
     assert view["ingestion_id"] == task_id
     assert temporal.paused == [task_id]
     assert clock.waits == [0.5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [IngestionTaskState.PENDING, IngestionTaskState.RUNNING])
+async def test_pause_on_a_run_already_paused_in_temporal_is_refused_without_a_signal(
+    service_resources: _Resources, state: IngestionTaskState
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources, state)
+    temporal.statuses[task_id] = "paused"
+    clock = _Clock()
+
+    with pytest.raises(IngestionAlreadyPausedError) as raised:
+        await _operations(service_resources, clock).act(
+            tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
+        )
+
+    assert raised.value.error_code == "invalid_state"
+    assert temporal.paused == clock.waits == []
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is state
+
+
+@pytest.mark.asyncio
+async def test_pause_is_still_sent_when_the_workflow_status_is_unavailable(
+    service_resources: _Resources,
+) -> None:
+    _, _, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = WorkflowOperationError("describe failed")
+
+    await _operations(service_resources, _Clock()).act(
+        tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
+    )
+
+    assert temporal.paused == [task_id]
 
 
 @pytest.mark.asyncio
@@ -240,8 +359,7 @@ async def test_an_action_that_never_lands_answers_with_the_current_run_after_its
         view = await _operations(service_resources, clock).act(
             tenant_id=_TENANT, ingestion_id=task_id, action=action, actor="u_alex"
         )
-        # Cancel checks for external termination before sending the cancellation.
-        assert lookup.await_count == (1 if action == "cancel" else 0)
+        assert lookup.await_count == 1
 
     assert view["status"] == "running"
     assert sum(clock.waits) == ACTION_WAIT_SECONDS[action]
@@ -292,18 +410,49 @@ async def test_resume_on_a_running_run_takes_back_a_pause_it_has_not_applied(
 
 
 @pytest.mark.asyncio
-async def test_resume_on_a_running_run_without_a_pending_pause_is_an_invalid_state(
+async def test_resume_on_a_queued_run_paused_in_temporal_answers_with_the_running_run(
     service_resources: _Resources,
 ) -> None:
     _, control, temporal = service_resources
-    task_id = await _start(service_resources)
+    task_id = await _start(service_resources, IngestionTaskState.PENDING)
+    temporal.statuses[task_id] = "paused"
+    temporal.get_status = AsyncMock(  # type: ignore[attr-defined]
+        return_value=IngestionExecutionStatus(
+            task_id=task_id, status="PAUSED", paused=True, cancel_requested=False
+        )
+    )
+    clock = _Clock()
+
+    async def run_starts() -> None:
+        await control.tasks.transition(task_id, IngestionTaskState.RUNNING)
+
+    clock.on_wait = run_starts
+
+    view = await _operations(service_resources, clock).act(
+        tenant_id=_TENANT, ingestion_id=task_id, action="resume", actor="u_alex"
+    )
+
+    assert view["status"] == "running"
+    assert temporal.resumed == [task_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [(IngestionTaskState.PENDING, "queued"), (IngestionTaskState.RUNNING, "running")],
+)
+async def test_resume_on_an_active_run_without_a_pending_pause_is_an_invalid_state(
+    service_resources: _Resources, state: IngestionTaskState, status: str
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources, state)
     temporal.get_status = AsyncMock(  # type: ignore[attr-defined]
         return_value=IngestionExecutionStatus(
             task_id=task_id, status="RUNNING", paused=False, cancel_requested=False
         )
     )
 
-    with pytest.raises(IngestionActionStateError) as raised:
+    with pytest.raises(IngestionActionStateError, match=f"that is {status}$") as raised:
         await _operations(service_resources, _Clock()).act(
             tenant_id=_TENANT, ingestion_id=task_id, action="resume", actor="u_alex"
         )
@@ -311,7 +460,7 @@ async def test_resume_on_a_running_run_without_a_pending_pause_is_an_invalid_sta
     assert raised.value.error_code == "invalid_state"
     assert temporal.resumed == []
     stored = await control.tasks.get(task_id)
-    assert stored is not None and stored.status is IngestionTaskState.RUNNING
+    assert stored is not None and stored.status is state
 
 
 @pytest.mark.asyncio
@@ -641,6 +790,33 @@ async def test_a_retry_run_whose_workflow_was_terminated_is_settled(
     stored = await control.tasks.get(retry_id)
     assert stored is not None and stored.status is IngestionTaskState.CANCELLED
     assert stored.summary["error_code"] == "workflow_terminated"
+
+
+@pytest.mark.asyncio
+async def test_refused_resume_does_not_settle_terminated_retry_before_cancel_audit(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    retry_id = await _retry_run(service_resources)
+    temporal.retry_statuses[retry_id] = "terminated"
+    operations = _operations(service_resources, _Clock())
+
+    with pytest.raises(IngestionActionStateError, match="retry runs cannot be resumed"):
+        await operations.act(
+            tenant_id=_TENANT, ingestion_id=retry_id, action="resume", actor="u_alex"
+        )
+
+    stored = await control.tasks.get(retry_id)
+    assert stored is not None and stored.status is IngestionTaskState.RUNNING
+
+    view = await operations.act(
+        tenant_id=_TENANT, ingestion_id=retry_id, action="cancel", actor="u_alex"
+    )
+
+    assert view["status"] == "cancelled"
+    events = await control.task_events.list_events(retry_id)
+    control_events = [event for event in events if event.name == f"task.{retry_id}.control"]
+    assert [event.payload for event in control_events] == [{"action": "cancel", "actor": "u_alex"}]
 
 
 @pytest.mark.asyncio

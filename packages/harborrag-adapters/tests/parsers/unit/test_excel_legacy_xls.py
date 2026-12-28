@@ -98,6 +98,62 @@ def _openxml_bytes() -> bytes:
     return buffer.getvalue()
 
 
+@pytest.mark.parametrize("filename", ["report.xls", "report.csv"])
+def test_openxml_workbook_under_another_spreadsheet_name_is_read(filename: str) -> None:
+    """The container decides the reader when the name disagrees with the bytes."""
+    from harborrag_adapters.parsers.factory import HarborParserFactory
+
+    registry = HarborParserFactory().create_registry()
+
+    doc = registry.parse(
+        ParseInput(
+            content=_openxml_bytes(),
+            filename=filename,
+            content_type="application/vnd.ms-excel",
+        )
+    )
+
+    assert doc.parser_name == "excel"
+    assert doc.content == "Sheet: Sheet\nheader\nvalue"
+
+
+@pytest.mark.parametrize("filename", ["notes.xlsx", "notes.xls"])
+def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) -> None:
+    """Tabs and line breaks delimit the rendered table, so a cell cannot hold them."""
+    import xlwt
+    from openpyxl import Workbook
+
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+
+    rows = [["id", "note"], ["1", "first\nsecond\tthird"]]
+    buffer = io.BytesIO()
+    if filename.endswith(".xlsx"):
+        workbook = Workbook()
+        for row in rows:
+            workbook.active.append(row)
+        workbook.save(buffer)
+    else:
+        legacy = xlwt.Workbook()
+        sheet = legacy.add_sheet("Sheet")
+        for row_index, row in enumerate(rows):
+            for column_index, value in enumerate(row):
+                sheet.write(row_index, column_index, value)
+        legacy.save(buffer)
+
+    document = ExcelParser().parse(ParseInput(content=buffer.getvalue(), filename=filename))
+
+    assert document.elements[0].content.splitlines() == ["id\tnote", "1\tfirst second third"]
+
+
+def test_legacy_workbook_named_csv_fails_instead_of_losing_its_rows() -> None:
+    """Decoding a binary workbook as CSV drops almost every row with only a warning."""
+    from harborrag_adapters.parsers.errors import ParseError
+    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvParser
+
+    with pytest.raises(ParseError):
+        CsvParser().parse(ParseInput(content=_xls_bytes(), filename="legacy.csv"))
+
+
 def test_excel_parser_converts_xlrd_errors_on_corrupt_xls() -> None:
     """`xlrd.XLRDError` derives only from Exception, so it used to escape
     `wrap_parse_errors` and surface as an untyped crash instead of a rejection."""

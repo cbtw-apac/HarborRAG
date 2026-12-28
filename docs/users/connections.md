@@ -445,9 +445,12 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
 When a run is still active, this read checks its workflow. If it was terminated in
-Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
-be reached, the stored status is returned and the next read can retry. Listing runs does
-not perform this check.
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If it is paused in
+Temporal, the run reads as `paused` until it is unpaused there or resumed here. That pause
+stops only the run's own workflow: a batch it already started carries on, so `counters`
+can still change. If Temporal cannot be reached, the stored status is returned and the
+next read can retry. Listing runs does not perform this check: a run paused in Temporal is
+listed, and filtered by `status`, under its stored status, such as `running`.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
@@ -481,10 +484,12 @@ pause (15 s for the run to take the pause, then 10 s for the paused status), 10 
 resume and 30 s for cancel. If the wait ends first, the answer is the run as it stands.
 
 - `pause` is allowed from `queued` or `running`, and `cancel` from `queued`, `running`
-  or `paused`. `resume` is allowed from `paused`, and from `running` while the workflow
-  holds a pause it has not applied yet, such as one sent during discovery; resuming
-  takes that pause back. Any other state, including `running` with no pending pause,
-  is `409 invalid_state`, and the run is unchanged.
+  or `paused`. `resume` is allowed from `paused`, and from `queued` or `running` while the
+  workflow holds a pause it has not applied yet, such as one sent during discovery;
+  resuming takes that pause back. Any other state, including `queued` or `running` with no
+  pending pause, is `409 invalid_state`, and the run is unchanged.
+- A run paused in the Temporal UI counts as `paused`: `resume` unpauses it, and `pause` is
+  `409 invalid_state`.
 - `cancel` starts no further document and cancels the documents in flight. Each of them
   is recorded as a failure with the category `document_release_cancelled`, so
   `retry-failures` can run it again. A document caught while it publishes finishes publishing instead, and counts
@@ -497,7 +502,8 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   `409 already_running`.
 - A retry run, started by `retry-failures` or `POST /v1/admin/failures/retry`, can be
   cancelled but not paused or resumed: `pause` and `resume` on it are
-  `409 invalid_state`.
+  `409 invalid_state`. One paused in the Temporal UI can only be unpaused
+  there, and a cancel takes effect once it is.
 - Cancelling a run whose Temporal workflow was already terminated records it as
   `cancelled`. So does cancelling a running or paused run, or a retry run, whose
   workflow Temporal no longer has, for example after its history passed the namespace
@@ -572,9 +578,12 @@ A run in another tenant is `404`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/documents`
 
-One item per document: `document_ref`, `document_id`, `status` (`succeeded`, `skipped`
-or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or `publish`),
-`error_category` and `duration_ms` (`null` for now). Filter with `status=all` (default),
+One item per document: `document_ref`, `title`, `document_id`, `status` (`succeeded`,
+`skipped` or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or
+`publish`), `error_category` and `duration_ms` (`null` for now). `document_ref` is the
+connector's own identifier for the document and stays stable even when the title
+changes; `title` is the document's readable name (its filename, page title or issue
+summary) and is `null` when the connector has none. Filter with `status=all` (default),
 `succeeded`, `skipped` or `failed`; page with `limit` (default 20, 1 to 100) and
 `cursor`.
 
@@ -593,13 +602,14 @@ These routes need the `editor` role.
 
 ### `GET /v1/admin/failures`
 
-The failure inbox: each document's latest failed result in the tenant. Filter with
-`project_id`, `connection_ref`, `error_category` (`unknown` matches failures without a
-code), `stage` (`capture` also matches stages with no mapping), `q` and `resolved`
-(default `false`; a document is resolved once a later result for it succeeded, was
-unchanged, skipped or removed). The response carries `counts` per `error_category` over
-the whole filter; `total` is present only with `include_total=true`. Page with `limit`
-and `cursor`.
+The failure inbox: each document's latest failed result in the tenant. Each item has a
+`title`, the document's readable name, alongside its `document_ref`; `q` matches both.
+Filter with `project_id`, `connection_ref`, `error_category` (`unknown` matches failures
+without a code), `stage` (`capture` also matches stages with no mapping), `q` and
+`resolved` (default `false`; a document is resolved once a later result for it
+succeeded, was unchanged, skipped or removed). The response carries `counts` per
+`error_category` over the whole filter; `total` is present only with
+`include_total=true`. Page with `limit` and `cursor`.
 
 ### `POST /v1/admin/failures/retry`
 

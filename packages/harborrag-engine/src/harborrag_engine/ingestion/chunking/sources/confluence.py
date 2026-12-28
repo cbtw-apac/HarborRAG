@@ -22,7 +22,7 @@ class ConfluenceChunkingStrategy:
     """Enrich canonical page units with Confluence structural identity."""
 
     name = "confluence"
-    version = "5"
+    version = "6"
     record_validator = staticmethod(validate_confluence_chunk)
 
     def __init__(self, token_counter: TokenCounter) -> None:

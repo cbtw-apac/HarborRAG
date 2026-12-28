@@ -16,6 +16,7 @@ from harborrag_runtime.config.connectors.models import SourceTypeSpec, Validated
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.ingestion.connection_checks import (
     ConnectionTestReport,
+    classify,
     run_connection_checks,
     timed_out_report,
 )
@@ -68,6 +69,11 @@ async def run_checks(  # noqa: PLR0913 - one connection test's inputs
             report = ConnectionTestReport()
             report.passed("schema")
             report.failed("reachable", "unreachable", str(error))
+            return report
+        except OSError as error:
+            report = ConnectionTestReport()
+            report.passed("schema")
+            report.failed(*classify(error, default="reachable"))
             return report
         return run_connection_checks(connector)
 

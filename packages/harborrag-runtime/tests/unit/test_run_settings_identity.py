@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 REPO_ROOT = Path(__file__).resolve().parents[4]
 GOLDEN_PARSER_PROFILE = "parser-f325dde1d1ed01ca"
 GOLDEN_CHUNK_STRATEGY = (
-    "chunking-v3-ca75c466730409cd62afa4d6e8f80c4cdc2ce40a25d5b234c8b9c17e5220d53f"
+    "chunking-v3-ee1301094c42bc3964a51ef2ff01fcaf8200cec8adbd3f11f2b60f293c08919a"
 )
 
 
