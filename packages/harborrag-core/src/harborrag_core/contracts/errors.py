@@ -214,7 +214,7 @@ class IngestionIdempotencyConflictError(HarborConflictError):
 
 
 class IngestionRetryConflictError(HarborConflictError):
-    """There is nothing to retry, or the run is not yet complete enough to retry."""
+    """The run has nothing to retry, has not ended, or was processed with another profile."""
 
     error_code = "invalid_state"
 

@@ -70,6 +70,7 @@ One module per command group in `commands/`:
 | `harborrag source-types` | `list` | `commands/source_types.py` |
 | `harborrag connections` | `list`, `get`, `create`, `update`, `delete`, `test` | `commands/connections.py` |
 | `harborrag ingestions` | `start`, `list`, `get`, `pause`, `resume`, `cancel`, `retry-failures` | `commands/ingestions.py` |
+| `harborrag schedules` | `list`, `get`, `create`, `update`, `pause`, `resume`, `trigger`, `delete` | `commands/schedules.py` |
 | `harborrag failures` | `list`, `retry` | `commands/failures.py` |
 | `harborrag settings` | `schema`, `get`, `set`, `import`, `export` | `commands/settings.py` |
 | `harborrag chat` | none | `commands/chat.py` |
@@ -147,14 +148,14 @@ The loading is in `environment.py`:
   in-cluster hostnames and at the API's own control-plane DSN, which a host CLI cannot
   reach. From the checkout's `env/.env.database`, the CLI reads only the MinIO root pair
   (the host reaches the same MinIO on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
-  uncommented `HARBORRAG_CONTROL_DB_URL` line, with the
-  `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
-  `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
-  it reads only `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID` and
-  `HARBORRAG_TENANT_ID`, so `chat` reads the corpus in the mode the API does; blank values
-  are skipped. The tenant is the last default before `DEFAULT`, below `--tenant`, an
-  exported `HARBORRAG_TENANT_ID` and the profile, and is never exported to the process
-  environment.
+  uncommented `HARBORRAG_CONTROL_DB_URL` line, with the `HARBORRAG_SECRETS_ENCRYPTION_KEY`
+  that database's secrets are stored under. The `POSTGRES_*` values select the database
+  only for `auth keys`, which also takes `HARBORRAG_ENV` from `env/.env.api`. From the
+  checkout's `env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
+  `HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, so `chat` reads the
+  corpus in the mode the API does; blank values are skipped. The tenant is the last
+  default before `DEFAULT`, below `--tenant`, an exported `HARBORRAG_TENANT_ID` and the
+  profile, and is never exported to the process environment.
 - `DATABASE_ENV_FILE` and `API_ENV_FILE` name other files for those selected keys and are
   honoured in any directory.
 
@@ -169,24 +170,20 @@ scripts/deployment/dev.sh up --build
 
 ## Diagnose a control-plane schema error
 
-A command that calls an operation refuses to start when the control-plane database is
-not usable, and exits 6:
+A command that calls an operation stops when the control-plane database cannot be reached
+or migrated, and exits 1:
 
 ```text
-error 503 dependency_unavailable: Control plane is not ready. Refusing to run against a database whose schema may be stale; run 'harborrag doctor' for diagnostics. (set HARBORRAG_LOG_LEVEL=DEBUG for details) (trace 1a2b3c4d…)
+error 500 internal_error: control-plane migrations failed; inspect the startup logs (trace 1a2b3c4d…)
 ```
 
-`harborrag doctor` stays available precisely when the control plane is degraded. The
-message leaves out the underlying database error; run with `HARBORRAG_LOG_LEVEL=DEBUG`,
-or run `harborrag doctor`, to see which migration failed. The check is
-`control_plane_failure()` in `invoke.py`.
-
-When the migrations themselves fail, composition stops with
-`control-plane migrations failed; inspect the startup logs` and logs an `ERROR` line from
-`harborrag.runtime.composition` whose message reads:
+`harborrag doctor` still runs then. The message leaves out the underlying database error,
+and the CLI does not print its logs by default. Run the command again with
+`HARBORRAG_LOG_LEVEL=INFO` to see the `ERROR` line from `harborrag.runtime.composition`,
+whose message reads:
 
 ```text
-control_plane.migration_failed database_kind=... error_type=... hint=...
+control_plane.migration_failed error_type=... database_kind=... hint=...
 ```
 
 A `hint=` saying the schema exists but is not stamped means the schema was created
@@ -245,15 +242,15 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID` | unset | Object-store credential |
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph projection name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; tenant graphs take their names from `HARBORRAG_STORAGE_NAMESPACE_PREFIX` |
 | `HARBORRAG_CORPUS_ACCESS_MODE` | `source_acl` | Whether chat retrieval reads the shared corpus or the caller's source permissions; the shipped `env-example/.env.api.example` sets `tenant_shared`, and a checkout's CLI reads it from `env/.env.api` |
 | `HARBORRAG_CORPUS_SHARED_TENANT_ID` | unset | Tenant whose retrieval reads the shared corpus in `tenant_shared` mode |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
-From a checkout the CLI reads only the two corpus-mode lines and the tenant line of
+From a checkout, `chat` reads only the two corpus-mode lines and the tenant line of
 `env/.env.api` (the file named by `API_ENV_FILE`), where an exported variable outranks the
-file; see
-[Ask a grounded question](../../../../../docs/users/cli-reference/README.md#ask-a-grounded-question).
+file; see [Ask a grounded
+question](../../../../../docs/users/cli-reference/README.md#ask-a-grounded-question).
 
 `chat` reads its passages from the same object store the worker wrote them to. The
 Compose worker uses `http://minio:9000` on the shared Docker network, while the CLI on

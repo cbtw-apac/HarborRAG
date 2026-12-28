@@ -42,7 +42,7 @@ def test_markers_are_numbered_by_first_appearance_and_invented_ones_dropped() ->
     text, numbering = _numbered([ANSWER])
 
     assert text == (
-        "B [1], A [2], B again [1], none  or , code a[12345], both [2][3] and [1][3] and ."
+        "B [1], A [2], B again [1], none  or [0], code a[12345], both [2][3] and [1][3] and ."
     )
     assert [(c.n, c.chunk_id) for c in numbering.citations()] == [
         (1, "chk_2"),
@@ -56,12 +56,21 @@ def test_invented_markers_are_removed_from_the_text_and_counted() -> None:
     text, numbering = _numbered([ANSWER])
 
     assert "[7]" not in text
-    assert "[0]" not in text
     assert "[5, 6]" not in text
-    assert numbering.dropped == 3
+    assert numbering.dropped == 2
 
 
-def test_a_citation_to_a_passage_outside_the_allowed_source_scopes_is_dropped() -> None:
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Ours [1]. Not ours [2].", "Ours [1]. Not ours ."),
+        ("Ours [1]. Not ours[2].", "Ours [1]. Not ours."),
+    ],
+    ids=["after-a-space", "glued-to-a-word"],
+)
+def test_a_citation_to_a_passage_outside_the_allowed_source_scopes_is_dropped(
+    answer: str, expected: str
+) -> None:
     """Exclude a foreign passage even if it survived retrieval."""
     passages = (
         RetrievalResult(
@@ -83,9 +92,9 @@ def test_a_citation_to_a_passage_outside_the_allowed_source_scopes_is_dropped() 
     )
     numbering = CitationNumbering(passages, allowed_source_scopes=frozenset({"a"}))
 
-    text = numbering.feed("Ours [1]. Not ours [2].") + numbering.finish()
+    text = numbering.feed(answer) + numbering.finish()
 
-    assert text == "Ours [1]. Not ours ."
+    assert text == expected
     assert "foreign-project passage" not in text
     assert "Foreign" not in text
     assert [c.chunk_id for c in numbering.citations()] == ["chk_own"]
@@ -168,6 +177,10 @@ def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:
     ("answer", "expected"),
     [
         ("See also [9].", "See also ."),
+        ("See also [10].", "See also ."),
+        ("The capital[9].", "The capital."),
+        ("首都[9]。", "首都。"),
+        ("See also [5, 10].", "See also ."),
         ("Both [1, 9] and [9, 8] apply.", "Both  and  apply."),
         ("Range [1-3] here.", "Range [1][2][3] here."),
         ("Too wide [1-300].", "Too wide [1-300]."),
@@ -225,6 +238,7 @@ def test_a_citation_names_its_document_and_locates_it_when_it_can() -> None:
     ("answer", "expected"),
     [
         ("A [1] and C [3], released in [2024].", CitationCheck.PASSED),
+        ("A [1] scores within [0, 1].", CitationCheck.PASSED),
         ("A [1] and a passage that does not exist [7].", CitationCheck.PARTIAL),
         ("No markers at all.", CitationCheck.FAILED),
         ("Only a year [2024].", CitationCheck.FAILED),

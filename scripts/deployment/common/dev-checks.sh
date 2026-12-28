@@ -35,15 +35,20 @@ replace_env_line() {
     rm -f "$2.bak"
 }
 
-# The last NAME=value of an env file, read the way Compose reads it: without a carriage
-# return, a trailing comment or surrounding quotes. Empty when unset.
+# Read the last literal NAME=value without evaluating shell expressions. Match a
+# quoted value first so a space and '#' inside a folder name stay part of it.
 env_file_value() {
     local value
-    value="$(sed -n "s/^$2=//p" "${ROOT_DIR}/$1" | tail -n 1)"
-    value="${value%$'\r'}"
-    value="${value%%[[:space:]]#*}"
-    value="${value#[\"\']}"
-    value="${value%[\"\']}"
+    local double_quoted='^[[:blank:]]*"([^"]*)"[[:space:]]*(#.*)?$'
+    local single_quoted="^[[:blank:]]*'([^']*)'[[:space:]]*(#.*)?$"
+    value="$(sed -n "s/^[[:blank:]]*$2[[:blank:]]*=//p" "${ROOT_DIR}/$1" | tail -n 1)"
+    if [[ "${value}" =~ ${double_quoted} || "${value}" =~ ${single_quoted} ]]; then
+        value="${BASH_REMATCH[1]}"
+    else
+        value="${value%%[[:space:]]#*}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+    fi
     printf '%s\n' "${value}"
 }
 

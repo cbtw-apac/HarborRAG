@@ -62,6 +62,14 @@ class AdmissionSnapshot(StrictModel):
     comments: tuple[SourceObjectVersion, ...] = ()
     attachments: tuple[SourceObjectVersion, ...] = ()
     relations: tuple[SourceRelationDescriptor, ...] = ()
+    owner_account_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Account that owns the item, for a source where the owner can change "
+            "while the source version stays the same."
+        ),
+    )
 
 
 class ProcessingProfile(StrictModel):

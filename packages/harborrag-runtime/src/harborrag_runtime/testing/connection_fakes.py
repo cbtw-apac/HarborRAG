@@ -173,6 +173,11 @@ class Submitter:
             self.runs.active = None
         return True
 
+    async def reconcile_task(self, task: IngestionTask) -> IngestionTask:
+        """Return the scripted run after checking whether its workflow ended."""
+        await self.settle_if_ended(task.task_id)
+        return self.runs.tasks.get(task.task_id, task)
+
 
 @dataclass
 class Removal:

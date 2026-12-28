@@ -80,28 +80,41 @@ class DocumentRefResolver:
             else draft.ref
             for draft in drafts
         ]
-        return await self._without_hidden_parents(context, refs)
+        return await self._without_hidden_parents(context, drafts, refs)
 
     async def _without_hidden_parents(
-        self, context: StorageOperationContext, refs: list[DocumentRef]
+        self,
+        context: StorageOperationContext,
+        drafts: Sequence[DocumentRefDraft],
+        refs: list[DocumentRef],
     ) -> list[DocumentRef]:
-        """Clear each parent id the caller may not read, or that cannot be checked."""
+        """Clear each parent the caller may not read, or that cannot be checked.
+
+        An attachment's link opens its parent page, so the link goes with the
+        parent: an attachment keeps its URL only when its parent resolved and is
+        readable. This also drops an attachment's own link in that case.
+        """
         parents = tuple(
             dict.fromkeys(
                 ref.parent_document_id for ref in refs if ref.parent_document_id is not None
             )
         )
-        if not parents:
-            return refs
         readable: set[str] = set()
-        if self._permissions is not None:
+        if parents and self._permissions is not None:
             try:
                 readable = await self._permissions.readable_document_ids(parents, context)
             except HarborAuthorizationUnavailableError:
                 logger.warning("Parent documents withheld: their permissions are unavailable")
         return [
-            ref
-            if ref.parent_document_id is None or ref.parent_document_id in readable
-            else replace(ref, parent_document_id=None)
-            for ref in refs
+            _with_parent_shown(ref, draft.parent_source_key is not None, readable)
+            for draft, ref in zip(drafts, refs, strict=True)
         ]
+
+
+def _with_parent_shown(ref: DocumentRef, attached: bool, readable: set[str]) -> DocumentRef:
+    """Keep a reference whose parent is readable or absent; else clear parent and URL."""
+    if ref.parent_document_id in readable:
+        return ref
+    if ref.parent_document_id is None and not attached:
+        return ref
+    return replace(ref, parent_document_id=None, url=None)

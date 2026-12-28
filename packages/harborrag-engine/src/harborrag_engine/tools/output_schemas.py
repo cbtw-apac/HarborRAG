@@ -239,6 +239,7 @@ RETRIEVAL_RESULT_SCHEMA: dict[str, object] = {
             "properties": {
                 "document_id": {"type": "string"},
                 "document_version_id": {"type": "string"},
+                "document_kind": {"type": ["string", "null"]},
                 "record_kind": {"type": "string"},
                 "chunk_kind": {
                     "type": "array",

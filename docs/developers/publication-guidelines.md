@@ -54,8 +54,8 @@ Some information is useful in public but needs a deliberate review:
 
 Two scripts catch a narrow set of problems. `website/check_publication.py` rejects references
 to private architecture material and runs in the quality-gates workflow on every pull request.
-`website/check_branding.py` rejects stale predecessor branding and runs when the documentation
-site is built. Neither one looks for personal data, credentials or internal names; those
+`website/check_branding.py` rejects stale predecessor branding; run it yourself after building
+the documentation site. Neither one looks for personal data, credentials or internal names; those
 depend on review. How to run the documentation checks locally is in
 [Documentation changes](../../CONTRIBUTING.md#documentation-changes).
 

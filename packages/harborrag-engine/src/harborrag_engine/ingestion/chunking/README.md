@@ -23,7 +23,7 @@ chunking/
 ```
 
 `config.py`, `schemas.py`, `errors.py` and `anchors.py` are the contracts the other
-folders share. Imports point one way:
+folders share. Imports point one way, except that `config.py` imports `table/policy.py`:
 
 ```text
 pipeline ──> sources ──> transforms ──> contracts

@@ -77,10 +77,11 @@ profile (in `~/.config/harborrag/config.yaml`) is chosen only by `--profile` or
 ### CLI
 
 Pass `--tenant` to every command of a workflow; it is the only tenant scope of a CLI
-command. Connections are stored per tenant and project, so the same name in two tenants is
-two separate connections. Connections imported from `config/sources/connectors.yaml` exist
-only in the import tenant, under project `default`: starting `default/harborrag-workspace`
-with `--tenant tenant-1` answers `422 reference_not_found`.
+command. Connections are stored per tenant and project. Project IDs are unique across
+tenants: one that another tenant uses answers `409 already_exists`, so give each tenant its
+own. Connections imported from `config/sources/connectors.yaml` exist only in the import
+tenant: starting `default/harborrag-workspace` with `--tenant tenant-1` answers
+`422 reference_not_found`.
 
 To ingest for another tenant, create its own project and connection. From a repository
 checkout these writes refuse the local SQLite control database until
@@ -91,9 +92,9 @@ The first write into an empty tenant asks before it creates the tenant; answer `
 [Manage projects and connections](../cli-reference/README.md#manage-projects-and-connections).
 
 ```bash
-harborrag projects create demo --project-name Demo --tenant tenant-1
-harborrag connections create demo/handbook -f handbook.yaml --tenant tenant-1
-harborrag ingestions start demo/handbook --wait --tenant tenant-1
+harborrag projects create tenant-1-demo --project-name Demo --tenant tenant-1
+harborrag connections create tenant-1-demo/handbook -f handbook.yaml --tenant tenant-1
+harborrag ingestions start tenant-1-demo/handbook --wait --tenant tenant-1
 harborrag chat "Summarize the deployment requirements." --tenant tenant-1 -o json
 ```
 
@@ -115,13 +116,22 @@ form as the CLI's connection ref:
 ```python
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
-from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
+from harborrag_runtime.sdk import (
+    ExecutionMode,
+    HarborRAG,
+    HarborRAGConfig,
+    IngestionRequest,
+    RetrievalRequest,
+)
 
 access = AccessContext(principal_id="user-1", tenant_id=TenantId("tenant-1"))
 
 async def index_and_search() -> None:
-    async with HarborRAG(HarborRAGConfig()) as harbor:
-        await harbor.ingestion.run(IngestionRequest(access=access, connector_name="demo/handbook"))
+    config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
+    async with HarborRAG(config) as harbor:
+        await harbor.ingestion.run(
+            IngestionRequest(access=access, connector_name="tenant-1-demo/handbook")
+        )
         response = await harbor.retrieval.search(
             RetrievalRequest(access=access, query="deployment requirements", top_k=5)
         )
@@ -152,11 +162,12 @@ not a credential; never authorize a request from its claimed tenant alone.
 
 Set `HARBORRAG_AUTH_MODE=hmac` for an exposed service. The API then verifies HS256-signed
 JWT bearer tokens, and accepts API keys from `harborrag auth keys create` as a `reader` of
-the key's one tenant (see
-[Tenant-bound reader keys](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)). Such a key reads documents as its owner, so the owner's permissions decide what it cites.
+the key's one tenant (see [Tenant-bound reader
+keys](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)).
+Such a key reads documents as its owner, so the owner's permissions decide what it cites.
 Chat sessions and `Idempotency-Key` replay are keyed by the owner, not the key, so the
-owner's other keys reach the same sessions; `/v1/me` and rate and capacity limits use the
-key's own ID.
+owner's other keys reach the same sessions. `/v1/me` and the per-second rate limit use the
+key's own ID; the per-user capacity limit is shared by all of the owner's keys.
 
 | Variable | Requirement or default | Purpose |
 | --- | --- | --- |
@@ -196,8 +207,9 @@ creating projects, and the MCP configuration editor and management API require `
 
 Missing, expired, malformed or wrongly signed credentials return `401`. An insufficient
 role or an ungranted tenant returns `403`. An ingestion run outside the principal's
-tenants returns `404`, hiding whether it exists. An invalid tenant shape returns `422`
-before work starts.
+tenants returns `404`, hiding whether it exists. A malformed `X-Tenant-Id` returns `422`,
+also for a credential that holds `"*"`: a tenant ID is 1 to 128 letters, digits, `.`, `_` or
+`-`, beginning with a letter or digit.
 
 ### MCP tools
 
@@ -332,7 +344,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `401` | Check the token is present, signed with the configured secret, unexpired, within the maximum lifetime, and has the configured issuer, audience and user claim. |
 | API returns `403` | Confirm the role is sufficient and `tenants` contains the exact tenant, or a deliberate `*`. |
 | API returns `404` for a known ingestion run | The run is outside the principal's tenants; check the run's tenant and the token grant. |
-| API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
+| API returns `422` for a tenant | The ID is longer than 128 characters. Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start with `auth_mode=none` or `auth_mode=oidc` | Production forbids disabled authentication, and OIDC is not implemented; use `hmac`. A non-loopback development listener needs `HARBORRAG_ALLOW_INSECURE_DEV=true`. |
 | MCP returns `owner role required` | A `reader` key can run tools but not change server configuration; use the owner token. |
 | MCP denies the requested tenant, or rejects a tenant default | The key or token must be granted that exact tenant. `tenant_id` and other required arguments cannot have defaults. |

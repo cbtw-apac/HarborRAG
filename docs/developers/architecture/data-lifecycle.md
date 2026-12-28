@@ -85,14 +85,13 @@ command or route of its own. Every request follows the same direct path:
 3. The retrieval engine queries Qdrant in the dense, sparse or hybrid lane.
 4. Each candidate's `document_version_id` is checked against the active-version state in
    PostgreSQL.
-5. Optional graph observation adds bounded structural diagnostics from FalkorDB.
-6. The engine reads text and citations from the vector payload. It batches missing source
+5. The engine reads text and citations from the vector payload. It batches missing source
    identities and attachment parent keys into one tenant-scoped lookup, then checks the
    caller's access to parent IDs separately.
-7. After enrichment the engine checks active versions and permissions again. It removes
+6. After enrichment the engine checks active versions and permissions again. It removes
    inactive, superseded, unauthorized or malformed candidates before optional reranking.
    Topology passage budgets include the document reference.
-8. Results return normalized provenance and evidence, never raw provider responses.
+7. Results return normalized provenance and evidence, never raw provider responses.
 
 The MCP `fetch_evidence` and `get_document_context` tools read both text and document
 references from the immutable chunk artifacts. They recheck publication and permissions
@@ -116,8 +115,10 @@ It protects readers during reindex, republish, delayed cleanup and partial provi
 ## Graph scope
 
 The structural graph is deterministic. It holds document structure, containment, chunk
-relationships, and relationships a source declares explicitly. Graph tools walk those edges,
-and vector retrieval can observe graph context as a bounded diagnostic step.
+relationships, and relationships a source declares explicitly. Graph tools walk those edges.
+`vector_search` accepts `observe_graph`, but it adds nothing in this release; see
+[`observe_graph` returns an empty
+observation](../../users/detailed-guides/mcp-server/README.md#observe_graph-returns-an-empty-observation).
 
 Semantic topology enrichment is opt-in per tenant and per source scope. It asks an LLM to
 extract entities and typed facts within a closed ontology, keeps the exact evidence for every
@@ -131,9 +132,9 @@ changes the authority model above.
 ## Current boundaries
 
 - MCP is a governed, read-only retrieval surface; it exposes neither ingestion nor chat.
-- Only chat reranks, and only when the `retrieval.rerank` runtime setting is on; the MCP
-  `vector_search` tool does not. See
-  [Rerank chat retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
+- Chat reranks when the `retrieval.rerank` runtime setting is on, and an SDK search when its
+  request sets `rerank=True`; the MCP `vector_search` tool does not. See [Rerank chat
+  retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
 - Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
   tool that imports them (the runtime function `import_permissions` in

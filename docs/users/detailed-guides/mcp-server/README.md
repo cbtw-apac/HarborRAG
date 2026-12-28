@@ -113,8 +113,9 @@ Each deployment sets tool defaults and limits in
 [`config/mcp/server.yaml`](../../../../config/mcp/server.yaml); see
 [Tool configuration](tool-configuration.md#tool-configuration). The shipped
 file sets `vector_search` `top_k` to 5 and leaves `observe_graph` off. To see
-the values a tenant actually gets, read `GET /api/tools?tenant_id=<tenant>` on
-the server's HTTP transport.
+the values this file gives a tenant, read `GET /api/tools?tenant_id=<tenant>` on
+the server's HTTP transport. A tenant's `retrieval.top_k` runtime setting
+replaces the `top_k` default and is not shown there.
 
 - For compact discovery, call `vector_search` with `include_content: false`,
   then fetch the chunks you choose with `fetch_evidence`.
@@ -126,8 +127,7 @@ the server's HTTP transport.
   explicitly instead of being shown as complete. Every metadata and content
   read checks publication and permissions again after reading.
 - Cursors are scoped to the tenant and principal and live in process memory,
-  so a server restart invalidates them. An agent's cursors stay valid for the
-  lifetime of its tool provider, normally one run.
+  so a server restart invalidates them. They expire after 24 hours.
 
 Over HTTP, tool calls accept `reader` and `owner` tokens that hold the tenant.
 Changing the server's configuration needs the `owner` token; see
@@ -200,22 +200,24 @@ the graph tools.
 
 `McpServer` records every call attempt and its outcome, validates each declared
 JSON schema, and enforces argument, result-count and output-size budgets.
-Every call passes these steps in order:
+Every call passes these checks:
 
-1. **Capability check**: all eleven tools declare `read`; nothing else is
-   registered. The separate Explorer server calls the reader tools through
-   this same pipeline.
-2. **Schema validation**: the declared JSON schema, with
-   `additionalProperties: false`.
-3. **Argument budget**: a ceiling on the size of the serialized arguments.
-4. **Tenant scope**: every tool except `describe_graph` requires `tenant_id`,
-   and `filters` cannot carry a `tenant_id` to reach another tenant.
-5. **Execution**: retrieval runs as the caller's principal, so source and
-   document permissions apply.
-6. **Result budgets**: ceilings on the result count and the serialized output.
-7. **Audit**: an owner-only JSONL record of the principal, a *digest* of the
-   arguments, and the outcome. Raw query text and bearer tokens are never
-   written.
+- **Tenant scope**: every tool except `describe_graph` requires `tenant_id`,
+  which must match the caller's tenant, and `filters` cannot carry a
+  `tenant_id` to reach another tenant.
+- **Capability check**: all eleven tools declare `read`; nothing else is
+  registered. The separate Explorer server calls the reader tools through
+  this same pipeline.
+- **Argument budget**: a ceiling on the size of the serialized arguments.
+- **Schema validation**: the declared JSON schema, with
+  `additionalProperties: false`.
+- **Execution**: retrieval runs as the caller's principal, so source and
+  document permissions apply.
+- **Result budgets**: ceilings on the result count and the serialized output.
+- **Audit**: an owner-only JSONL record of the principal, the tenant, a
+  *digest* of the arguments, and the outcome. A call refused because the token
+  does not hold its tenant is recorded too, from an MCP client or from the Tool
+  Playground. Raw query text and bearer tokens are never written.
 
 Network transports must use an authentication provider. The only exception is
 local stdio, which opens no network listener and which the caller selects

@@ -33,6 +33,7 @@ from harborrag_engine.ingestion import (
     source_version_from_document,
 )
 from harborrag_engine.ingestion.maintenance.reindex_plan import (
+    NextScanRequiredError,
     ReindexPlan,
     processing_profile_from_canonical,
 )
@@ -55,7 +56,8 @@ class ReindexRequest:
         tenant_id: Tenant that owns the documents; must not be blank.
         processing: Processing profile the reindexed versions are built under.
         document_id: Reindex only this document when set, otherwise every stale one.
-        limit: Maximum documents to reindex in this job.
+        limit: Maximum documents to work on in this job. A document left to the next
+            scan of its source does not count.
     """
 
     reindex_job_id: str
@@ -69,6 +71,33 @@ class ReindexRequest:
         if not self.reindex_job_id.strip() or not self.tenant_id.strip():
             raise ValueError("reindex job and tenant IDs must be non-empty")
         validate_reindex_limit(self.limit)
+
+
+@dataclass(slots=True)
+class _ReindexCounts:
+    """Outcomes of the documents one job has examined so far."""
+
+    published: int = 0
+    skipped: int = 0
+    left_to_next_scan: int = 0
+    failures: int = 0
+    last_error_code: str | None = None
+
+    @property
+    def worked_on(self) -> int:
+        """Return how many documents count toward the limit of the job."""
+        return self.published + self.skipped + self.failures
+
+    def progress(self) -> ReindexProgress:
+        """Return the counts to store, with the documents left to a scan as skipped."""
+        examined = self.worked_on + self.left_to_next_scan
+        return ReindexProgress(
+            scanned_count=examined,
+            processed_count=examined,
+            published_count=self.published,
+            skipped_count=self.skipped + self.left_to_next_scan,
+            failure_count=self.failures,
+        )
 
 
 class DocumentReindexService:
@@ -110,7 +139,9 @@ class DocumentReindexService:
     async def run(self, request: ReindexRequest) -> ReindexJob:
         """Reindex the stale active documents of a tenant without calling a connector.
 
-        A failing document is logged and counted; the others still run.
+        A failing document is logged and counted; the others still run. A document that
+        only the next scan of its source can update is skipped without counting toward
+        the limit, so any number of them leaves room for the documents after them.
 
         Returns:
             The finished reindex job with its progress counts.
@@ -124,48 +155,70 @@ class DocumentReindexService:
         if submitted.status == ReindexJobState.COMPLETED:
             return submitted
         await self._dependencies.control.reindex.start(request.reindex_job_id)
-        document_ids = await self._dependencies.control.reindex.stale_active_document_ids(
-            tenant_id=request.tenant_id,
-            target_processing_fingerprint=target_fingerprint,
-            document_id=request.document_id,
-            limit=request.limit,
-        )
-        published = 0
-        skipped = 0
-        failures = 0
-        last_error_code: str | None = None
-        for document_id in document_ids:
-            try:
-                was_published = await self._reindex_document(
+        counts = _ReindexCounts()
+        last_document_id: str | None = None
+        while counts.worked_on < request.limit:
+            document_ids = await self._dependencies.control.reindex.stale_active_document_ids(
+                tenant_id=request.tenant_id,
+                target_processing_fingerprint=target_fingerprint,
+                document_id=request.document_id,
+                after_document_id=last_document_id,
+                limit=request.limit,
+            )
+            for document_id in document_ids:
+                await self._reindex_counted(
                     document_id,
                     request=request,
                     target_processing_fingerprint=target_fingerprint,
+                    counts=counts,
                 )
-                if was_published:
-                    published += 1
-                else:
-                    skipped += 1
-            except Exception as error:
-                logger.exception(
-                    "Connector-free document reindex failed",
-                    extra={
-                        "reindex_job_id": request.reindex_job_id,
-                        "document_id": document_id,
-                    },
-                )
-                failures += 1
-                last_error_code = f"reindex-{type(error).__name__.lower()}"
+                if counts.worked_on == request.limit:
+                    break
+            if len(document_ids) < request.limit:
+                break
+            last_document_id = document_ids[-1]
         return await self._dependencies.control.reindex.finish(
             request.reindex_job_id,
-            progress=ReindexProgress(
-                scanned_count=len(document_ids),
-                processed_count=len(document_ids),
-                published_count=published,
-                skipped_count=skipped,
-                failure_count=failures,
-            ),
-            last_error_code=last_error_code,
+            progress=counts.progress(),
+            last_error_code=counts.last_error_code,
         )
+
+    async def _reindex_counted(
+        self,
+        document_id: str,
+        *,
+        request: ReindexRequest,
+        target_processing_fingerprint: str,
+        counts: _ReindexCounts,
+    ) -> None:
+        """Reindex one document and add its outcome to the counts of the job."""
+        try:
+            was_published = await self._reindex_document(
+                document_id,
+                request=request,
+                target_processing_fingerprint=target_processing_fingerprint,
+            )
+            if was_published:
+                counts.published += 1
+            else:
+                counts.skipped += 1
+        except NextScanRequiredError as reason:
+            logger.info(
+                "Reindex skipped a document; its next scan replaces it reason=%s document_id=%s",
+                reason,
+                document_id,
+            )
+            counts.left_to_next_scan += 1
+        except Exception as error:
+            logger.exception(
+                "Connector-free document reindex failed",
+                extra={
+                    "reindex_job_id": request.reindex_job_id,
+                    "document_id": document_id,
+                },
+            )
+            counts.failures += 1
+            counts.last_error_code = f"reindex-{type(error).__name__.lower()}"
 
     async def _reindex_document(
         self,
@@ -189,12 +242,7 @@ class DocumentReindexService:
         source_identity = source_identity_from_canonical(canonical)
         if str(identity_for_source(source_identity)) != document_id:
             if str(legacy_identity_for_source(source_identity)) == document_id:
-                logger.info(
-                    "Reindex skipped a document stored under its legacy ID; "
-                    "its next scan replaces it document_id=%s",
-                    document_id,
-                )
-                return False
+                raise NextScanRequiredError("document is stored under its legacy ID")
             raise ValueError("canonical source identity does not match document")
         current_processing = processing_profile_from_canonical(canonical)
         reindex_plan = ReindexPlan.between(current_processing, request.processing)

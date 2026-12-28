@@ -18,7 +18,9 @@ filters that narrow the search to matching chunks.
 Facets select whole entities and need the summary pipeline. Evidence chunks can
 be filtered directly too: every chunk of a Jira issue document (its summary,
 description and comments) carries the issue's typed custom fields under
-`fields.<key>`.
+`fields.<key>`. You can filter only on the fields that the source scope declares as
+[facets](#facets-the-filterable-part-of-a-card) in `config/graph/build.yaml`. The next
+ingestion run indexes them; a filter on any other field is refused.
 
 - An attachment, such as a design document, is a document of its own and does not copy
   the fields. A `fields.*` filter is first resolved to the matching issues, then the
@@ -46,9 +48,9 @@ equality, a list is "any of", and a mapping of bounds is a numeric range:
 ```
 
 A filter matching more than 10,000 issues is rejected with a request to narrow
-it. A `fields.*` filter cannot be combined with other `should` alternatives,
-and it switches off entity-lane enrichment for that request, so no chunk of a
-non-matching issue is fused back in.
+it. A `fields.*` filter cannot be combined with other `should` alternatives.
+Entity-lane enrichment then adds only evidence that matches the filter, so no
+chunk of a non-matching issue is fused back in.
 
 The field map and the attachment-to-issue link are written at ingestion, so
 documents ingested earlier gain them when they are next reprocessed.
@@ -57,8 +59,7 @@ documents ingested earlier gain them when they are next reprocessed.
 
 `vector_search` and the runtime retrieval service accept three families of keys
 in `filters`: the indexed payload keys below, `fields.<key>` and
-`facet.<name>`. Any other key is rejected with
-`unsupported evidence filter key(s)`. `tenant_id` is never a filter key; the
+`facet.<name>`. Any other key is rejected. `tenant_id` is never a filter key; the
 tenant is the request's own `tenant_id` field.
 
 | Group | Keys |
@@ -74,7 +75,7 @@ Matching rules:
 - A list matches any of its members; its items must be unique strings.
 - `created_at` and `last_modified` take exact ISO-8601 strings, not ranges.
 - Every indexed key above matches exactly. A range such as `{"gte": ...}` on
-  one of them is rejected with `exact_match_only`.
+  one of them is rejected.
 - Range bounds (`gte`, `gt`, `lte`, `lt`) apply only to `fields.<key>` and
   `facet.<name>` fields stored as numbers.
 
@@ -151,6 +152,8 @@ tenants:
             field: status
           - name: component
             field: "Component"
+          - name: team
+            field: "Team"
           - name: story_points
             field: "Story Points"
             type: integer
@@ -250,7 +253,7 @@ the read-only accounts' passwords from `env/.env.database`, and never its
 `HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL:
 
 ```bash
-uv sync --all-packages --extra ui
+uv sync --all-packages --extra production --extra ui
 uv run harborrag-mcp-ui --check --local-stack-root .
 uv run harborrag-mcp-ui --http --local-stack-root .
 ```

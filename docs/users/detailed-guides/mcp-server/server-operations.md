@@ -60,7 +60,7 @@ HarborRAG MCP preflight failed: HarborUnavailableError: settings store is unreac
 mean the same step: run `scripts/deployment/dev.sh mcp-access`, then start the
 server again. `scripts/deployment/dev.sh up` and `dev.sh api` run it on every
 start, so this usually means the stack was started another way, or the step
-printed a warning at the end of the start. Compose stops earlier, with
+printed a warning during the start. Compose stops earlier, with
 `run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
 `env/.env.database` has no such value.
 
@@ -119,6 +119,9 @@ one with an `Origin` header from another site gets `403 Forbidden Origin`.
 To serve another name, such as a reverse proxy's, list it in
 `HARBORRAG_MCP_ALLOWED_HOSTS`, separated by commas. A name that is not
 loopback is accepted only with reader keys (`HARBORRAG_MCP_AUTH_MODE=api_key`).
+`mcp.sh` fixes the list to `127.0.0.1` and `localhost` and ignores a value in
+`env/.env.mcp`. Behind a proxy that forwards its own host name, run the installed
+`harborrag-mcp` instead.
 
 ### Request limits
 
@@ -131,9 +134,10 @@ with `429` and a `Retry-After` header. stdio, `/healthz` and the status page
 are not limited, and each server process, such as the Explorer server, keeps
 its own budgets.
 
-To raise a limit, set its variable in `env/.env.mcp` and restart the server;
-`0` turns that limit off, and any value that is not `0` or a positive integer
-stops the launcher.
+To raise a limit, set its variable in `env/.env.mcp` and run
+`scripts/deployment/mcp.sh --http` again, which recreates the container; `0`
+turns that limit off, and any value that is not `0` or a positive integer stops
+the launcher.
 
 ### Run tools from the browser
 
@@ -198,8 +202,8 @@ change the server.
 
 ### Issue, list and revoke reader keys
 
-1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
-   server.
+1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and run
+   `scripts/deployment/mcp.sh --http` again.
 2. Inside your repository checkout, create a key. `auth keys create` requires
    `--tenant`, `--owner` (`user-<name>`, `svc-<name>` or `team-<name>`),
    `--name` (the device or workload) and `--expires-in`. `--tenant` names the
@@ -246,15 +250,16 @@ uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reaso
   another `tenant_id` is refused. In the status UI a reader key can load and
   run its own tenant's tools; the configuration editor and API stay
   owner-only.
-- In `api_key` mode the owner token from `env/.env.mcp` keeps working beside
-  the keys for that owner-only part, but only when
-  `HARBORRAG_MCP_READER_TENANT_ID` names one tenant. The token never expires
-  and cannot be revoked, and a TLS proxy forwards remote callers to the
-  loopback listener, so it is not allowed to read every tenant. If the
-  variable is unset or `*`, the server starts with reader keys only and logs a
-  `WARNING`; set `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and restart to get
-  the configuration editor back. Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a
-  deployment that must have no owner over HTTP.
+- In `api_key` mode the owner token from `env/.env.mcp` keeps working beside the
+  keys for that owner-only part, but only when `HARBORRAG_MCP_READER_TENANT_ID`
+  names one tenant. The token never expires and cannot be revoked, and a TLS
+  proxy forwards remote callers to the loopback listener, so it is not allowed to
+  read every tenant. If the variable is unset or `*`, the server starts with
+  reader keys only and logs a `WARNING`; set
+  `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and run
+  `scripts/deployment/mcp.sh --http` again to get the configuration editor back.
+  Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a deployment that must have no
+  owner over HTTP.
 - Creating and revoking keys is recorded in the `activity` table. Rotation is
   create a new key, switch the client, revoke the old one; nothing rotates
   keys automatically.
@@ -349,12 +354,11 @@ harborrag-mcp --http --env-file /etc/harborrag/reader.env --config /etc/harborra
 | `HARBORRAG_MCP_IMAGE` | The image tag (default `harborrag-mcp-mcp`) |
 | `HARBORRAG_MCP_STARTUP_TIMEOUT` | Seconds `--http` waits for the health check (default `120`) |
 
-The database file supplies the Compose variables that build the backend
-addresses and the server's read-only credentials; the MCP file is required and
-the model file is optional. Compose reads the files as data, so no shell code
-in an env file runs. A model variable that no file sets is named before the
-server starts; see
-[Checks before the HTTP server starts](#checks-before-the-http-server-starts).
+The database file supplies the database name and the passwords of the server's
+read-only accounts; the MCP file is required and the model file is optional.
+Compose reads the files as data, so no shell code in an env file runs. A model
+variable that no file sets is named before the server starts; see [Checks before
+the HTTP server starts](#checks-before-the-http-server-starts).
 
 ## Container image
 
@@ -409,9 +413,9 @@ that an extension owns, such as `pg_stat_statements`, are not counted.
 
 ### Set the passwords
 
-`scripts/deployment/dev.sh up` and `scripts/deployment/dev.sh api` do this as
-their last step, once the API is healthy and has migrated the database. To run
-the step on its own, for example on a stack started another way, use:
+`scripts/deployment/dev.sh up` and `scripts/deployment/dev.sh api` do this once
+the API is healthy and has migrated the database; `up` then starts the worker. To
+run the step on its own, for example on a stack started another way, use:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
@@ -426,8 +430,8 @@ Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http
 ```
 
 When `up` or `api` runs the step, it prints only the first two lines. If the step
-fails there, for example because MinIO is down, the start still succeeds and ends
-with a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
+fails there, for example because MinIO is down, the start still succeeds and prints
+a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
 
 A password that is still blank, as in an `env/.env.database` older than these
 accounts, is generated first, with a line such as
@@ -477,9 +481,14 @@ clause to run as a superuser.
 - **Read-only accounts.** The server reads Postgres as `harborrag_mcp` and
   MinIO as `harborrag-mcp`; see
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
-- **No secrets key.** The server is not given
+- **No secrets key or owner credentials.** The server does not get
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
-  credentials.
+  credentials, nor the Postgres owner and MinIO root credentials. The `mcp.sh`
+  container is never given them, and `--local-stack-root` and `--env-file`
+  leave them out when a file holds them. Two things still pass them on: a value
+  already exported in the shell that starts the server, and a
+  `HARBORRAG_CONTROL_DB_URL` line that contains or references the owner's
+  password. Avoid both.
 - **Loopback only, with one exception.** The server refuses to bind anything
   but `127.0.0.1`, `localhost` or `::1`, because beyond loopback its tokens
   travel over plain HTTP. The exception is a development container: with

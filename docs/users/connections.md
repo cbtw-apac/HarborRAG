@@ -392,8 +392,9 @@ and `--scheduled` or `--no-scheduled`.
 ## Start and control ingestions
 
 These routes need the `editor` role. A run reads the connection as it was when the run
-started; a change applies from the next run. A connection imported from
-`connectors.yaml` sits in project `default`, with its YAML key as `connection_id`.
+started; a change applies from the next run. A connection imported from `connectors.yaml`
+sits in project `default`, unless its entry sets `project_id`, with its YAML key as
+`connection_id`.
 
 ### `POST /v1/admin/ingestions`
 
@@ -444,9 +445,12 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
 When a run is still active, this read checks its workflow. If it was terminated in
-Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
-be reached, the stored status is returned and the next read can retry. Listing runs does
-not perform this check.
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If it is paused in
+Temporal, the run reads as `paused` until it is unpaused there or resumed here. That pause
+stops only the run's own workflow: a batch it already started carries on, so `counters`
+can still change. If Temporal cannot be reached, the stored status is returned and the
+next read can retry. Listing runs does not perform this check: a run paused in Temporal is
+listed, and filtered by `status`, under its stored status, such as `running`.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
@@ -480,10 +484,12 @@ pause (15 s for the run to take the pause, then 10 s for the paused status), 10 
 resume and 30 s for cancel. If the wait ends first, the answer is the run as it stands.
 
 - `pause` is allowed from `queued` or `running`, and `cancel` from `queued`, `running`
-  or `paused`. `resume` is allowed from `paused`, and from `running` while the workflow
-  holds a pause it has not applied yet, such as one sent during discovery; resuming
-  takes that pause back. Any other state, including `running` with no pending pause,
-  is `409 invalid_state`, and the run is unchanged.
+  or `paused`. `resume` is allowed from `paused`, and from `queued` or `running` while the
+  workflow holds a pause it has not applied yet, such as one sent during discovery;
+  resuming takes that pause back. Any other state, including `queued` or `running` with no
+  pending pause, is `409 invalid_state`, and the run is unchanged.
+- A run paused in the Temporal UI counts as `paused`: `resume` unpauses it, and `pause` is
+  `409 invalid_state`.
 - `cancel` starts no further document and cancels the documents in flight. Each of them
   is recorded as a failure with the category `document_release_cancelled`, so
   `retry-failures` can run it again. A document caught while it publishes finishes publishing instead, and counts
@@ -496,7 +502,8 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   `409 already_running`.
 - A retry run, started by `retry-failures` or `POST /v1/admin/failures/retry`, can be
   cancelled but not paused or resumed: `pause` and `resume` on it are
-  `409 invalid_state`.
+  `409 invalid_state`. One paused in the Temporal UI can only be unpaused
+  there, and a cancel takes effect once it is.
 - Cancelling a run whose Temporal workflow was already terminated records it as
   `cancelled`. So does cancelling a running or paused run, or a retry run, whose
   workflow Temporal no longer has, for example after its history passed the namespace
@@ -505,14 +512,15 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   started or was lost, records it as `cancelled` at once, with `error_category`
   `workflow_not_found`. If a start of that workflow races the cancel, the run's first
   activity refuses the cancelled run, so it stays `cancelled`.
-- A run paused by HarborRAG still shows as Running in the Temporal UI. The Current
-  Details of its `harborrag-source:<ingestion_id>` workflow read
-  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
-  while it is paused, and `Cancelling at HarborRAG's request since <time>` while a
-  cancel is pending, with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are
-  empty while the run runs; its batch and document workflows have none. Pause and
-  resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
-  native pause can hang the run on Temporal 1.31.
+- With `workflow.native_pause` on, as in the shipped `config/temporal.yaml`, a run paused
+  by HarborRAG shows as Paused in the Temporal UI. With it off, the run shows as Running,
+  and the Current Details of its `harborrag-source:<ingestion_id>` workflow read
+  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`.
+  While a cancel is pending they read `Cancelling at HarborRAG's request since <time>`,
+  with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are empty while the run
+  runs; its batch and document workflows have none. Pause and resume a run here or with
+  `harborrag ingestions`, not in the Temporal UI, whose native pause can hang the run on
+  Temporal 1.31.
 
 With native pause enabled, you can also choose **Unpause** on the paused
 `harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
@@ -522,8 +530,23 @@ before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume en
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
 Starts a new run for the documents that failed in a `succeeded`, `failed` or `cancelled`
-run with `counters.failed` above 0 (otherwise `409 invalid_state`). Answers `202` with
+run and can be retried. It answers `409 invalid_state` when the run is still active or no
+failure can be retried, even with `counters.failed` above 0. Answers `202` with
 the new run and its `Location`.
+
+It also answers `409 invalid_state`, and starts nothing, when the run was processed with a
+different processing configuration from the one in use now. That happens after an upgrade
+that changes how documents are processed, or after a change to the deployment's parser,
+chunking or embedding configuration. A retry reuses the work the run stored, so it cannot
+switch to the new configuration. The message names the parts that differ, such as
+`chunk_strategy`. Start a new ingestion of the connection instead: it
+[reprocesses the documents](configuration/runtime-settings.md#what-reprocesses-on-the-next-sync)
+with the current configuration. Changing a runtime setting such as `chunking.max_tokens`
+does not block a retry, because the run keeps the settings it started with.
+
+The API compares the run with its own configuration, not with a worker's. After editing
+`parsers.yaml` or `chunking.yaml`, restart both the API and the workers. While they differ,
+the API can refuse a retry that a worker not yet restarted would still accept.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/events`
 
@@ -555,9 +578,12 @@ A run in another tenant is `404`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/documents`
 
-One item per document: `document_ref`, `document_id`, `status` (`succeeded`, `skipped`
-or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or `publish`),
-`error_category` and `duration_ms` (`null` for now). Filter with `status=all` (default),
+One item per document: `document_ref`, `title`, `document_id`, `status` (`succeeded`,
+`skipped` or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or
+`publish`), `error_category` and `duration_ms` (`null` for now). `document_ref` is the
+connector's own identifier for the document and stays stable even when the title
+changes; `title` is the document's readable name (its filename, page title or issue
+summary) and is `null` when the connector has none. Filter with `status=all` (default),
 `succeeded`, `skipped` or `failed`; page with `limit` (default 20, 1 to 100) and
 `cursor`.
 
@@ -576,13 +602,14 @@ These routes need the `editor` role.
 
 ### `GET /v1/admin/failures`
 
-The failure inbox: each document's latest failed result in the tenant. Filter with
-`project_id`, `connection_ref`, `error_category` (`unknown` matches failures without a
-code), `stage` (`capture` also matches stages with no mapping), `q` and `resolved`
-(default `false`; a document is resolved once a later result for it succeeded, was
-unchanged, skipped or removed). The response carries `counts` per `error_category` over
-the whole filter; `total` is present only with `include_total=true`. Page with `limit`
-and `cursor`.
+The failure inbox: each document's latest failed result in the tenant. Each item has a
+`title`, the document's readable name, alongside its `document_ref`; `q` matches both.
+Filter with `project_id`, `connection_ref`, `error_category` (`unknown` matches failures
+without a code), `stage` (`capture` also matches stages with no mapping), `q` and
+`resolved` (default `false`; a document is resolved once a later result for it
+succeeded, was unchanged, skipped or removed). The response carries `counts` per
+`error_category` over the whole filter; `total` is present only with
+`include_total=true`. Page with `limit` and `cursor`.
 
 ### `POST /v1/admin/failures/retry`
 
@@ -590,9 +617,11 @@ Retries unresolved failures. The body has exactly one of `ids` (failure IDs) or 
 (`connection_ref`, `error_category`, `stage`), else `422 validation_error`. It starts
 one retry run per original run and answers `202` with
 `{"ingestion_id", "ingestion_ids", "queued"}`: the first new run, every new run, and the
-number of documents queued. Runs that cannot be retried are skipped, and only started
-runs are reported. When no unresolved, retryable failure matches, no run starts and the
-answer is `409 invalid_state`, so a `202` always means at least one run started.
+number of documents queued. Runs that cannot be retried, including those processed with
+[a different processing configuration](#post-v1adminingestionsingestion_idretry-failures),
+are skipped, and only started runs are reported. When every matching run is refused, the
+answer is the first refusal. When no unresolved, retryable failure matches, no run starts
+and the answer is `409 invalid_state`, so a `202` always means at least one run started.
 
 ## Secrets
 
@@ -663,7 +692,8 @@ and `env/.env.api` (tests):
 HARBORRAG_CONNECTOR_ALLOWED_HOSTS=jira.acme.internal,10.20.0.0/16
 ```
 
-Each process reads these variables once, when it starts, so a change needs a restart.
+Each process reads these variables once, when it starts, so recreate the containers after a
+change.
 
 Connectors ignore `HTTP_PROXY` and `HTTPS_PROXY` and connect directly, so a proxy
 variable never switches these checks off. To send connector traffic through a proxy,
@@ -731,8 +761,9 @@ media type when the name has none, so `allowed_extensions: [pdf]` keeps a PDF ca
            "allowed_extensions": ["pdf", "docx"], "excluded_extensions": ["exe"]}
 ```
 
-Changing a filter keeps the connection's source scope. The next full sync removes
-documents for files the filter now drops; an incremental sync leaves them in place.
+Changing a filter keeps the connection's source scope. Documents for files the filter now
+drops are removed after two completed runs in a row, `incremental` or `force`. A run
+narrowed with `updated_after` never removes documents.
 
 ## Document limits
 

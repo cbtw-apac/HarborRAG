@@ -412,7 +412,7 @@ harborrag ingestions pause [OPTIONS] INGESTION_ID
 
 ## harborrag ingestions resume
 
-Resume a paused run, or a running one with a pending pause; else 409 invalid_state.
+Resume a paused run, or an active one with a pending pause; else 409 invalid_state.
 
 ```text
 harborrag ingestions resume [OPTIONS] INGESTION_ID

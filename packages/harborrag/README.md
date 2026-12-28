@@ -16,19 +16,20 @@ from that checkout; this package is for using HarborRAG as a Python library.
 ## Install
 
 ```bash
-pip install "harborrag[local]"
+pip install "harborrag[local,postgres,temporal]"
 ```
 
-The `local` extra adds the clients the SDK needs to work with the local HarborRAG stack:
-Qdrant, FalkorDB, S3, the model client, chunking, the control plane, parsers and tables.
+These extras add the clients the SDK needs to work with the local HarborRAG stack. `local`
+adds Qdrant, FalkorDB, S3, the model client, chunking, the control plane, parsers and tables;
+`postgres` adds the driver for the stack's database, and `temporal` submits ingestions to its
+worker.
 
-A bare `pip install harborrag` installs the runtime and the public facade but no
-third-party provider clients. Other extras add one provider client each (`qdrant`,
-`falkordb`, `postgres`, `s3`, `redis`), the model client for chat, embeddings and
-reranking (`chat`), the Temporal client (`temporal`), the HTTP API (`server`), the MCP
-server (`mcp`), the `harborrag` command (`cli`) or the conversation memory package
-(`memory`). `all` adds all of them. See
-[Choose the extras you need](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#choose-the-extras-you-need).
+A bare `pip install harborrag` installs the runtime and the public facade but no third-party
+provider clients. Other extras add one provider client each (`qdrant`, `falkordb`, `postgres`,
+`s3`, `redis`), the model client for chat, embeddings and reranking (`chat`), the Temporal client
+(`temporal`), the HTTP API (`server`) or the MCP server (`mcp`). `all` adds all of them. The
+`harborrag` command and conversation memory are part of every install. See [Choose the extras you
+need](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#choose-the-extras-you-need).
 
 ## Quick start
 
@@ -43,6 +44,7 @@ import asyncio
 
 from harborrag import (
     AccessContext,
+    ExecutionMode,
     HarborRAG,
     HarborRAGConfig,
     IngestionRequest,
@@ -55,7 +57,8 @@ async def main() -> None:
         principal_id="user-1", tenant_id="DEFAULT", corpus_mode="tenant_shared"
     )
 
-    async with HarborRAG(HarborRAGConfig()) as harbor:
+    config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
+    async with HarborRAG(config) as harbor:
         await harbor.ingestion.run(
             IngestionRequest(access=access, connector_name="harborrag-workspace")
         )
@@ -70,7 +73,8 @@ asyncio.run(main())
 ```
 
 - A connection is one configured data source, and its `source_key` names it in
-  `IngestionRequest`. `harborrag-workspace` is the shipped local-folder connection.
+  `IngestionRequest`. `harborrag-workspace` is the shipped local-folder connection. Its
+  folder is mounted in the worker's container, so the example ingests through Temporal.
 - `AccessContext` names the caller (`principal_id`) and the tenant it acts in. A tenant
   is the isolation boundary that owns data. Connections imported from the repository's
   `config/sources/connectors.yaml` live in tenant `DEFAULT`, so another tenant raises
@@ -86,7 +90,7 @@ explains each part.
 ## What it provides
 
 - `HarborRAG`, an async context manager with the service facades `ingestion`,
-  `retrieval`, `graph`, `chat`, `knowledge` and `memory`.
+  `retrieval`, `graph`, `chat` and `knowledge`.
 - `HarborRAGConfig` and `ExecutionMode`, which pick inline (`direct`, the default) or
   durable (`temporal`) execution. `HarborRAG.from_config(path)` loads them from a YAML
   file with `execution_mode`, `discover_plugins` and `runtime` keys.

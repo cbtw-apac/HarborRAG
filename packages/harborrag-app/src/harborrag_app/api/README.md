@@ -72,9 +72,8 @@ Temporal task queue that `HARBORRAG_SCHEDULE_TASK_QUEUE` names (`harborrag-sched
 in the API process, because a slot starts its run through the code path of
 `POST /v1/admin/ingestions`, which only the API composes; every API replica polls it.
 When the worker fails, for example while Temporal is unreachable, the loop logs
-`Schedule slot worker failed; restarting in 30s` and starts it again after 30 seconds. A
-missing Temporal SDK stops the loop with
-`Schedule slot worker cannot start; fix the deployment and restart`.
+`api.schedule_slot_worker_failed` and starts it again after 30 seconds. A
+missing Temporal SDK stops the loop with `api.schedule_slot_worker_unavailable`.
 
 ## Routes
 
@@ -197,10 +196,11 @@ never reaches the handler:
 - A missing, invalid or expired credential is `401 unauthenticated` with
   `WWW-Authenticate: Bearer`, and one message whatever check failed.
 - The tenant comes from the credential. A credential with one tenant needs no header; a
-  wildcard (`*`) credential without `X-Tenant-Id` acts in `DEFAULT`. A credential with
-  several tenants names one with `X-Tenant-Id`, else every route except `/v1/me` answers
-  `400 tenant_required`. A tenant the credential does not hold is `403 tenant_forbidden`.
-  See [Tenants](../../../../../docs/users/connections.md#tenants).
+  wildcard (`*`) credential without `X-Tenant-Id` acts in the tenant `HARBORRAG_TENANT_ID`
+  names, `DEFAULT` unless set. A credential with several tenants names one with
+  `X-Tenant-Id`, else every route except `/v1/me` answers `400 tenant_required`. A tenant
+  the credential does not hold is `403 tenant_forbidden`. See
+  [Tenants](../../../../../docs/users/connections.md#tenants).
 - A role below the route's lowest role is `403 forbidden`. Roles stack:
   `reader < editor < admin < owner`.
 - Another tenant's resource reads as `404 not_found`, never `403`.
@@ -220,9 +220,9 @@ and rules are in
 [Request rates and concurrency](../../../../../docs/users/chat/limits.md#request-rates-and-concurrency).
 
 A handler that runs past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` (120) is
-`504 deadline_exceeded`; a chat completion with `stream: true` is answered within it too,
-before its stream opens. A streamed ingestion event body has its own
-`HARBORRAG_API_STREAM_TIMEOUT_SECONDS` (600) and ends with an `error` frame.
+`504 deadline_exceeded`; a chat completion with `stream: true` must open its stream within
+it. Streamed bodies, a chat completion's and an ingestion's events, have their own
+`HARBORRAG_API_STREAM_TIMEOUT_SECONDS` (600) and end with an `error` frame.
 
 ## Writes and paging
 

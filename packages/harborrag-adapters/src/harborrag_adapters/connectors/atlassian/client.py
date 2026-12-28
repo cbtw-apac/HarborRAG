@@ -328,7 +328,7 @@ class AtlassianRestClient[ConfigT: AtlassianHttpConfig]:
     def _acquire(self, url: str) -> None:
         """Throttle requests in the source API-family lane."""
         path = urlparse(url).path.lower()
-        api_family = "rest" if "/rest/api/" in path else "attachment"
+        api_family = "rest" if "/rest/api/" in path or "/api/v2/" in path else "attachment"
         self._rate_limiter.acquire(
             self._rate_limit_identity.scope(api_family),
             requests_per_minute=self.config.requests_per_minute,

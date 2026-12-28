@@ -358,7 +358,7 @@ the schedule started keeps going. Deleting a connection, or a project with
   change `HARBORRAG_SCHEDULE_TASK_QUEUE`, send each schedule's `PUT` again.
 - The API process runs the worker for that queue, so every API replica polls it, and the
   ingestion workers need no change. While Temporal is unreachable, no slot fires; the API
-  logs `Schedule slot worker failed; restarting in 30s` and tries again every 30 seconds.
+  logs `api.schedule_slot_worker_failed` and tries again every 30 seconds.
   While Temporal runs but no API replica polls the queue, for example during an API
   restart, the slots that come due wait in Temporal. When an API returns, a slot still
   within its catch-up window runs (see `catch_up` in [Schedule fields](#schedule-fields)),
@@ -369,7 +369,8 @@ the schedule started keeps going. Deleting a connection, or a project with
   Temporal answers. Reading schedules does not need Temporal.
 - A slot starts its run through the same code path as `POST /v1/admin/ingestions`, with
   the same checks, the same one-run-per-connection rule, the settings pinned to the run
-  (see [Run pinning](configuration/runtime-settings.md#run-pinning)) and the same
+  (see [Settings and their
+  levels](configuration/runtime-settings.md#settings-and-their-levels)) and the same
   activity entry. The run's `triggered_by` is
   `{"principal_type": "schedule", "principal_id": "<schedule_id>"}`.
 - After `pause_after_failures` failed runs in a row, the schedule pauses with

@@ -71,7 +71,7 @@ from .field_indexes import declared_field_indexes
 from .maintenance.relation_repair import GraphRelationRepairService
 from .maintenance.retention import RetiredVersionPurgeService
 from .observability import IngestionTelemetry, build_model_telemetry
-from .profiles import build_processing_profile
+from .profiles import build_processing_profile, expected_processing_for
 from .source.plan import SourcePlanRepository
 from .source.service import SourceIngestionService
 
@@ -231,6 +231,8 @@ class IngestionRuntimeBuilder:
             ),
             connection_stores=stores,
             config=config,
+            chunking_config=self._chunking_config,
+            chunking_strategies=self._chunking_strategies,
             processing=build_processing_profile(
                 settings,
                 chunking_config=self._chunking_config,
@@ -243,6 +245,11 @@ class IngestionRuntimeBuilder:
                 control=control,
                 documents=documents,
                 relations=relations,
+                expected_processing=expected_processing_for(
+                    settings,
+                    chunking_settings=boot_chunking,
+                    chunking_strategies=self._chunking_strategies,
+                ),
             ),
             relations=relations,
             cleanup=ProjectionCleanupService(
