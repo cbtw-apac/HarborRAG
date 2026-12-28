@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from unicodedata import category
-from urllib.parse import urlsplit, urlunsplit
 
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.citation_links import safe_citation_uri
 
 
 def citation_data(result: RetrievalResult) -> dict[str, object]:
@@ -78,29 +78,8 @@ def _citation_location(value: object) -> str | None:
 
 
 def citation_uri(value: object) -> str | None:
-    """Expose a bounded source page when a chunk has no heading or page range."""
-    if not isinstance(value, dict):
-        return None
-    raw = value.get("uri")
-    if (
-        not isinstance(raw, str)
-        or len(raw) > 2048
-        or any(category(character).startswith("C") for character in raw)
-    ):
-        return None
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return None
-    if (
-        parsed.scheme not in {"https", "http"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        return None
-    uri = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-    return uri if len(uri) <= 1024 else None
+    """Return the source page a citation locator names, or None when it is not safe to show."""
+    return safe_citation_uri(value.get("uri")) if isinstance(value, dict) else None
 
 
 def cited_results(
