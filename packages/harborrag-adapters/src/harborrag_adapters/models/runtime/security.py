@@ -8,6 +8,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from harborrag_core.security.field_names import is_sensitive_field_name
+
 _REDACTED = "**********"
 _SENSITIVE_KEY_FRAGMENTS = (
     "api_key",
@@ -227,6 +229,7 @@ def _is_sensitive_field(field_name: str, configured_fields: frozenset[str]) -> b
         or lowered.endswith("_token")
         or lowered.startswith("token_")
         or any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
+        or is_sensitive_field_name(field_name)
     )
 
 

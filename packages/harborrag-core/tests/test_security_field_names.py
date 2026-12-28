@@ -57,6 +57,7 @@ def test_a_credential_field_is_recognized(name: str) -> None:
         "tokens_per_minute",
         "chunk_overlap_tokens",
         "token_count",
+        "first_token_latency_ms",
         # Unrelated names that merely contain a sensitive substring.
         "tokenizer_name",
         "nickname",
