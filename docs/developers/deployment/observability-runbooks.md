@@ -209,8 +209,8 @@ minutes. To check the workers, run `docker ps --filter name=temporal-worker`.
    `worker.max_concurrent_activities` in `config/temporal.yaml`.
 3. If the slots are full and Online overview's *Host memory and CPU* shows free CPU, give the
    worker more capacity: raise `HARBORRAG_TEMPORAL_WORKER_REPLICAS` in `env/.env.temporal`, or
-   raise `worker.max_concurrent_activities` and restart the worker as in [Edit the
-   configuration](../../../deploy/temporal/README.md#edit-the-configuration). If the CPU is
+   raise `worker.max_concurrent_activities` and restart the worker as in 
+   [Edit the configuration](../../../deploy/temporal/README.md#edit-the-configuration). If the CPU is
    busy too, the host is the limit: spread the schedules out instead.
 
 **Verify:** the pickup delay falls back to seconds and the alert resolves.
