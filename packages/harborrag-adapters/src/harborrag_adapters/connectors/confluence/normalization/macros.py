@@ -13,18 +13,21 @@ _SENSITIVE_PARAMETER = re.compile(
 )
 _URL = re.compile(
     r"""
-    (?P<start> (?: : | (?:^|[\s(\[<]) (?=//[^\s/?#]+[/.@]) ) // )
-    (?: [^\s/?#:]*:[^\s/?#]*@ | [^\s/?#:,|<>()]*@ )?
-    (?P<address> [^\s?#]* )
-    (?: [?#]\S* )?
+    (?P<start> (?: : | (?:^|[\s(\[<]) (?=//[^\x20\xa0/?#]+(?:[/.@]|[?#][^\s=]+=)) ) // )
+    (?: [^\x20\xa0/?#:]*:[^\x20\xa0/?#]*@ | [^\s/?#:,|<>()]*@ )?
+    (?P<address> (?: (?!://)[^\x20\xa0?#] )* )
+    (?: [?#](?:[^\x20\xa0]*[^\s)\]>])? )?
     """,
     re.VERBOSE,
 )
 """One URL inside free text: its start, userinfo, address, then query and fragment.
 
-A URL without a scheme counts only when a host follows, so a title such as ``//Team #1``
-is not one. A lone user name holds no separator, so ``https://host,alex@example.com``
-keeps its host.
+- A URL without a scheme counts only when a host follows, so a title such as
+  ``//Team #1`` is not one.
+- A lone user name holds no separator, so ``https://host,alex@example.com`` keeps its host.
+- A space ends a URL, and a tab or line break does not, because URL parsers ignore those.
+- Another ``://`` ends the address, so each URL of a comma-separated list is cleaned.
+- Closing brackets after a query belong to the text around the URL.
 """
 _ALLOWED_PARAMETER_NAMES = frozenset(
     {

@@ -61,6 +61,19 @@ def test_macro_parameter_filter_drops_credentials_and_sanitizes_urls():
             "Runbook #1: https://example.test/path (draft)",
         ),
         ("See //user:password@example.test/path?token=secret", "See //example.test/path"),
+        (
+            "See (https://example.test/path?token=secret) today",
+            "See (https://example.test/path) today",
+        ),
+        ("//localhost?token=secret", "//localhost"),
+        ("//[::1]#token=secret", "//[::1]"),
+        ("https://example.test/pa\nth?token=se\ncret", "https://example.test/pa\nth"),
+        ("https://user:pass\tword@example.test/path", "https://example.test/path"),
+        ("//user:pass\nword@example.test/path", "//example.test/path"),
+        (
+            "https://one.example.test/a,https://user:password@two.example.test/b",
+            "https://one.example.test/a,https://two.example.test/b",
+        ),
     ],
 )
 def test_macro_parameter_urls_lose_their_credentials(value: str, expected: str) -> None:
