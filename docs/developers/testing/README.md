@@ -539,9 +539,12 @@ or `release/**` keeps its own run so a release can verify its exact commit.
 | Merge group, manual test run or push to a landing branch | Full |
 
 Changing a draft to ready for review starts fresh checks. Further commits on a ready
-pull request follow the same rules. Changing the target branch recalculates test scope.
-Title and description edits do not restart tests. Only changing the
-`contract-break-approved` label reruns the API check among label changes.
+pull request follow the same rules. Title and description edits start no checks. Only
+changing the `contract-break-approved` label reruns the API check among label changes.
+
+Changing the target branch starts no checks either, and the results from the old target
+stay on the pull request. Update the branch, or close and reopen the pull request, to
+check it against the new target before you merge it.
 
 **Full** runs verify wheels in clean environments alongside package, integration and
 strict ACL tests. The coverage gate combines their test data and enforces 90% coverage.
