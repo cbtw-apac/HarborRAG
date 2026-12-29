@@ -492,7 +492,7 @@ exits 0 when `status` is `COMPLETED` or `PARTIAL`, else 8.
 `--inline` reads the files on this machine, so a `local_file` connection's `source_path`
 must be an existing file or directory here; if it is not, `--inline` refuses the
 connection, as shown below. It must also lie inside `HARBORRAG_LOCAL_SOURCE_ROOT` when
-the CLI has one; the template of `env/.env.database` sets `/data/sources`. The stack's
+the CLI has one, which it needs only to limit the folders it reads. The stack's
 connections name the folder as the containers see it: `default/harborrag-workspace`
 reads `/data/sources`. On a machine without that directory, `--inline` refuses such a
 connection with `422 validation_error` on `config.source_path`, exits 2 and runs
@@ -576,10 +576,10 @@ What to expect from a checkout:
 - The `source path` line reads `HARBORRAG_LOCAL_SOURCE_ROOT` the way `local_file`
   connections do. While it is unset the line warns: the CLI and `connectors.yaml` accept
   any path, but the API refuses every `local_file` connection until the variable is set.
-  With `-o json`, its hint names where to set it, in the API and worker environment and,
-  for the CLI, on its line in `env/.env.database`. When it names a directory that does
-  not exist on this machine, for example `/data/sources`, which only the containers have,
-  the line also warns, because the API and workers resolve it in their own filesystem.
+  That is fine on the host of the Compose stack, which sets the variable for the API and
+  the workers. When it names a directory that does not exist on this machine, for example
+  `/data/sources`, which only the containers have, the line also warns, and the CLI
+  refuses connections to folders on this machine. Unset it for the CLI.
 - The `corpus mode` line names the mode chat uses for the tenant the command acts in. It
   is `ok` for `tenant_shared` and warns for `source_acl`, where chat reads only the sources
   the caller has permissions for. See [Ask a grounded question](#ask-a-grounded-question).
