@@ -35,7 +35,7 @@ deployment its own Temporal namespace. Follow the
 
 - The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Scheduling is on by default; pause it or set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - The Temporal UI's Current Details say when HarborRAG is cancelling a source run and, with `workflow.native_pause` off, when it paused one and how to resume it. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- The API, the worker and the MCP server export traces, metrics and logs over OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Log lines carry IDs, counts, codes and durations, never document content or titles. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+- The API, the worker and the MCP server export traces, metrics and logs over OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
 
 #### harborrag-mcp-server
 
@@ -65,6 +65,10 @@ deployment its own Temporal namespace. Follow the
 
 - `get_document_context` returns only evidence chunks, each with its `record_kind`. Before, it mixed in routing chunks, which repeated the `ordinal` of evidence chunks. [#145](https://github.com/cbtw-apac/HarborRAG/pull/145)
 - `graph_path_search` answers `start_node_not_found`, `end_node_not_found` or `both_nodes_not_found` when a node does not exist, instead of `no_path_within_bounds`. [#160](https://github.com/cbtw-apac/HarborRAG/pull/160)
+
+#### harborrag-runtime
+
+- **Breaking.** A worker refuses a run prepared with a different parser, chunking or embedding configuration from its own, with the error type `processing_profile_mismatch`. This includes runs submitted before the upgrade. Processes with custom chunking must [pass the same settings](docs/users/upgrading/2.0.1.md#1-before-you-upgrade) as the workers. [#222](https://github.com/cbtw-apac/HarborRAG/pull/222)
 
 #### harborrag-core
 
