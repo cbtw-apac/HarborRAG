@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import importlib
+import os
 from typing import Any, ClassVar
+
+from harborrag_adapters.parsers.pdf.utils import keep_hub_kernels_off
 
 
 class DoclingConfigurationMixin:
@@ -47,6 +50,7 @@ class DoclingConfigurationMixin:
             return self.options.converter
         if self._cached_converter is not None:
             return self._cached_converter
+        keep_hub_kernels_off(os.environ)
         try:
             from docling.datamodel.base_models import InputFormat
             from docling.document_converter import DocumentConverter, PdfFormatOption

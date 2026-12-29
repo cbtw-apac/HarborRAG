@@ -133,7 +133,7 @@ parsers-all = [
     "xlrd>=2.0.1",
 ]
 llm = [
-    "litellm>=1.106.0,<1.106.5",
+    "litellm>=1.110.0,<1.111",
     "pydantic>=2.13,<3",
     "PyYAML>=6.0,<7",
 ]
@@ -144,7 +144,7 @@ opentelemetry = [
     "opentelemetry-sdk>=1.45.1,<2",
 ]
 test = [
-    "litellm>=1.106.0,<1.106.5",
+    "litellm>=1.110.0,<1.111",
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",
