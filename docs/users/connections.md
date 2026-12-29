@@ -808,9 +808,15 @@ is set, `source_path` must be an absolute path inside that directory, and a symb
 link out of it is refused too.
 
 - Only `HARBORRAG_LOCAL_SOURCE_ROOT` sets the root. `LOCAL_SOURCE_PATH` does not.
-- Set the same value on the API, the workers and the `harborrag` CLI. The compose files
-  set it for the API and the workers. From a checkout, the CLI reads it from
-  `env/.env.database`.
+- Set the same value on the API and the workers. The compose files do.
+- Leave it unset for the `harborrag` CLI on the host of the Compose stack. The CLI checks
+  `source_path` against its own value, so with a container path such as `/data/sources` it
+  refuses folders on this machine, and with a folder on this machine it refuses the
+  stack's connections. The CLI reads the variable from its environment or, in a checkout,
+  from `env/.env.database`.
+- A connection the stack ingests names the folder as the containers see it, such as
+  `/data/sources`. The CLI also saves a folder that only this machine has, and the worker
+  then refuses to ingest it.
 - `harborrag connections test` and `harborrag ingestions start --inline` look for the
   folder on the machine where the CLI runs, not in the containers.
 - Without a root, the API refuses `local_file` connections with `422` on

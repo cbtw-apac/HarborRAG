@@ -321,7 +321,8 @@ def test_doctor_judges_the_local_source_root_not_a_catalog_variable(
     assert "CLI" in row["detail"] and "API refuses" in row["detail"]
     assert "HARBORRAG_LOCAL_SOURCE_ROOT" in row["hint"]
     assert "API and worker" in row["hint"]
-    assert environment.env_hint("database") in row["hint"]
+    # The host CLI needs no root, and a container path there refuses folders on this machine.
+    assert environment.env_hint("database") not in row["hint"]
 
 
 def test_doctor_warns_when_the_local_source_root_is_missing_on_this_host(

@@ -59,6 +59,10 @@ server, and give each deployment its own Temporal namespace.
 
 ### Fixed
 
+#### Deployment
+
+- `dev.sh bootstrap` no longer writes `HARBORRAG_LOCAL_SOURCE_ROOT=/data/sources` to `env/.env.database`. Only the CLI on the host read the line, and it refused every `local_file` connection to a folder on that machine. Existing checkouts need to [delete the line](docs/users/upgrading/2.0.1.md#1-before-you-upgrade).
+
 #### harborrag-app
 
 - Cancelling an ingestion cancels its documents in flight, so the run reaches `cancelled` within seconds. Run `retry-failures` to process those documents again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
