@@ -61,7 +61,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### Deployment
 
-- `dev.sh bootstrap` no longer writes `HARBORRAG_LOCAL_SOURCE_ROOT=/data/sources` to `env/.env.database`. Only the CLI on the host read the line, and it refused every `local_file` connection to a folder on that machine. Existing checkouts need to [delete the line](docs/users/upgrading/2.0.1.md#1-before-you-upgrade).
+- `dev.sh bootstrap` no longer writes `HARBORRAG_LOCAL_SOURCE_ROOT=/data/sources` to `env/.env.database`. Only the CLI on the host read the line, and it refused every `local_file` connection to a folder on that machine. Existing checkouts need to [delete the line](docs/users/upgrading/2.0.1.md#1-before-you-upgrade). [#276](https://github.com/cbtw-apac/HarborRAG/pull/276)
 
 #### harborrag-app
 
