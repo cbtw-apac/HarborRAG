@@ -34,7 +34,7 @@ import {
   runState,
   setConnectionConcurrency,
   waitForProcessed,
-  waitForStatus,
+  expectStatus as waitForStatus,
   type ControlAction
 } from '../../../../../src/api/services/IngestionControl';
 import { config } from '../../../../../src/config/env';

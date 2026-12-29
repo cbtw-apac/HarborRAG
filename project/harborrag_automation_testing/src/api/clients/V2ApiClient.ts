@@ -34,6 +34,8 @@ export type CallOptions = {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean | undefined>;
   data?: unknown;
+  /** Request timeout in ms; Playwright's default when not set. */
+  timeout?: number;
 };
 
 /**
@@ -46,7 +48,7 @@ export async function call(
   path: string,
   options: CallOptions = {}
 ): Promise<APIResponse> {
-  const { caller = 'admin', headers = {}, query, data } = options;
+  const { caller = 'admin', headers = {}, query, data, timeout } = options;
 
   const qs = new URLSearchParams();
   for (const [key, value] of Object.entries(query ?? {})) {
@@ -58,6 +60,6 @@ export async function call(
   const { headers: finalHeaders } = applyAuth({ auth: caller, headers });
 
   return withRateLimitRetry(() =>
-    request.fetch(url, { method, headers: finalHeaders, data, failOnStatusCode: false })
+    request.fetch(url, { method, headers: finalHeaders, data, timeout, failOnStatusCode: false })
   );
 }

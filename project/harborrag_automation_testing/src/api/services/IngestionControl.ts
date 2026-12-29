@@ -1,11 +1,32 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
+import { pollUntil } from '../../utils/poll';
 import { sleep } from '../../utils/sleep';
 import { call } from '../clients/V2ApiClient';
-import { getIngestion, tenantAdminCall, type IngestionDetail } from './IngestionRunner';
+import { getIngestion, tenantAdminCall, TERMINAL_INGESTION_STATUSES, type IngestionDetail } from './IngestionRunner';
 import { pendingWork } from '../../services/temporal/TemporalPendingWork';
 
 const INGESTIONS = '/v1/admin/ingestions';
 const SETTINGS = '/v1/admin/settings';
+/** The server waits up to 30 s for a control action (and for Temporal) before it answers. */
+const CONTROL_TIMEOUT_MS = 90_000;
+
+/**
+ * The API closes an idle keep-alive connection after about 5 s. A request that reuses such a socket fails with
+ * "socket hang up" before the server reads it, so a repeat is safe for an idempotent request (GET, PATCH).
+ * A POST is never resent: a second pause would answer 409 for the first one's effect.
+ */
+const TRANSIENT_SOCKET = /socket hang up|ECONNRESET/;
+
+async function resendOnSocketDrop(send: () => Promise<APIResponse>, attempts = 3): Promise<APIResponse> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await send();
+    } catch (error) {
+      if (attempt >= attempts || !TRANSIENT_SOCKET.test(String(error))) throw error;
+      await sleep(1_000);
+    }
+  }
+}
 
 /** Setting that caps the documents one run processes at once (default 8). Read when a run starts. */
 export const CONCURRENCY_KEY = 'ingestion.concurrency';
@@ -19,7 +40,71 @@ export function controlIngestion(
   ingestionId: string,
   action: ControlAction
 ): Promise<APIResponse> {
-  return tenantAdminCall(request, tenant, 'POST', `${INGESTIONS}/${ingestionId}/${action}`);
+  return tenantAdminCall(request, tenant, 'POST', `${INGESTIONS}/${ingestionId}/${action}`, { timeout: CONTROL_TIMEOUT_MS });
+}
+
+/** The ingestion detail, read with a resend on a dropped socket. Throws on any status other than 200. */
+export async function readRun(request: APIRequestContext, tenant: string, ingestionId: string): Promise<IngestionDetail> {
+  const response = await resendOnSocketDrop(() => tenantAdminCall(request, tenant, 'GET', `${INGESTIONS}/${ingestionId}`));
+  if (response.status() !== 200) throw new Error(`get ingestion HTTP ${response.status()}: ${await response.text()}`);
+  return (await response.json()) as IngestionDetail;
+}
+
+/** Status and processed count of a run now. */
+export async function runState(request: APIRequestContext, tenant: string, ingestionId: string): Promise<{ status: string; processed: number }> {
+  const detail = await readRun(request, tenant, ingestionId);
+  return { status: detail.status, processed: detail.counters.processed };
+}
+
+/**
+ * Ids of the runs of one connection in a project, newest first. Used to find a run whose start answered an error but was
+ * accepted anyway.
+ */
+export async function runIdsOf(request: APIRequestContext, tenant: string, projectId: string, connectionId: string): Promise<string[]> {
+  const response = await resendOnSocketDrop(() =>
+    tenantAdminCall(request, tenant, 'GET', INGESTIONS, { query: { project_id: projectId } })
+  );
+  if (response.status() !== 200) throw new Error(`list ingestions HTTP ${response.status()}: ${await response.text()}`);
+  const body = (await response.json()) as { items: Array<{ ingestion_id: string; connection_id: string }> };
+  return body.items.filter((item) => item.connection_id === connectionId).map((item) => item.ingestion_id);
+}
+
+/**
+ * POST a new incremental run of a connection, raw (no retry on 409 already_running: a flow checks that answer itself).
+ * The caller reads the status and the body.
+ */
+export function postStart(request: APIRequestContext, tenant: string, projectId: string, connectionId: string): Promise<APIResponse> {
+  return tenantAdminCall(request, tenant, 'POST', INGESTIONS, {
+    data: { project_id: projectId, connection_id: connectionId, mode: 'incremental' },
+    timeout: CONTROL_TIMEOUT_MS
+  });
+}
+
+/** POST retry-failures on a run: a new run of the failed items. The caller reads the status and the body. */
+export function retryFailures(request: APIRequestContext, tenant: string, ingestionId: string): Promise<APIResponse> {
+  return tenantAdminCall(request, tenant, 'POST', `${INGESTIONS}/${ingestionId}/retry-failures`, { timeout: CONTROL_TIMEOUT_MS });
+}
+
+/**
+ * Sets ingestion.concurrency of one connection (the ticket's --document-concurrency). null removes the override.
+ * Throws unless the API answers 200.
+ */
+export async function setConnectionConcurrency(
+  request: APIRequestContext,
+  tenant: string,
+  projectId: string,
+  connectionId: string,
+  value: number | null
+): Promise<void> {
+  const response = await resendOnSocketDrop(() =>
+    call(request, 'PATCH', SETTINGS, {
+      caller: 'admin',
+      headers: { 'X-Tenant-Id': tenant, 'If-Match': '*' },
+      query: { level: `connection:${projectId}/${connectionId}` },
+      data: { [CONCURRENCY_KEY]: value }
+    })
+  );
+  if (response.status() !== 200) throw new Error(`settings patch HTTP ${response.status()}: ${await response.text()}`);
 }
 
 /**
@@ -111,4 +196,28 @@ export async function waitForQuiescent(
     if (Date.now() >= deadline) throw new Error(`run ${ingestionId} still has work in flight after ${limitMs} ms: ${JSON.stringify(work)}`);
     await sleep(intervalMs);
   }
+}
+
+/**
+ * Like waitForStatus, but throws when the time runs out, with the last status. A terminal status does not end the wait.
+ */
+export function expectStatus(request: APIRequestContext, tenant: string, ingestionId: string, statuses: string[], timeoutMs = 60_000): Promise<IngestionDetail> {
+  return pollUntil(
+    () => readRun(request, tenant, ingestionId),
+    (detail) => statuses.includes(detail.status),
+    timeoutMs,
+    1_000,
+    `${ingestionId} in ${statuses.join(' or ')}`
+  );
+}
+
+/** Waits until the run has processed `atLeast` documents, or ends. Returns its detail; throws when the time runs out. */
+export function waitForProcessed(request: APIRequestContext, tenant: string, ingestionId: string, atLeast: number, timeoutMs = 120_000): Promise<IngestionDetail> {
+  return pollUntil(
+    () => readRun(request, tenant, ingestionId),
+    (detail) => detail.counters.processed >= atLeast || TERMINAL_INGESTION_STATUSES.includes(detail.status),
+    timeoutMs,
+    1_000,
+    `${ingestionId} processed >= ${atLeast}`
+  );
 }

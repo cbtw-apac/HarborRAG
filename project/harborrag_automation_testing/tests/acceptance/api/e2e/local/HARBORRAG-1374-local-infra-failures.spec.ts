@@ -34,7 +34,7 @@ import {
   runState,
   setConnectionConcurrency,
   waitForProcessed,
-  waitForStatus,
+  expectStatus as waitForStatus,
   type ControlAction
 } from '../../../../../src/api/services/IngestionControl';
 import { config } from '../../../../../src/config/env';
@@ -107,6 +107,8 @@ type State = {
   hFailed?: string[];
   /** Set by step 9 when run H was still running after FINDING_F_WAIT_MS. */
   findingF?: { status: string; processed: number };
+  /** Set by step 9 when the product paused run H itself after consecutive failed documents. */
+  autoPaused?: { processed: number; failed: number };
   /** Status code and the first 300 characters of each control or start answer, for the wording test. */
   replies: Record<string, Reply>;
   /** Title of the first step that failed; later steps skip. */
@@ -350,10 +352,10 @@ test.describe('HARBORRAG-1374 Local infra failures E2E', { tag: ['@HARBORRAG-137
       expect(Object.keys(await qdrantDocs(state.tenant, scope)), 'Qdrant holds no file for run D').toEqual([]);
       expect(await mcpDocsOf(scope), 'list_documents holds no document for run D').toEqual([]);
     }
-    // Finding G (no ticket yet): the run ends CANCELLED but the cancel answered 503 with the worker down. The answer is
+    // Finding G (HARBORRAG-1740): the run ends CANCELLED but the cancel answered 503 with the worker down. The answer is
     // checked last, so the state checks above ran and the flow goes on.
     if (response.status() === 503) {
-      test.fail(true, 'Finding G: cancel of a queued run answers 503 dependency_unavailable while the worker is down; the run ends cancelled anyway');
+      test.fail(true, 'Finding G (HARBORRAG-1740): cancel of a queued run answers 503 dependency_unavailable while the worker is down; the run ends cancelled anyway');
     }
     expect([200, 202], `cancel answer: ${response.status()} ${state.replies.cancel_queued.body}`).toContain(response.status());
   });
@@ -522,27 +524,33 @@ test.describe('HARBORRAG-1374 Local infra failures E2E', { tag: ['@HARBORRAG-137
     const runH = needRun('h');
     const pausedAt = needStep(state.hPausedAt, 'step 8 must pass first');
 
-    let detail: IngestionDetail;
+    // With Qdrant down the run does one of two things: the product pauses it after consecutive failed documents
+    // (finding I), or it keeps retrying the documents (finding F, config/temporal.yaml). In both, Qdrant comes back so
+    // the run can end. test.fail is called only after every check passed: a timeout or a wrong result fails the step.
+    let deviation: string | undefined;
+    let detail: IngestionDetail | undefined;
     try {
-      detail = await waitForStatus(request, state.tenant, runH, TERMINAL_INGESTION_STATUSES, FINDING_F_WAIT_MS);
-    } catch (error) {
-      // Finding F (not a bug): with Qdrant down the documents retry (12 attempts, up to 300 s each: config/temporal.yaml)
-      // instead of failing at once, so the run does not reach PARTIAL in the wait. Bring Qdrant back so the run ends.
-      test.fail(true, 'Finding F: with Qdrant down the run keeps running (document retry), not PARTIAL, within the wait');
+      detail = await waitForStatus(request, state.tenant, runH, ['paused', ...TERMINAL_INGESTION_STATUSES], FINDING_F_WAIT_MS);
+    } catch {
       const current = await readRun(request, state.tenant, runH);
+      expect(current.status, 'run H is still running with Qdrant down').toBe('running');
       state.findingF = { status: current.status, processed: current.counters.processed };
       save();
-      test.info().annotations.push({ type: 'finding', description: `finding F: ${JSON.stringify(state.findingF)}; ${String(error).slice(0, 200)}` });
+      deviation = `Finding F: run H still ${current.status} after ${FINDING_F_WAIT_MS} ms with Qdrant down, not PARTIAL`;
+    }
+
+    if (!detail || detail.status === 'paused') {
       await stack().start('qdrant');
       state.qdrantDown = false;
       save();
+      if (detail) {
+        const { processed, failed } = detail.counters;
+        state.autoPaused = { processed, failed };
+        save();
+        deviation = `Finding I: run H paused itself with Qdrant down (processed ${processed}, failed ${failed}), not PARTIAL`;
+        await accepted(request, runH, 'resume', 'h_auto_resume');
+      }
       detail = await waitForStatus(request, state.tenant, runH, TERMINAL_INGESTION_STATUSES, RUN_LIMIT_MS);
-      // Steps 11 and 12 need the failed items; the test itself stays an expected failure.
-      state.hFailed = refsWith(await listAllIngestionDocuments(request, state.tenant, runH, 'all'), 'failed');
-      save();
-      throw new Error(
-        `Finding F: run H still ${state.findingF?.status} after ${FINDING_F_WAIT_MS} ms with Qdrant down; ended ${detail.status} with ${detail.counters.failed} failed`
-      );
     }
 
     const documents = await listAllIngestionDocuments(request, state.tenant, runH, 'all');
@@ -557,6 +565,12 @@ test.describe('HARBORRAG-1374 Local infra failures E2E', { tag: ['@HARBORRAG-137
     expect(detail.counters.failed, `PARTIAL: failed items. counters ${JSON.stringify(detail.counters)}`).toBeGreaterThan(0);
     const categories = [...new Set(documents.filter((doc) => doc.status === 'failed').map((doc) => categoryOf(doc) ?? ''))];
     test.info().annotations.push({ type: 'categories', description: categories.join(', ') });
+
+    if (deviation) {
+      test.info().annotations.push({ type: 'finding', description: deviation });
+      test.fail(true, deviation);
+      throw new Error(deviation);
+    }
   });
 
   test('Step 10 Run H: pause, resume and cancel rejected with 409; run stays PARTIAL', { tag: '@step-10' }, async ({ request }) => {
