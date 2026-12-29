@@ -35,6 +35,8 @@ ingestion run indexes them; a filter on any other field is refused.
   a warning in the worker log.
 - Free-text custom fields are left out; they are searchable as evidence
   instead.
+- A cascading select, such as a country and its city, keeps both levels, so a filter on
+  either one matches the issue.
 
 Values keep their Jira type and match exactly, case included. A scalar is an
 equality, a list is "any of", and a mapping of bounds is a numeric range:
