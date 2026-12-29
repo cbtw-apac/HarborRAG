@@ -816,7 +816,7 @@ link out of it is refused too.
   from `env/.env.database`.
 - A connection the stack ingests names the folder as the containers see it, such as
   `/data/sources`. The CLI also saves a folder that only this machine has, and the worker
-  then refuses to ingest it.
+  then refuses to ingest it; see [Troubleshooting](troubleshooting/README.md).
 - `harborrag connections test` and `harborrag ingestions start --inline` look for the
   folder on the machine where the CLI runs, not in the containers.
 - Without a root, the API refuses `local_file` connections with `422` on
