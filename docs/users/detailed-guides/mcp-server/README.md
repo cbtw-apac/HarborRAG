@@ -31,12 +31,12 @@ The ranges below are the effective values of the shipped
 | --- | --- | --- | --- |
 | `vector_search` | `query`, `tenant_id` | `top_k` (1–20, default 5), `lane` (`dense`/`sparse`/`hybrid`, default `hybrid`), `mode` (`flat`/`local_semantic`, default `flat`), `filters`, `observe_graph` (default false; see [below](#observe_graph-returns-an-empty-observation)), `include_content` (default true), `score_threshold` (0.0–1.0) | Matching chunks, retrieval diagnostics and cost availability |
 | `fetch_evidence` | `tenant_id`, `items[].chunk_id` (1–10 items) | Expected document and version IDs per item | Canonical text, a citation locator, and `available`/`unavailable`/`output_limit` per item |
-| `get_document_context` | `tenant_id`, `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered chunks, and a cursor bound to the tenant, principal and version |
+| `get_document_context` | `tenant_id`, `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered evidence chunks, and a cursor bound to the tenant, principal and version |
 | `list_sources` | `tenant_id` | Source IDs, connector types, `cursor`, `limit` (1–20) | Only the source scopes the caller may read, with freshness metadata; never connection configuration |
 | `describe_graph` | None | None | `ok`, `versions`, `layers` and `properties` of the graph model |
 | `graph_triplet_search` | `tenant_id`, plus at least one of `subject`, `predicate`, `object` | `limit` (1–20, default 10) | Active canonical subject–predicate–object records |
 | `graph_subgraph_search` | `tenant_id`, `start_node` | Relation types, depth (1–4), nodes (1–20), direction | The permitted neighbourhood, at most 40 edges, with completion reasons |
-| `graph_path_search` | `tenant_id`, `start_node`, `end_node` | Relation types, depth (1–4), paths (1–5), direction | Permitted bounded paths with stable relation provenance |
+| `graph_path_search` | `tenant_id`, `start_node`, `end_node` | Relation types, depth (1–4), paths (1–5), direction | Permitted bounded paths with stable relation provenance, or an `outcome` that says which node does not exist |
 | `resolve_graph_nodes` | `tenant_id`, `selector` | Source IDs, entity types, `limit` (1–10) | Unique, ambiguous or no-match candidates |
 | `list_documents` | `tenant_id` | `cursor`, `limit` (1–20) | Active readable documents with title, version, source and chunk count |
 | `find_entities` | `tenant_id`, `query` | `facets`, `source_ids`, `limit` (1–20, default 10) | Ranked entities with summary, facets, and evidence chunk IDs for `fetch_evidence` |

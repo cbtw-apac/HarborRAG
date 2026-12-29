@@ -132,7 +132,9 @@ What a turn may read:
   block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
-  or `page` when the source has one.
+  or `page` when the source has one. `document_kind`, `document_version_id`,
+  `source_item_id` and `section_path` say what kind of document it is, which
+  version was indexed, which source item it came from and under which headings.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See

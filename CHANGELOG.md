@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Follow the [upgrade guide](docs/users/upgrading/2.0.1.md): start the API before the MCP
-server, and give each deployment its own Temporal namespace.
+## [2.0.1] - 2026-12-29
+
+**Upgrading from 2.0.0?** Back up the control database and stop the 2.0.0 workers. Start one
+API replica, wait for `/readyz`, then start the workers and the MCP server. Give each
+deployment its own Temporal namespace. Follow the
+[upgrade guide](docs/users/upgrading/2.0.1.md).
 
 ### Added
 
@@ -19,19 +23,28 @@ server, and give each deployment its own Temporal namespace.
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Read each document's `title`, such as its file name, page title or issue summary, in the failure inbox and in an ingestion's documents, and find failures by title with `q`. Files from SharePoint, GitHub and local folders have no title in ingestions run before the upgrade. `document_ref` stays the source's own ID. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Read why a run stopped on a blocked address in its new `error_message`, which names the host and `HARBORRAG_CONNECTOR_ALLOWED_HOSTS`. It is `null` for every other failure. [#215](https://github.com/cbtw-apac/HarborRAG/pull/215)
+- Chat citations carry `document_kind`, `document_version_id`, `source_item_id` and `section_path`. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 #### harborrag-adapters
 
 - Migration `0050` adds the `schedules` and `schedule_slots` tables without locking existing tables. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Confluence chunks carry the page's owner and contributors as `page_owner` and `page_contributors`. The owner is read from Confluence Cloud only. The next run reads each page again. [#216](https://github.com/cbtw-apac/HarborRAG/pull/216) [#222](https://github.com/cbtw-apac/HarborRAG/pull/222)
 
 #### harborrag-runtime
 
 - The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Scheduling is on by default; pause it or set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - The Temporal UI's Current Details say when HarborRAG is cancelling a source run and, with `workflow.native_pause` off, when it paused one and how to resume it. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- The API, the worker and the MCP server export traces, metrics and logs over OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Log lines carry IDs, counts, codes and durations, never document content or titles. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
 
 #### harborrag-mcp-server
 
 - Cite and group chunks using the [document reference](docs/users/detailed-guides/mcp-server/README.md#document-references) returned by `vector_search`, `fetch_evidence` and `get_document_context`. Clients with strict result schemas should accept the nullable `document` field. [#211](https://github.com/cbtw-apac/HarborRAG/pull/211)
+- A failed tool call names its cause with an [error code](docs/users/detailed-guides/mcp-server/README.md#when-a-tool-call-fails), such as `no_indexed_content` or `backend_unavailable`. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+
+#### Deployment
+
+- The optional [monitoring stack](docs/developers/deployment/README.md#run-the-monitoring-stack) adds an OpenTelemetry collector, Tempo, Alertmanager and exporters, with five Grafana dashboards, alert rules and [runbooks](docs/developers/deployment/observability-runbooks.md). Run `scripts/deployment/observability.sh bootstrap` before you start it again, because it now needs `HARBORRAG_MONITOR_PASSWORD`. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
 
 ### Changed
 
@@ -43,9 +56,15 @@ server, and give each deployment its own Temporal namespace.
 
 - **Breaking.** Configure PDF parsing, page limits and OCR in the shared parser catalog. See the [upgrade steps](docs/users/upgrading/2.0.1.md#parser-settings) for existing settings and runs. [#208](https://github.com/cbtw-apac/HarborRAG/pull/208)
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- A request with a method the route does not support answers `405` with the code `method_not_allowed` instead of `not_found`. [#159](https://github.com/cbtw-apac/HarborRAG/pull/159)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 - A marker in a chat answer that looks like a citation but names no retrieved passage, such as an invented `[9]`, is removed and counted in `usage.citations_dropped`. 2.0.0 left it in the text. A bracket with the number 0, such as `[0, 1]`, is never a citation and stays. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157) [#256](https://github.com/cbtw-apac/HarborRAG/pull/256)
+
+#### harborrag-mcp-server
+
+- `get_document_context` returns only evidence chunks, each with its `record_kind`. Before, it mixed in routing chunks, which repeated the `ordinal` of evidence chunks. [#145](https://github.com/cbtw-apac/HarborRAG/pull/145)
+- `graph_path_search` answers `start_node_not_found`, `end_node_not_found` or `both_nodes_not_found` when a node does not exist, instead of `no_path_within_bounds`. [#160](https://github.com/cbtw-apac/HarborRAG/pull/160)
 
 #### harborrag-core
 
@@ -68,6 +87,8 @@ server, and give each deployment its own Temporal namespace.
 - Cancelling an ingestion cancels its documents in flight, so the run reaches `cancelled` within seconds. Run `retry-failures` to process those documents again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Cancelling a queued run whose workflow never started records it as `cancelled` instead of answering `503`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Starting an ingestion right after the previous run ended no longer answers `409 already_running`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Starting an ingestion while Temporal is unreachable leaves the run `queued` instead of answering `503`. It starts once Temporal is back, or fails with `dependency_unavailable` after 30 minutes. `HARBORRAG_INGESTION_SUBMISSION_TIMEOUT_SECONDS` changes that limit. [#159](https://github.com/cbtw-apac/HarborRAG/pull/159)
+- Reading a run that was terminated in Temporal records it as `cancelled`. Before, it stayed `running`. [#204](https://github.com/cbtw-apac/HarborRAG/pull/204)
 - `GET /v1/admin/ingestions/{ingestion_id}` and `harborrag ingestions get` show a run paused in the Temporal UI as `paused` instead of `running`. Resuming it unpauses it, also while it is still queued, and pausing it again answers `409 invalid_state`. [Listing runs](docs/users/connections.md#get-v1adminingestionsingestion_id) keeps the stored status. [#248](https://github.com/cbtw-apac/HarborRAG/pull/248)
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
@@ -75,8 +96,9 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-adapters
 
+- Confluence Cloud is read through Atlassian's v2 API. 2.0.0 uses v1 content endpoints that Atlassian has retired and that now answer `410 Gone`, so its Confluence Cloud ingestions fail. [#242](https://github.com/cbtw-apac/HarborRAG/pull/242)
 - A model `api_base` on `host.docker.internal`, `gateway.docker.internal`, `host.lima.internal` or `host.containers.internal` may use plain HTTP, as one on `localhost` may, so a worker in a container reaches Ollama on the developer's machine without turning off `security.require_https_for_remote_endpoints`. The error for another plain-HTTP endpoint names that setting and `security.allowed_base_url_hosts`. [#173](https://github.com/cbtw-apac/HarborRAG/pull/173)
-- `dev.sh sharepoint-login --tenant <id>` signs the worker in for a SharePoint device-code connection in a tenant other than `DEFAULT`. Before, the worker's sign-in was always stored for `DEFAULT`, so ingestion of such a connection failed. When no sign-in is found, the error names the connection's tenant and the command to run.
+- `dev.sh sharepoint-login --tenant <id>` signs the worker in for a SharePoint device-code connection in a tenant other than `DEFAULT`. Before, the worker's sign-in was always stored for `DEFAULT`, so ingestion of such a connection failed. When no sign-in is found, the error names the connection's tenant and the command to run. [#213](https://github.com/cbtw-apac/HarborRAG/pull/213)
 - An incremental ingestion reads a Confluence Cloud page again when only its owner changed. The first run after the upgrade reads each page with an owner once. Stop pre-2.0.1 workers first, because they cannot read a run plan that names an owner. [#257](https://github.com/cbtw-apac/HarborRAG/pull/257)
 - Code blocks on Confluence pages and in comments are indexed. Pages read in storage format, which is every Cloud page since the move to the v2 API and every Data Center page, lost the text of `code` and `noformat` macros, including those inside table cells, and the custom text of links. The next incremental run reads each page again. [#261](https://github.com/cbtw-apac/HarborRAG/pull/261)
 - Rows with accents in a CSV file that Excel saved as Windows-1252 are indexed. They were skipped, because only UTF-8 was read. The document carries a warning. Hungarian, Romanian and very short Central European or Baltic files can be taken for Windows-1252 and get some wrong letters, so save CSV files as UTF-8 where you can. [#253](https://github.com/cbtw-apac/HarborRAG/pull/253)
@@ -84,34 +106,37 @@ server, and give each deployment its own Temporal namespace.
 - A Confluence page with a link or a macro title such as `https://[Draft]/notes` is indexed. The invalid address failed the whole page. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - A link to a Confluence Data Center page names the page by its ID (`/pages/viewpage.action?pageId=...`) instead of its title. It opens a page with a slash in its title, such as "CI/CD guide", and keeps working after a rename. The next run reads each Data Center page again to update its link. [#269](https://github.com/cbtw-apac/HarborRAG/pull/269)
 - A Jira cascading select field, such as a country and its city, is indexed with both levels. Only the first was read, so a search or a `fields.*` filter on the second found nothing. The first run after the upgrade reprocesses each issue. Stop pre-2.0.1 workers first, because they still drop the second level. [#274](https://github.com/cbtw-apac/HarborRAG/pull/274)
+- Jira and Confluence attachments left out by `allowed_extensions` or the size limit count in `counters.skipped`. Before, they were dropped without a trace. [#254](https://github.com/cbtw-apac/HarborRAG/pull/254)
+- A link to a GitHub file on a branch with a special character in its name, such as `fix#12`, opens that file. [#259](https://github.com/cbtw-apac/HarborRAG/pull/259)
 
 #### harborrag-runtime
 
 - A chat citation keeps the part of a link that names the page, so a citation of a SharePoint Office file opens that file. Before, chat dropped every query parameter, including the `sourcedoc` that names the file. [#269](https://github.com/cbtw-apac/HarborRAG/pull/269)
 - The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- Ingestion stops without retrying when a worker finds an unset or blank environment secret (`env_secret_unavailable`), a missing stored secret or an unconfigured secret resolver (`secret_unavailable`). The worker logs [`connections.env_secret_unavailable`](docs/users/connections.md#secrets) with the reason and an approved connector variable name or `hidden` for custom names. API connection tests do not emit this warning. Update alert rules that match on `envsecretunavailableerror` or `secretunavailableerror`.
+- Ingestion stops without retrying when a worker finds an unset or blank environment secret (`env_secret_unavailable`), a missing stored secret or an unconfigured secret resolver (`secret_unavailable`). The worker logs [`connections.env_secret_unavailable`](docs/users/connections.md#secrets) with the reason and an approved connector variable name or `hidden` for custom names. API connection tests do not emit this warning. Update alert rules that match on `envsecretunavailableerror` or `secretunavailableerror`. [#217](https://github.com/cbtw-apac/HarborRAG/pull/217)
 - The `harborrag.reindex` workflow skips Confluence pages stored without contributors, and documents stored under a legacy ID, without counting them toward `limit`. Enough of them used to keep every other document from being reindexed. [#257](https://github.com/cbtw-apac/HarborRAG/pull/257)
 
 ### Security
 
 #### harborrag-app
 
-- The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one.
+- The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one. [#249](https://github.com/cbtw-apac/HarborRAG/pull/249)
 - CLI tables and chat answers no longer pass control characters on to the terminal, so a document title or citation from a source cannot send it escape codes. [#221](https://github.com/cbtw-apac/HarborRAG/pull/221)
 
 #### harborrag-mcp-server
 
-- `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept.
-- The audit log records a Tool Playground call refused because the token does not hold its tenant, as it already did for MCP clients. Both records now name the tenant the call asked for.
+- `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept. [#249](https://github.com/cbtw-apac/HarborRAG/pull/249)
+- The audit log records a Tool Playground call refused because the token does not hold its tenant, as it already did for MCP clients. Both records now name the tenant the call asked for. [#249](https://github.com/cbtw-apac/HarborRAG/pull/249)
 
 #### harborrag-adapters
 
-- **Breaking.** SharePoint refuses a connection whose `site_id` and `site_url` (or `hostname` and `site_path`) name different sites. Its connection test fails and its ingestion stops at discovery, with or without `allowed_sites`. Before, such a connection read the `site_id` site and labelled it with the `site_url` host. Set only one of them, or make both name the same site.
+- **Breaking.** SharePoint refuses a connection whose `site_id` and `site_url` (or `hostname` and `site_path`) name different sites. Its connection test fails and its ingestion stops at discovery, with or without `allowed_sites`. Before, such a connection read the `site_id` site and labelled it with the `site_url` host. Set only one of them, or make both name the same site. [#162](https://github.com/cbtw-apac/HarborRAG/pull/162)
 - The target of a Confluence link, and a URL in the title of a macro, expand, panel or tab, are stored without the user name and password in a URL such as `https://user:password@host/path`. A URL in such a title always loses its query too. Page text that shows a URL is still indexed as written. The next incremental run reads each page again. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - Model telemetry and the configuration printed by `python -m harborrag_adapters.models render` hide `private_key`, `passwd`, `x-api-key` and camel-case names such as `accessToken` and `privateKey`. Before, these values passed through. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - The locked `transformers` moves to 5.25.1, which fixes CVE-2026-145808 in `transformers serve`. HarborRAG installs it only through the Docling PDF extras and never runs that command. The fix needs `huggingface-hub` 2.x, so the `llm` extra now requires `litellm>=1.110.0,<1.111` and the locked Docling moves to 2.159.2. [#275](https://github.com/cbtw-apac/HarborRAG/pull/275)
 - Docling and MinerU do not download compiled kernels from the Hugging Face Hub when they load a model, which `transformers` does by default from 5.25. Set `USE_HUB_KERNELS=YES` in the worker's environment to allow it. [#275](https://github.com/cbtw-apac/HarborRAG/pull/275)
+- The lock file moves `pypdf` to 7.2.0 (CVE-2026-150312), `mako` to 1.4.2 (CVE-2026-102991) and `ujson` to 6.0.0 (CVE-2026-145573). [#246](https://github.com/cbtw-apac/HarborRAG/pull/246) [#252](https://github.com/cbtw-apac/HarborRAG/pull/252)
 
 #### Deployment
 
@@ -598,7 +623,8 @@ operator-facing alias.
 
 - Database, MinIO and Grafana passwords must be supplied by the operator [#31](https://github.com/cbtw-apac/HarborRAG/pull/31)
 
-[Unreleased]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0...HEAD
+[Unreleased]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.1...HEAD
+[2.0.1]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0...harborrag-v2.0.1
 [2.0.0]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0a2...harborrag-v2.0.0
 [2.0.0a2]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0a1...harborrag-v2.0.0a2
 [2.0.0a1]: https://github.com/cbtw-apac/HarborRAG/releases/tag/harborrag-v2.0.0a1
