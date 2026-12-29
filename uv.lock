@@ -1878,7 +1878,7 @@ wheels = [
 
 [[package]]
 name = "harborrag"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag" }
 dependencies = [
     { name = "harborrag-app" },
@@ -1954,7 +1954,7 @@ provides-extras = ["local", "chat", "cli", "server", "temporal", "mcp", "qdrant"
 
 [[package]]
 name = "harborrag-adapters"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-adapters" }
 dependencies = [
     { name = "aiosqlite" },
@@ -2268,7 +2268,7 @@ provides-extras = ["chunking", "chunking-code", "chunking-tokens", "control-plan
 
 [[package]]
 name = "harborrag-app"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-app" }
 dependencies = [
     { name = "click" },
@@ -2332,7 +2332,7 @@ provides-extras = ["api", "durable", "production"]
 
 [[package]]
 name = "harborrag-core"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-core" }
 dependencies = [
     { name = "pydantic" },
@@ -2343,7 +2343,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
 name = "harborrag-engine"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-engine" }
 dependencies = [
     { name = "harborrag-core" },
@@ -2358,7 +2358,7 @@ requires-dist = [
 
 [[package]]
 name = "harborrag-mcp-server"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-mcp-server" }
 dependencies = [
     { name = "fastmcp" },
@@ -2394,7 +2394,7 @@ provides-extras = ["mcp", "reader", "ui"]
 
 [[package]]
 name = "harborrag-runtime"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "packages/harborrag-runtime" }
 dependencies = [
     { name = "harborrag-adapters" },
@@ -2446,7 +2446,7 @@ provides-extras = ["reader", "chat", "temporal", "production", "dev"]
 
 [[package]]
 name = "harborrag-workspace"
-version = "2.0.0"
+version = "2.0.1"
 source = { virtual = "." }
 
 [package.optional-dependencies]
