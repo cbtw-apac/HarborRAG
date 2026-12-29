@@ -79,6 +79,7 @@ server, and give each deployment its own Temporal namespace.
 - A spreadsheet whose name hides its real format, such as an Excel workbook named `.csv`, is read as what it is. A line break inside a CSV or Excel cell no longer splits its row. [#253](https://github.com/cbtw-apac/HarborRAG/pull/253)
 - A Confluence page with a link or a macro title such as `https://[Draft]/notes` is indexed. The invalid address failed the whole page. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - A link to a Confluence Data Center page names the page by its ID (`/pages/viewpage.action?pageId=...`) instead of its title. It opens a page with a slash in its title, such as "CI/CD guide", and keeps working after a rename. The next run reads each Data Center page again to update its link. [#269](https://github.com/cbtw-apac/HarborRAG/pull/269)
+- A Jira cascading select field, such as a country and its city, is indexed with both levels. Only the first was read, so a search or a `fields.*` filter on the second found nothing. The first run after the upgrade reprocesses each issue. Stop pre-2.0.1 workers first, because they still drop the second level. [#274](https://github.com/cbtw-apac/HarborRAG/pull/274)
 
 #### harborrag-runtime
 
