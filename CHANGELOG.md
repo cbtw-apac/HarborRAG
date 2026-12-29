@@ -106,6 +106,7 @@ server, and give each deployment its own Temporal namespace.
 - The target of a Confluence link, and a URL in the title of a macro, expand, panel or tab, are stored without the user name and password in a URL such as `https://user:password@host/path`. A URL in such a title always loses its query too. Page text that shows a URL is still indexed as written. The next incremental run reads each page again. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - Model telemetry and the configuration printed by `python -m harborrag_adapters.models render` hide `private_key`, `passwd`, `x-api-key` and camel-case names such as `accessToken` and `privateKey`. Before, these values passed through. [#271](https://github.com/cbtw-apac/HarborRAG/pull/271)
 - The locked `transformers` moves to 5.25.1, which fixes CVE-2026-145808 in `transformers serve`. HarborRAG installs it only through the Docling PDF extras and never runs that command. The fix needs `huggingface-hub` 2.x, so the `llm` extra now requires `litellm>=1.110.0,<1.111` and the locked Docling moves to 2.159.2.
+- Docling and MinerU do not download compiled kernels from the Hugging Face Hub when they load a model, which `transformers` does by default from 5.25. Set `USE_HUB_KERNELS=YES` in the worker's environment to allow it.
 
 #### Deployment
 

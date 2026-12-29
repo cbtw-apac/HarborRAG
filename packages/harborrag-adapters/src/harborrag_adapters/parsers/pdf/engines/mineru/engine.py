@@ -22,7 +22,11 @@ from harborrag_adapters.parsers.pdf.normalization import (
     content_from_any,
 )
 from harborrag_adapters.parsers.pdf.resources import materialized_pdf_path
-from harborrag_adapters.parsers.pdf.utils import merge_dataclass_options
+from harborrag_adapters.parsers.pdf.utils import (
+    HUB_KERNELS_SWITCH,
+    keep_hub_kernels_off,
+    merge_dataclass_options,
+)
 from harborrag_core.domain.parser import ParseInput
 
 MinerUBackendOptions = MinerUPDFConfig
@@ -186,8 +190,10 @@ class MinerUPDFEngine(HarborPDFEngine):
                 "HF_HOME",
                 "TORCH_HOME",
                 "XDG_CACHE_HOME",
+                HUB_KERNELS_SWITCH,
             }
         }
+        keep_hub_kernels_off(env)
         env.update(self.options.env)
         cwd = (
             Path(self.options.working_directory)
