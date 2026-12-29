@@ -367,20 +367,28 @@ class McpServer(BaseMcpServer):
     ) -> None:
         """Record a call refused before its tool ran, as an attempt that ended in ``error``.
 
+        Both lines name the tenant the call asked for, so a key probing another tenant shows
+        up under that tenant.
+
         Args:
             name: The tool the call named.
-            arguments: The call's arguments, recorded only as a hash.
+            arguments: The call's arguments, recorded only as a hash besides the tenant.
             error: The refusal.
             principal_id: Who called, or ``UNAUTHENTICATED_PRINCIPAL`` when nobody was
                 resolved.
         """
-        invocation_id = self.audit.start(name, dict(arguments), principal_id=principal_id)
+        requested = arguments.get(_TENANT_ARGUMENT)
+        tenant_id = requested.strip() if isinstance(requested, str) else None
+        invocation_id = self.audit.start(
+            name, dict(arguments), principal_id=principal_id, tenant_id=tenant_id
+        )
         self.audit.finish(
             invocation_id,
             name,
             principal_id=principal_id,
             outcome="error",
             error_type=type(error).__name__,
+            tenant_id=tenant_id,
         )
 
     def tool_label(self, name: str) -> str:

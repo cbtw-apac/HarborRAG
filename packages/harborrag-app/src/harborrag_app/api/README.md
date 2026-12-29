@@ -73,9 +73,8 @@ Temporal task queue that `HARBORRAG_SCHEDULE_TASK_QUEUE` names (`harborrag-sched
 in the API process, because a slot starts its run through the code path of
 `POST /v1/admin/ingestions`, which only the API composes; every API replica polls it.
 When the worker fails, for example while Temporal is unreachable, the loop logs
-`Schedule slot worker failed; restarting in 30s` and starts it again after 30 seconds. A
-missing Temporal SDK stops the loop with
-`Schedule slot worker cannot start; fix the deployment and restart`.
+`api.schedule_slot_worker_failed` and starts it again after 30 seconds. A
+missing Temporal SDK stops the loop with `api.schedule_slot_worker_unavailable`.
 
 ## Routes
 
@@ -198,7 +197,7 @@ one envelope:
 - When `postgres`, `redis`, `temporal`, `qdrant` or `graph` (FalkorDB) is unreachable, too
   busy, or refuses HarborRAG's own credentials, and no service handles that itself, the
   answer is `503 dependency_unavailable` with that name in `details.dependency`.
-- A `405` keeps its `Allow` header and uses code `not_found`.
+- A `405` keeps its `Allow` header and uses code `method_not_allowed`.
 - An ID that is empty, holds a control character or is over 128 characters (192 for a
   `connection_ref`) is `422 validation_error` before any lookup, because PostgreSQL cannot
   store a NUL and would answer like an outage. Type a new ID field as `StorableId` from
@@ -267,9 +266,9 @@ and rules are in
 [Request rates and concurrency](../../../../../docs/users/chat/limits.md#request-rates-and-concurrency).
 
 A handler that runs past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` (120) is
-`504 deadline_exceeded`; a chat completion with `stream: true` is answered within it too,
-before its stream opens. A streamed ingestion event body has its own
-`HARBORRAG_API_STREAM_TIMEOUT_SECONDS` (600) and ends with an `error` frame.
+`504 deadline_exceeded`; a chat completion with `stream: true` must open its stream within
+it. Streamed bodies, a chat completion's and an ingestion's events, have their own
+`HARBORRAG_API_STREAM_TIMEOUT_SECONDS` (600) and end with an `error` frame.
 
 Both event streams, an ingestion's events and a streamed chat completion, run the
 request's key check again at least every `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60) while

@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import Any
+from weakref import WeakValueDictionary
 
 from harborrag_adapters.connectors.file_filters import normalize_extension
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -47,7 +48,7 @@ from harborrag_runtime.config.connectors.models import (
 )
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
-from harborrag_runtime.connections import SecretResolver
+from harborrag_runtime.connections.secrets import EnvSecretUnavailableError, SecretResolver
 
 logger = logging.getLogger("harborrag.runtime.ingestion.connections")
 
@@ -205,6 +206,7 @@ class ConnectionResolver:
         labels: SourceLabelResolver,
         run_settings: RunSettingsResolver | None = None,
     ) -> None:
+        """Use the supplied repositories to capture each run's configuration."""
         self._connections = connections
         self._revisions = revisions
         self._labels = labels
@@ -442,7 +444,8 @@ class ConnectorPool:
 
     Entries are keyed by ``(tenant_id, fingerprint, task_id)``: every activity of
     one run shares a connector, while a later run, or the same run after an
-    edit, builds its own from the snapshot it started with.
+    edit, builds its own from the snapshot it started with. A build's lock lives only
+    while a caller holds or awaits it, so a refused run leaves nothing behind.
 
     Args:
         revisions: Stored snapshots the run connectors are built from.
@@ -464,6 +467,7 @@ class ConnectorPool:
         rate_limiter: ConnectorRateLimiter | None = None,
         capacity: int = DEFAULT_POOL_CAPACITY,
     ) -> None:
+        """Start with an empty cache and the worker's connector dependencies."""
         self._revisions = revisions
         self._secrets = secrets
         self._parser = parser
@@ -471,7 +475,7 @@ class ConnectorPool:
         self._destination_policy = destination_policy
         self._capacity = capacity
         self._entries: OrderedDict[tuple[str, str, str], HarborConnector] = OrderedDict()
-        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
 
     async def connector(
         self,
@@ -510,7 +514,6 @@ class ConnectorPool:
                 connector = await self._build(tenant_id, configuration_fingerprint, run_settings)
                 self._entries[key] = connector
                 await self._evict()
-        self._locks.pop(key, None)
         return connector
 
     async def snapshot(
@@ -550,9 +553,21 @@ class ConnectorPool:
     ) -> HarborConnector:
         """Load the snapshot, resolve its secrets and construct the connector."""
         snapshot = await self.snapshot(tenant_id=tenant_id, configuration_fingerprint=fingerprint)
-        secret_values = await self._secrets.resolve_credentials(
-            snapshot.credentials, tenant_id=tenant_id
-        )
+        try:
+            secret_values = await self._secrets.resolve_credentials(
+                snapshot.credentials, tenant_id=tenant_id
+            )
+        except EnvSecretUnavailableError as error:
+            # The API can legitimately lack a variable that the worker has.
+            log_event(
+                logger,
+                "connections.env_secret_unavailable",
+                level=logging.WARNING,
+                hint="Check the env reference, set the variable and recreate the worker",
+                env_var=error.safe_name,
+                reason=error.reason,
+            )
+            raise
         connector = await asyncio.to_thread(
             build_connector,
             snapshot,
@@ -613,6 +628,7 @@ class ConnectionHealth:
     """
 
     def __init__(self, connections: ConnectionRepositoryPort | None) -> None:
+        """Disable health updates when the worker has no connection repository."""
         self._connections = connections
 
     async def record_failure(

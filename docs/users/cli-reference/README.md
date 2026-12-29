@@ -79,10 +79,10 @@ CLI's process without Temporal, for development.
   A `CONNECTION_ID` that breaks the ID rules, such as `Bad_ID!`, is
   `422 validation_error` on `connection_id`, exit 2, before any lookup, as over HTTP.
 
-- `create` sends `If-None-Match: *`, so it fails with `412` when the resource exists.
-  `update` reads the current `ETag` and sends it as `If-Match`, so it fails with `412`
-  when someone changed the resource in between; `--if-match ETAG` pins one you read
-  earlier.
+- `create` sends `If-None-Match: *`, so it fails with `412` when the project or
+  connection exists, and with `409 already_exists` when the schedule does. `update` reads
+  the current `ETag` and sends it as `If-Match`, so it fails with `412` when someone
+  changed the resource in between; `--if-match ETAG` pins one you read earlier.
 - `projects update` and `connections update` replace the body, as the `PUT` does. A
   project field you leave out is cleared, so pass `--project-name` on every update.
 - Lists take `--limit` (1 to 100, default 20) and `--cursor` like HTTP. `--all` follows
@@ -170,8 +170,8 @@ Without a terminal on stdin the command stops instead, with exit 2:
 script that means to create the tenant. Answering no exits 1. This check runs only in
 the CLI; the HTTP contract does not change.
 
-`projects delete` and `connections delete` ask too, before they remove anything, and
-need `--yes` without a terminal; without it the command stops with exit 2.
+`projects delete`, `connections delete` and `schedules delete` ask too, before they remove
+anything, and need `--yes` without a terminal; without it the command stops with exit 2.
 
 ## Read the output
 
@@ -306,17 +306,18 @@ shell exports it or one of the three files it reads whole sets it. It ignores bo
 in `env/.env.api`. See
 [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
-A command that writes refuses the checkout's local SQLite control database (the
-database that stores projects, connections and runs), exits 1 and names the fix. That
-covers `projects create`, `update` and `delete`; `connections create`, `update` and
-`delete`; every `ingestions` command that starts or changes a run; `failures retry`;
-`settings set` without `--dry-run`; and `settings import --apply`. `settings export`
-only reads the database, so it runs there too, with or without `--file`.
-To point the CLI at the stack's Postgres, uncomment the `HARBORRAG_CONTROL_DB_URL` line
-in `env/.env.database` (the template is `env-example/.env.database.example`), or export
-the variable. The CLI then also takes `HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file,
-and every command migrates that database, so rebuild the images after each pull before
-you run a command:
+A command that writes refuses the checkout's local SQLite control database (the database
+that stores projects, connections and runs), exits 1 and names the fix. That covers
+`projects create`, `update` and `delete`; `connections create`, `update` and `delete`;
+every `ingestions` command that starts or changes a run; `failures retry`; every
+`schedules` command except `list` and `get`; `settings set` without `--dry-run`; and
+`settings import --apply`. `settings export` only reads the database, so it runs there
+too, with or without `--file`. To point the CLI at the stack's Postgres, uncomment the
+`HARBORRAG_CONTROL_DB_URL` line in `env/.env.database` (the template is
+`env-example/.env.database.example`). The CLI then also takes
+`HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file. If you export the URL instead, export
+that key too. Every command migrates that database, so rebuild the images after each pull
+before you run a command:
 
 ```bash
 scripts/deployment/dev.sh up --build
@@ -325,14 +326,14 @@ scripts/deployment/dev.sh up --build
 ### Choose the project directory
 
 A project directory holds a `harborrag.yaml` file from an earlier HarborRAG release. The
-CLI still runs such a directory, before it looks for a checkout. Name it with the global
-`--project DIR` (or `HARBORRAG_PROJECT`); without either, the CLI walks up from the
-current directory to the nearest `harborrag.yaml` and runs from there. When that is not
-the current directory and stderr is a terminal, it prints
-`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when
-you own it and it is not world-writable (the same rule as git's `safe.directory`), so a
-marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your
-run; `--project` is the explicit opt-in.
+CLI still runs such a directory. Name it with the global `--project DIR` (or
+`HARBORRAG_PROJECT`); without either, the CLI walks up from the current directory to the
+nearest `harborrag.yaml` or checkout, whichever is closer. When that is a project
+directory other than the current directory and stderr is a terminal, it prints
+`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when you
+own it and it is not world-writable (the same rule as git's `safe.directory`), so a
+marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your run;
+`--project` is the explicit opt-in.
 
 In a project directory, settings are read in this order of precedence: shell
 environment, then the project `.env`, then `runtime:` in `harborrag.yaml`, then
@@ -487,9 +488,9 @@ A run that does not exist is `404 not_found`, exit 3, as without `--watch`.
 
 `ingestions pause`, `resume` and `cancel` apply the same rules as the HTTP API and print
 the run. An action the run's status does not allow is `409 invalid_state`, exit 4, and
-changes nothing. `resume` works on a paused run, and on a running run that holds a
-pause it has not applied yet, such as one sent during discovery; it takes that pause
-back. `ingestions retry-failures` starts a new run of a finished run's failed items;
+changes nothing. `resume` works on a paused run, including one paused in the Temporal UI,
+and on a queued or running run that holds a pause it has not applied yet, such as one sent
+during discovery; it takes that pause back. `ingestions retry-failures` starts a new run of a finished run's failed items;
 `failures list` and `failures retry` work across runs. The rules are in
 [Start and control ingestions](../connections.md#start-and-control-ingestions).
 
@@ -557,9 +558,10 @@ uv run harborrag doctor
 - the connector, parser and model catalogs and the chunking policy;
 - `HARBORRAG_LOCAL_SOURCE_ROOT`, the folder `local_file` connections must stay inside,
   and the URL and credential variables of enabled remote connectors;
-- the control plane, Postgres, Temporal, Qdrant, the graph database and the object
-  store, with the same checks as `/readyz`. `access` is a line of its own when
-  `HARBORRAG_ACCESS_DB_URL` names another host or port than the control database.
+- Postgres, Temporal, Qdrant and the graph database, with the same checks as `/readyz`.
+  `access` is a line of its own when `HARBORRAG_ACCESS_DB_URL` names another host or port
+  than the control database;
+- the control plane and the object store, which `/readyz` does not check.
 
 It ends with the tenants that hold data. Trimmed, in a terminal:
 

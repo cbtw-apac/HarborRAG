@@ -3,19 +3,22 @@
 Installed deployments provide HARBORRAG_* settings directly. The checkout wrapper uses
 this adapter to read local Compose env files as data, never as shell code, without
 duplicating backend defaults in Bash. Only ``DATABASE_FILE_NAMES`` leave
-``env/.env.database``, so the server never gets the Postgres owner or MinIO root
+``env/.env.database``, and no env file gives the server the Postgres owner or MinIO root
 credentials or the secrets key. An HTTP run never takes the stdio key from an env file.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence, Set
 from pathlib import Path
 from typing import Literal
 
 from harborrag_runtime.config.checkout import (
     CONTROL_DB_URL,
+    OWNER_PASSWORD,
+    OWNER_USER,
+    SECRETS_ENCRYPTION_KEY,
     control_db_url_from_compose,
     missing_control_db_values,
     read_compose_env_file,
@@ -60,6 +63,15 @@ MinIO root credentials, the secrets key and the owner's control database URL. A
 """
 _ACCESS_HINT = "; 'scripts/deployment/dev.sh mcp-access' sets the MCP passwords"
 _OBJECT_STORE_SECRET = "HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"  # noqa: S105 - a setting name
+_WITHHELD = (
+    OWNER_USER,
+    OWNER_PASSWORD,
+    "MINIO_ROOT_USER",
+    "MINIO_ROOT_PASSWORD",
+    SECRETS_ENCRYPTION_KEY,
+    f"{SECRETS_ENCRYPTION_KEY}_FILE",
+)
+"""The owner-only values no env file may give the server, whichever file names them."""
 
 
 def _from_root(root: Path, value: str) -> Path:
@@ -265,6 +277,13 @@ def _file_values(
     return values
 
 
+def _without_owner_secrets(values: Mapping[str, str], protected: Set[str]) -> dict[str, str]:
+    """Drop the owner credentials and secrets key a file supplied, keeping the caller's own."""
+    return {
+        name: value for name, value in values.items() if name in protected or name not in _WITHHELD
+    }
+
+
 def load_launch_environment(
     *,
     checkout_root: Path | None,
@@ -279,7 +298,9 @@ def load_launch_environment(
     checkout's database, model and MCP files are read first, then ``env_files`` in order,
     and the backend addresses and read-only accounts are filled in. The database file gives
     only ``DATABASE_FILE_NAMES``, never its owner credentials, its secrets key or its
-    control database line, which is the host CLI's owner URL. On an HTTP run no file gives
+    control database line, which is the host CLI's owner URL. Any other file's owner
+    credentials and secrets key may fill in a ``${NAME}`` reference of a database URL, but
+    are not copied into the environment themselves. On an HTTP run no file gives
     ``HARBORRAG_MCP_API_KEY``. No value is printed or quoted in an error.
 
     Args:
@@ -319,4 +340,4 @@ def load_launch_environment(
             _resolve_db_line(variable, pending, check=check)
     if root is not None:
         _checkout_defaults(root, pending, check=check)
-    target.update(pending)
+    target.update(_without_owner_secrets(pending, protected))

@@ -1,6 +1,9 @@
-"""A streamed completion that cannot be answered fails as JSON before the stream opens."""
+"""Admission failures precede the stream. Model failures follow admission."""
 
 from __future__ import annotations
+
+import json
+from collections.abc import Iterator
 
 import pytest
 from app_test_access import AccessFixture
@@ -26,7 +29,9 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
+) -> Iterator[TestClient]:
     """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
@@ -64,14 +69,23 @@ def test_an_empty_project_is_a_409_before_any_frame(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_an_unreachable_model_is_a_503_before_any_frame(
+def test_unreachable_model_is_reported_in_the_active_transport(
     client: TestClient, service: MockAppService, *, stream: bool
 ) -> None:
-    """An unreachable model provider answers a JSON 503, streamed or not, before any frame."""
+    """Keep JSON failures as HTTP errors and terminate active streams in band."""
     service.chat.failure = HarborChatConnectionError("provider unreachable")
 
     response = client.post(PATH, json={"message": "Hello", "stream": stream})
 
+    if stream:
+        assert response.status_code == 200
+        blocks = response.text.strip().split("\n\n")
+        assert "event: run.started" in blocks[0]
+        assert "event: error" in blocks[-1]
+        assert json.loads(blocks[-1].split("data: ")[1])["code"] == "llm_unavailable"
+        assert "provider unreachable" not in response.text
+        assert "run.completed" not in response.text
+        return
     assert response.status_code == 503
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["error"]["code"] == "llm_unavailable"

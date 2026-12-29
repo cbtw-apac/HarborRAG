@@ -28,6 +28,15 @@ class WorkflowSubmissionError(RuntimeError):
     """Raised when an ingestion workflow cannot be submitted."""
 
 
+class WorkflowServiceUnavailableError(WorkflowSubmissionError):
+    """The workflow service stayed unreachable through the client's retries.
+
+    The client retries a start with one request ID that the service deduplicates, so
+    a start any attempt delivered would have been answered. Callers treat it as never
+    started: release the submission claim and let the outbox or the timeout decide.
+    """
+
+
 class WorkflowRunAlreadyStartedError(WorkflowSubmissionError):
     """Raised when the requested run ID is already in use.
 

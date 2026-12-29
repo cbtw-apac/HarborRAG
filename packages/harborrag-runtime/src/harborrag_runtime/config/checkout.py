@@ -26,8 +26,6 @@ TENANT_ID = "HARBORRAG_TENANT_ID"
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"
 LOCAL_SOURCE_PATH = "LOCAL_SOURCE_PATH"
-DEFAULT_LOCAL_SOURCE_PATH = "docs"
-"""The host folder ``scripts/deployment/dev.sh`` mounts when nothing names one."""
 
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 """The ``${NAME}`` and ``${NAME:-default}`` references the env-example files use."""
@@ -215,21 +213,21 @@ def checkout_local_source_root(path: Path) -> str | None:
     return root or None
 
 
-def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
+def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path | None:
     """Return the host folder ``scripts/deployment/dev.sh`` mounts for local sources.
 
     It is read as dev.sh reads it: the last ``LOCAL_SOURCE_PATH`` line of the connector
     env file, which ``CONNECTOR_ENV_FILE`` in ``environ`` may name instead of
-    ``env/.env.connector``. A blank value gives ``docs``, and so does a checkout without
-    ``env/.env.connector``. A relative path, without a leading ``./``, is anchored at
-    ``root``. An exported ``LOCAL_SOURCE_PATH`` is ignored, as dev.sh ignores it.
+    ``env/.env.connector``. dev.sh mounts no folder when the value is blank or the file is
+    missing. A relative path, without a leading ``./``, is anchored at ``root``. An exported
+    ``LOCAL_SOURCE_PATH`` is ignored, as dev.sh ignores it.
 
     Args:
         root: The checkout or project directory the command runs in.
         environ: Process environment, read only for ``CONNECTOR_ENV_FILE``.
 
     Returns:
-        The folder, whether it exists or not.
+        The folder, whether it exists or not, or None when nothing names one.
 
     Raises:
         ValueError: The connector env file cannot be parsed, or the one that
@@ -238,7 +236,9 @@ def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
     configured = environ.get(CONNECTOR_ENV_OVERRIDE, "").strip()
     env_file = root / (configured or CONNECTOR_ENV_FILE)
     values = read_compose_env_file(env_file) if configured or env_file.is_file() else {}
-    folder = values.get(LOCAL_SOURCE_PATH, "").strip() or DEFAULT_LOCAL_SOURCE_PATH
+    folder = values.get(LOCAL_SOURCE_PATH, "").strip()
+    if not folder:
+        return None
     return Path(folder) if Path(folder).is_absolute() else root / folder.removeprefix("./")
 
 

@@ -97,6 +97,7 @@ class AuthoritativePathResult:
 
     paths: tuple[GraphPath, ...]
     diagnostics: GraphSearchDiagnostics
+    unresolved_endpoints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +261,7 @@ class AuthoritativeGraphSearch:
         selected = tuple(accepted[: query.max_paths])
         return AuthoritativePathResult(
             paths=selected,
+            unresolved_endpoints=candidates.unresolved_endpoints,
             diagnostics=GraphSearchDiagnostics(
                 candidate_count=visible_candidates,
                 accepted_count=len(selected),

@@ -10,6 +10,72 @@ from jira_test_helpers import (
 from harborrag_adapters.connectors.jira import JiraConnector
 from harborrag_core.chunking import RelationType
 from harborrag_core.domain.source import SourceRecord
+from harborrag_core.ingestion.connector_contracts import ConnectorQuery
+
+
+def _rejected_attachment_issue(key: str, attachment_id: str) -> dict:
+    issue_value = issue(key)
+    issue_value["fields"]["attachment"][0]["id"] = attachment_id
+    issue_value["fields"]["attachment"][0]["filename"] = "notes.yml"
+    issue_value["fields"]["attachment"][0]["mimeType"] = "application/x-yaml"
+    return issue_value
+
+
+def test_discover_page_probing_for_more_does_not_drop_earlier_pages_skips() -> None:
+    """A full page's skips must survive the follow-up ``discover_page`` probe.
+
+    ``JiraConnector.discover_page`` falls back to ``BaseConnector``'s generic
+    pagination for explicit issue keys, which replays ``discover()`` from
+    scratch for *every* page -- including the trailing call that only checks
+    whether another page exists. If ``discover()`` reset the skip report on
+    every call, that trailing probe would wipe out the skips ``describe()``
+    recorded for the page just returned, even though the probe itself found
+    nothing to skip.
+    """
+    client = FakeJiraClient()
+    client.add_get("issue/ENG-1", _rejected_attachment_issue("ENG-1", "a1"))
+    client.add_get("issue/ENG-1/comment", {"comments": [], "total": 0})
+    client.add_get("issue/ENG-2", _rejected_attachment_issue("ENG-2", "a2"))
+    client.add_get("issue/ENG-2/comment", {"comments": [], "total": 0})
+    connector = JiraConnector(
+        cloud_config(include_attachments=True, allowed_extensions=["md"]),
+        client=client,
+    )
+    query = ConnectorQuery(filters={"issue_keys": ["ENG-1", "ENG-2"]})
+
+    page = connector.discover_page(query, cursor=None, page_size=2)
+    for record in page.records:
+        connector.describe(record)
+    assert page.next_cursor is not None
+    connector.discover_page(query, cursor=page.next_cursor, page_size=2)
+
+    assert {skip.item_id for skip in connector.skipped} == {"a1", "a2"}
+
+
+def test_describe_counts_a_rejected_attachment_as_skipped_with_a_reason() -> None:
+    client = FakeJiraClient()
+    issue_value = issue()
+    issue_value["fields"]["attachment"][0]["filename"] = "notes.yml"
+    issue_value["fields"]["attachment"][0]["mimeType"] = "application/x-yaml"
+    client.add_get("issue/ENG-1", issue_value)
+    client.add_get("issue/ENG-1/comment", {"comments": [], "total": 0})
+    connector = JiraConnector(
+        cloud_config(include_attachments=True, allowed_extensions=["md"]),
+        client=client,
+    )
+    record = SourceRecord(
+        id="jira://ENG/ENG-1",
+        source_type="application/vnd.atlassian.jira.issue+json",
+        locator="ENG-1",
+        metadata={"include_attachments": True},
+    )
+
+    descriptor = connector.describe(record)
+
+    assert descriptor.bound_records == ()
+    (skip,) = connector.skipped
+    assert skip.item_id == "a1"
+    assert skip.reason == "unsupported_extension"
 
 
 def test_describe_dispatches_attachment_and_preserves_issue_relations() -> None:

@@ -139,21 +139,21 @@ def test_control_db_override_names_unresolved_references_without_values(tmp_path
 @pytest.mark.parametrize(
     ("lines", "override", "expected"),
     [
-        pytest.param(None, None, "docs", id="no-file"),
-        pytest.param("OTHER=1\n", None, "docs", id="no-line"),
-        pytest.param("LOCAL_SOURCE_PATH=\n", None, "docs", id="blank"),
+        pytest.param(None, None, None, id="no-file"),
+        pytest.param("OTHER=1\n", None, None, id="no-line"),
+        pytest.param("LOCAL_SOURCE_PATH=\n", None, None, id="blank"),
         pytest.param("LOCAL_SOURCE_PATH=./a\nLOCAL_SOURCE_PATH=./b/c\n", None, "b/c", id="last"),
         pytest.param("LOCAL_SOURCE_PATH=/srv/sources\n", None, "/srv/sources", id="absolute"),
         pytest.param("LOCAL_SOURCE_PATH=other\n", "env/alt.env", "other", id="override"),
     ],
 )
 def test_local_source_dir_is_read_as_the_dev_script_reads_it(
-    tmp_path: Path, lines: str | None, override: str | None, expected: str
+    tmp_path: Path, lines: str | None, override: str | None, expected: str | None
 ) -> None:
-    """The connector file's last line wins, ``docs`` by default, never an export.
+    """The connector file's last line wins, and without one no folder is mounted.
 
-    Mutant killed: the CLI writes the canary files to another folder than the one the
-    workers mount, so their runs find no files.
+    Mutants killed: the CLI writes the canary files to another folder than the one the
+    workers mount, so their runs find no files; an export used, which the script ignores.
     """
     (tmp_path / "env").mkdir()
     environ = {"LOCAL_SOURCE_PATH": "exported"}
@@ -165,17 +165,17 @@ def test_local_source_dir_is_read_as_the_dev_script_reads_it(
 
     found = checkout_local_source_dir(tmp_path, environ)
 
-    assert found == (Path(expected) if expected.startswith("/") else tmp_path / expected)
+    assert found == (None if expected is None else tmp_path / expected)
 
 
 def test_local_source_dir_refuses_a_named_connector_file_that_is_missing(tmp_path: Path) -> None:
     """A mistyped ``CONNECTOR_ENV_FILE`` is an error, as it is for the dev script.
 
-    Without the variable, a checkout that has no connector file yet still means ``docs``.
-    Mutant killed: the missing file read as an empty one, so the canary files go to
-    ``docs`` while the workers mount another folder.
+    A blank variable names no file, so it means ``env/.env.connector``.
+    Mutant killed: the missing file read as an empty one, so the reset asks for a value
+    the operator has already set.
     """
     with pytest.raises(ValueError, match="does not exist: .*env/typo.env"):
         checkout_local_source_dir(tmp_path, {"CONNECTOR_ENV_FILE": "env/typo.env"})
 
-    assert checkout_local_source_dir(tmp_path, {"CONNECTOR_ENV_FILE": " "}) == tmp_path / "docs"
+    assert checkout_local_source_dir(tmp_path, {"CONNECTOR_ENV_FILE": " "}) is None

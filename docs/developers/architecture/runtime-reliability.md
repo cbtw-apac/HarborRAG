@@ -85,14 +85,16 @@ graceful-cancel signals. From the CLI these are `harborrag ingestions get`, `get
 `pause`, `resume` and `cancel`; see
 [Run and control ingestion](../../users/cli-reference/README.md#run-and-control-ingestion).
 
-A pause stops scheduling new expensive work after the current safe boundary. HarborRAG
-pauses a run by signal, not with Temporal's native pause, which can hang a run on Temporal
-1.31, so the Temporal UI shows a paused run as Running. The Current Details of its
-`harborrag-source:<ingestion_id>` workflow say what HarborRAG is doing:
-`Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
-while it is paused, `Cancelling at HarborRAG's request since <time>` while a cancel is
-pending, with `<time>` in UTC, and nothing while it runs. Batch and document workflows set
-none.
+A pause stops scheduling new expensive work after the current safe boundary. HarborRAG stops
+document dispatch by signal. With `workflow.native_pause` on, as in the shipped
+`config/temporal.yaml`, it then natively pauses the active batch and the root, and the
+Temporal UI shows both as Paused. This needs Temporal Server 1.32.2 and Python SDK 1.37 or
+later; without it the run stays Running. The Current Details of its
+`harborrag-source:<ingestion_id>` workflow then read
+`Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`.
+Temporal refuses to read them from a natively paused run. While a cancel is pending they read
+`Cancelling at HarborRAG's request since <time>`, with `<time>` in UTC, and they are empty
+while the run runs. Batch and document workflows set none.
 
 A graceful cancellation starts no further document and cancels the document workflows in
 flight, which record themselves as `document_release_cancelled` failures, so the run ends

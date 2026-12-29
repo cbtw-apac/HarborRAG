@@ -208,6 +208,33 @@ async def test_a_failed_turn_frees_the_session_for_the_next_one(failure: HarborM
 
 
 @pytest.mark.asyncio
+async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -> None:
+    """Record usage received before a stream interruption."""
+    usage = FakeUsageRepository()
+    chat = FakeChatFacade(
+        ChatScript(answer=ANSWER, stream_failure=HarborChatConnectionError("dropped mid-stream"))
+    )
+    service, _, _ = await _service(chat, usage=usage)
+
+    events = service.answer(
+        "Who has Go experience?",
+        tenant_id=TENANT,
+        principal_id=READER,
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id="ses_a", user_id=READER),
+    )
+    with pytest.raises(ChatModelUnavailableError):
+        async for _ in events:
+            pass
+
+    answer_records = [
+        record for record in usage.records if record.finish_reason != "query_scope_gate"
+    ]
+    assert len(answer_records) == 1
+    assert answer_records[0].prompt_tokens == 2
+    assert answer_records[0].completion_tokens == 1
+
+
+@pytest.mark.asyncio
 async def test_an_empty_answer_still_records_what_its_model_calls_cost() -> None:
     """An empty answer still records usage for the scope check and the answer call."""
     usage = FakeUsageRepository()

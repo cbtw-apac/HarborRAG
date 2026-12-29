@@ -70,6 +70,7 @@ One module per command group in `commands/`:
 | `harborrag source-types` | `list` | `commands/source_types.py` |
 | `harborrag connections` | `list`, `get`, `create`, `update`, `delete`, `test` | `commands/connections.py` |
 | `harborrag ingestions` | `start`, `list`, `get`, `pause`, `resume`, `cancel`, `retry-failures` | `commands/ingestions.py` |
+| `harborrag schedules` | `list`, `get`, `create`, `update`, `pause`, `resume`, `trigger`, `delete` | `commands/schedules.py` |
 | `harborrag failures` | `list`, `retry` | `commands/failures.py` |
 | `harborrag settings` | `schema`, `get`, `set`, `import`, `export` | `commands/settings.py` |
 | `harborrag chat` | none | `commands/chat.py` |
@@ -168,24 +169,20 @@ scripts/deployment/dev.sh up --build
 
 ## Diagnose a control-plane schema error
 
-A command that calls an operation refuses to start when the control-plane database is
-not usable, and exits 6:
+A command that calls an operation stops when the control-plane database cannot be reached
+or migrated, and exits 1:
 
 ```text
-error 503 dependency_unavailable: Control plane is not ready. Refusing to run against a database whose schema may be stale; run 'harborrag doctor' for diagnostics. (set HARBORRAG_LOG_LEVEL=DEBUG for details) (trace 1a2b3c4d…)
+error 500 internal_error: control-plane migrations failed; inspect the startup logs (trace 1a2b3c4d…)
 ```
 
-`harborrag doctor` stays available precisely when the control plane is degraded. The
-message leaves out the underlying database error; run with `HARBORRAG_LOG_LEVEL=DEBUG`,
-or run `harborrag doctor`, to see which migration failed. The check is
-`control_plane_failure()` in `invoke.py`.
-
-When the migrations themselves fail, composition stops with
-`control-plane migrations failed; inspect the startup logs` and logs an `ERROR` line from
-`harborrag.runtime.composition` whose message reads:
+`harborrag doctor` still runs then. The message leaves out the underlying database error,
+and the CLI does not print its logs by default. Run the command again with
+`HARBORRAG_LOG_LEVEL=INFO` to see the `ERROR` line from `harborrag.runtime.composition`,
+whose message reads:
 
 ```text
-control_plane.migration_failed database_kind=... error_type=... hint=...
+control_plane.migration_failed error_type=... database_kind=... hint=...
 ```
 
 A `hint=` saying the schema exists but is not stamped means the schema was created
@@ -245,7 +242,7 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID` | unset | Object-store credential |
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph projection name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; tenant graphs take their names from `HARBORRAG_STORAGE_NAMESPACE_PREFIX` |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
 From a checkout the CLI reads only the tenant line of `env/.env.api`, or of the file

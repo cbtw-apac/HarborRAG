@@ -111,6 +111,15 @@ class ApiSettings(BaseSettings):
             "error frame instead of a truncated body"
         ),
     )
+    chat_stream_heartbeat_seconds: float = Field(
+        default=15.0,
+        ge=1.0,
+        le=300.0,
+        description=(
+            "Longest quiet time on a chat stream before a ping keeps idle proxies and load "
+            "balancers from closing it"
+        ),
+    )
     docs_enabled: bool = True
 
     @model_validator(mode="before")

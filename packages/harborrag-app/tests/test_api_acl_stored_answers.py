@@ -62,7 +62,7 @@ class _Chat:
         return str(created.json()["session_id"])
 
     async def ask(
-        self, message: str = QUESTION, *, idempotency_key: str | None = None, **body: str
+        self, message: str = QUESTION, *, idempotency_key: str | None = None, **body: object
     ) -> Response:
         """Ask one question, in instant mode unless ``body`` names another."""
         headers = bearer(self.world.keys[self.key_name])
@@ -283,5 +283,31 @@ async def test_replay_is_refused_once_a_cited_document_is_taken_away(chat: _Chat
     assert response.status_code == 422, response.text
     error = response.json()["error"]
     assert (error["code"], error["details"][0]["field"]) == ("validation_error", "Idempotency-Key")
+    assert EMPLOYEES_CANARY not in response.text
+    assert len(chat.service.chat.requests) == calls
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_replay_is_refused_once_a_cited_document_is_taken_away(
+    chat: _Chat,
+) -> None:
+    """A streamed retry gets the stored answer only while its cited documents are readable.
+
+    Mutant killed: the stored completion checked on the JSON path only, so the same key with
+    ``stream`` set hands out the removed text.
+    """
+    first = await chat.ask(idempotency_key=IDEMPOTENCY_KEY, stream=True)
+    calls = len(chat.service.chat.requests)
+    replayed = await chat.ask(idempotency_key=IDEMPOTENCY_KEY, stream=True)
+
+    _take_away_employees(chat.world, "purged")
+    response = await chat.ask(idempotency_key=IDEMPOTENCY_KEY, stream=True)
+
+    for stream in (first, replayed):
+        assert "event: run.completed" in stream.text
+        assert EMPLOYEES_CANARY in stream.text
+    assert replayed.headers["idempotency-replayed"] == "true"
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["details"][0]["field"] == "Idempotency-Key"
     assert EMPLOYEES_CANARY not in response.text
     assert len(chat.service.chat.requests) == calls

@@ -1,8 +1,8 @@
 """Writes and resolution of the secret fields of connection credentials.
 
-Resolved values never leave the activity that talks to the source, and logs count
-secret fields without naming them. Replaced secrets are not deleted here: the caller
-retires ``SecretWriteResult.retired`` only after the connection row commits.
+Resolution runs in the process that contacts the source. Only the worker can
+diagnose its own environment. The caller retires ``SecretWriteResult.retired``
+after the connection row commits.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborNotFoundError
@@ -29,6 +29,22 @@ from harborrag_runtime.config.connectors.models import ConnectionValidationError
 
 logger = logging.getLogger("harborrag.runtime.connections.secrets")
 
+# Only disclose credential names from env-example/.env.connector.example.
+# A pasted token can be a syntactically valid environment variable name.
+_PUBLIC_CONNECTOR_ENV_NAMES = frozenset(
+    {
+        "CONFLUENCE_EMAIL",
+        "CONFLUENCE_TOKEN",
+        "GITHUB_TOKEN",
+        "JIRA_EMAIL",
+        "JIRA_TOKEN",
+        "MICROSOFT_CLIENT_ID",
+        "MICROSOFT_CLIENT_SECRET",
+        "MICROSOFT_GRAPH_TOKEN",
+        "MICROSOFT_TENANT_ID",
+    }
+)
+
 OPERATOR_ONLY_HELP = (
     "env: references can be set only in connectors.yaml or with the harborrag CLI; "
     "send the value instead"
@@ -42,7 +58,20 @@ class SecretUnavailableError(HarborConfigurationError):
 
 
 class EnvSecretUnavailableError(SecretUnavailableError):
-    """An ``env:`` reference names a variable the process does not have."""
+    """An environment reference has no usable value in the resolving process.
+
+    Args:
+        name: Variable requested by the connection. Only approved names are retained.
+        reason: Whether the variable is absent or blank.
+    """
+
+    def __init__(self, name: str, *, reason: Literal["unset", "empty"] = "unset") -> None:
+        """Keep only the diagnostic fields safe for worker logs."""
+        self.safe_name = name if name in _PUBLIC_CONNECTOR_ENV_NAMES else "hidden"
+        self.reason = reason
+        label = "" if self.safe_name == "hidden" else f" {self.safe_name}"
+        state = "not set (unset)" if reason == "unset" else "empty"
+        super().__init__(f"environment variable{label} is {state}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,8 +144,10 @@ class EnvironmentSecretResolver:
             EnvSecretUnavailableError: The variable is unset or empty.
         """
         value = self.environ.get(ref.target)
-        if not value:
-            raise EnvSecretUnavailableError(f"environment variable {ref.target} is not set")
+        if value is None or not value.strip():
+            raise EnvSecretUnavailableError(
+                ref.target, reason="unset" if value is None else "empty"
+            )
         return value
 
 
@@ -128,6 +159,7 @@ class SecretResolver:
     """
 
     def __init__(self, resolvers: Sequence[SchemeResolver]) -> None:
+        """Index the available resolvers by scheme."""
         self._resolvers = {resolver.source: resolver for resolver in resolvers}
 
     @property
@@ -253,6 +285,7 @@ class CredentialSecretWriter:
         sources: frozenset[SecretSource] = frozenset({"stored", "env"}),
         now: datetime | None = None,
     ) -> None:
+        """Bind writes to one tenant and one rotation timestamp."""
         self._secrets = secrets
         self._tenant_id = tenant_id
         self._sources = sources

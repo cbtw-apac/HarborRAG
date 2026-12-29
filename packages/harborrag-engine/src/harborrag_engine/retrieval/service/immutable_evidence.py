@@ -8,11 +8,16 @@ found, so a hidden chunk and a missing one cost and fail alike.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from harborrag_core.chunking import ChunkRecord
 from harborrag_core.contracts.errors import HarborCapabilityError, StorageNotFoundError
-from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadRequest
+from harborrag_core.contracts.reader import (
+    EvidenceReadItem,
+    EvidenceReadRequest,
+    EvidenceReadSelector,
+)
+from harborrag_core.domain.document_ref import DocumentRefDraft, draft_from_chunk
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import DocumentIdentityBuilder
 from harborrag_core.security import AccessScope
@@ -21,6 +26,7 @@ from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval.access_guards import readable_scope
 from harborrag_engine.retrieval.candidate_refs import candidate_ref, kept_by_id
 
+from .document_refs import DocumentRefResolver
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
@@ -50,6 +56,7 @@ class ImmutableEvidenceReader:
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
         self._storage_hosts = resources.object_store_hosts
+        self._document_refs = resources.document_refs or DocumentRefResolver(None)
 
     async def read(
         self, request: EvidenceReadRequest, context: StorageOperationContext
@@ -82,6 +89,7 @@ class ImmutableEvidenceReader:
         )
         accepted_ids = {item.id for item in accepted}
         output = [EvidenceReadItem(item.chunk_id, "unavailable") for item in request.items]
+        drafts: dict[int, DocumentRefDraft] = {}
         used_bytes = 0
         for item in located:
             candidate = item.candidate
@@ -97,6 +105,13 @@ class ImmutableEvidenceReader:
                 continue
             used_bytes += size
             output[item.requested_index] = _available_item(canonical, self._storage_hosts)
+            drafts[item.requested_index] = draft_from_chunk(
+                canonical, storage_hosts=self._storage_hosts
+            )
+
+        documents = await self._document_refs.resolve(context, tuple(drafts.values()))
+        for index, document in zip(drafts, documents, strict=True):
+            output[index] = replace(output[index], document=document)
         await self._final_authority_check(located, output, request, scope)
         return tuple(output)
 
@@ -213,9 +228,9 @@ def _available_item(chunk: ChunkRecord, storage_hosts: frozenset[str]) -> Eviden
     )
 
 
-def _matches_expectation(candidate: VectorSearchResult, selector: object) -> bool:
-    expected_document_id = getattr(selector, "expected_document_id", None)
-    expected_version_id = getattr(selector, "expected_document_version_id", None)
+def _matches_expectation(candidate: VectorSearchResult, selector: EvidenceReadSelector) -> bool:
+    expected_document_id = selector.expected_document_id
+    expected_version_id = selector.expected_document_version_id
     return (
         expected_document_id is None
         or expected_document_id == str(candidate.payload.get("document_id", ""))

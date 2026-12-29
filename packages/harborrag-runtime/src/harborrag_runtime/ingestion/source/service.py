@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -17,7 +17,14 @@ from harborrag_adapters.repositories.database import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
-from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion import (
+    SUBMISSION_STATE_KEY,
+    IngestionTaskState,
+    ProcessingProfile,
+    SubmissionState,
+)
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
+from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import (
@@ -33,6 +40,7 @@ from harborrag_engine.ingestion.source.models import (
 from harborrag_engine.ingestion.source.tasks import pending_source_task, source_scan_id
 
 from ...errors import VectorIndexSchemaError
+from ..failure_classification import ingestion_failure_classifier
 from ..maintenance.relation_repair import GraphRelationRepairService
 from .discovery import SourceDiscoveryPlanner
 from .documents import SourceDocumentService
@@ -44,6 +52,39 @@ from .skips import carried_discovery_skips, carried_progress_state, run_skip_sum
 logger = logging.getLogger("harborrag.runtime.ingestion.source")
 
 
+class ProcessingProfileMismatchError(ValueError):
+    """A submitted processing profile differs from the one this worker builds."""
+
+
+_PROCESSING_FIELDS = tuple(ProcessingProfile.model_fields)
+
+
+def check_processing_profile(
+    submitted: object,
+    expected: ProcessingProfile,
+) -> None:
+    """Fail when a submitted processing identity differs from the worker's own build.
+
+    A worker that accepts a foreign identity stamps it on the documents it builds, and a
+    later scan then skips them as unchanged. Compare every field, so a missing or extra
+    field cannot pass.
+
+    Raises:
+        ProcessingProfileMismatchError: One or more fields differ.
+    """
+    differing = [
+        name
+        for name in _PROCESSING_FIELDS
+        if getattr(submitted, name, None) != getattr(expected, name)
+    ]
+    if differing:
+        raise ProcessingProfileMismatchError(
+            "submitted processing profile does not match this worker's build; "
+            f"differing fields: {', '.join(differing)}. Drain workers built before the "
+            "submission, then submit again."
+        )
+
+
 class SourceIngestionService(SourceDocumentOperations):
     """Coordinate authoritative discovery and bounded document dispatch.
 
@@ -51,6 +92,8 @@ class SourceIngestionService(SourceDocumentOperations):
         control: Control-plane database that holds tasks, scans and results.
         documents: Release service that ingests one document.
         relations: Graph relation repair. Without it, finalization skips repair.
+        expected_processing: Builds this worker's processing profile for a run's
+            run settings. Submitted runs are checked against it. ``None`` skips the check.
     """
 
     def __init__(
@@ -59,9 +102,13 @@ class SourceIngestionService(SourceDocumentOperations):
         control: IngestionControlPlaneDatabase,
         documents: DocumentReleaseService,
         relations: GraphRelationRepairService | None = None,
+        expected_processing: Callable[[RunSettings | None], ProcessingProfile] | None = None,
     ) -> None:
+        """Share one control plane across discovery, dispatch, retries and finalization."""
         self._control = control
         self._documents = documents
+        self._expected_processing = expected_processing
+        self._failures = ingestion_failure_classifier()
         self._discovery = SourceDiscoveryPlanner(control)
         self._document_results = SourceDocumentService(
             control=control,
@@ -76,6 +123,20 @@ class SourceIngestionService(SourceDocumentOperations):
             control=control,
             relations=relations,
         )
+
+    def require_expected_processing(
+        self,
+        processing: object,
+        run_settings: RunSettings | None,
+    ) -> None:
+        """Check a submitted processing identity against this worker's build, when enabled.
+
+        Raises:
+            ProcessingProfileMismatchError: The submitted identity differs from this worker's.
+        """
+        if self._expected_processing is None:
+            return
+        check_processing_profile(processing, self._expected_processing(run_settings))
 
     async def ingest(
         self,
@@ -97,6 +158,7 @@ class SourceIngestionService(SourceDocumentOperations):
         Returns:
             The run's final outcome.
         """
+        self.require_expected_processing(request.processing, request.run_settings)
         log_event(
             logger,
             "ingestion.source_started",
@@ -157,10 +219,18 @@ class SourceIngestionService(SourceDocumentOperations):
                 stage=stage,
             )
             try:
+                failure = self._failures.classify(stage, error)
+                # Preserve the established inline codes for all other failures.
+                code = (
+                    failure.code
+                    if failure.code == DESTINATION_BLOCKED
+                    else f"{stage}_{type(error).__name__.lower()}"
+                )
                 await self.fail(
                     request.task_id,
-                    error_code=f"{stage}_{type(error).__name__.lower()}",
+                    error_code=code,
                     stage=stage,
+                    detail=failure.detail,
                 )
             except Exception as persist_error:  # noqa: BLE001 - never mask the run's own error
                 log_failure(
@@ -169,7 +239,7 @@ class SourceIngestionService(SourceDocumentOperations):
                     persist_error,
                     task_id=request.task_id,
                 )
-            raise error
+            raise
         log_event(
             logger,
             "ingestion.source_completed",
@@ -249,13 +319,26 @@ class SourceIngestionService(SourceDocumentOperations):
         if task.status == IngestionTaskState.PAUSED:
             await self._control.tasks.transition(task_id, IngestionTaskState.RUNNING)
 
-    async def fail(self, task_id: str, *, error_code: str, stage: str = "discovery") -> None:
-        """Persist one terminal source-workflow failure without runtime details.
+    async def fail(
+        self,
+        task_id: str,
+        *,
+        error_code: str,
+        stage: str = "discovery",
+        detail: str | None = None,
+    ) -> None:
+        """Persist a terminal source failure and any approved destination guidance.
 
         The failed task keeps the counts of what discovery skipped, so status
         views still show them, and the progress bridge's state. When finalization
         recorded the stage it failed in, the task keeps that summary instead and
         ``stage`` is ignored. A task that already ended is left as it is.
+
+        Args:
+            task_id: Source task whose scan should close.
+            error_code: Durable failure category for the run.
+            stage: Stage that failed when finalization did not record one.
+            detail: Candidate policy guidance from the executor or a replayed activity.
         """
         await self._control.source_scans.fail_if_started(
             source_scan_id(task_id),
@@ -277,19 +360,25 @@ class SourceIngestionService(SourceDocumentOperations):
                 reason="terminal",
             )
             return
+        detail = public_failure_detail(error_code, detail)
+        summary = (
+            dict(task.summary)
+            if _finalization_failed(task.summary)
+            else {
+                "failed_stage": stage,
+                **carried_discovery_skips(task.summary),
+                **carried_progress_state(task.summary),
+            }
+        )
+        summary["error_code"] = error_code
+        if detail is None:
+            summary.pop("error_detail", None)
+        else:
+            summary["error_detail"] = detail
         await self._control.tasks.transition(
             task_id,
             IngestionTaskState.FAILED,
-            summary=(
-                {**task.summary, "error_code": error_code}
-                if _finalization_failed(task.summary)
-                else {
-                    "failed_stage": stage,
-                    "error_code": error_code,
-                    **carried_discovery_skips(task.summary),
-                    **carried_progress_state(task.summary),
-                }
-            ),
+            summary=summary,
         )
         log_event(
             logger,
@@ -444,7 +533,7 @@ class SourceIngestionService(SourceDocumentOperations):
         )
         await self._control.tasks.create(
             pending_source_task(request).model_copy(
-                update={"summary": {"submission_state": "executor"}}
+                update={"summary": {SUBMISSION_STATE_KEY: SubmissionState.EXECUTOR.value}}
             )
         )
         await self._control.tasks.transition(

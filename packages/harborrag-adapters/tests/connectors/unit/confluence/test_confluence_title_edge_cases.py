@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import unquote_plus, urlsplit
 
 import pytest
 from confluence_test_helpers import CLOUD_BASE, DC_BASE
 
 from harborrag_adapters.connectors.confluence import ConfluenceDeploymentType
-from harborrag_adapters.connectors.confluence.mappers import display_url
+from harborrag_adapters.connectors.confluence.mappers import build_source_record
 from harborrag_adapters.connectors.confluence.normalization import (
     ConfluencePageInput,
     ConfluencePageNormalizer,
 )
+from harborrag_core.security.citation_links import safe_citation_uri
 
 pytestmark = pytest.mark.unit
 
@@ -35,38 +35,29 @@ def _page_payload(title: str, *, ancestors: list[dict[str, str]]) -> dict[str, A
 
 
 @pytest.mark.parametrize(
-    "title",
+    ("base_url", "deployment", "link"),
     [
-        "Q3 design review",
-        "Q3  design review",
-        f"Q3{NBSP}design{NNBSP}review",
-        "C++ guide",
-        "Pros + cons",
-        "50% done",
-        "a/b test",
+        (DC_BASE, ConfluenceDeploymentType.DATACENTER, "pages/viewpage.action?pageId=123"),
+        (CLOUD_BASE, ConfluenceDeploymentType.CLOUD, "spaces/ENG/pages/123"),
     ],
+    ids=["datacenter", "cloud"],
 )
-def test_display_url_datacenter_title_round_trips_through_unquote_plus(title: str) -> None:
-    """A Data Center URL path segment decodes back to the exact page title."""
-    url = display_url(DC_BASE, ConfluenceDeploymentType.DATACENTER, "ENG", "1", title)
+@pytest.mark.parametrize(
+    "title", ["Q3 design review", "CI/CD guide", "What's new? #12", "C++; 50%"]
+)
+def test_a_page_link_names_the_page_by_id_whatever_its_title(
+    base_url: str, deployment: ConfluenceDeploymentType, link: str, title: str
+) -> None:
+    """Data Center makes no title link for a title with a slash, so neither does this."""
+    record = build_source_record(
+        _page_payload(title, ancestors=[]),
+        base_url=base_url,
+        deployment_type=deployment,
+        default_space_key="ENG",
+    )
 
-    path = urlsplit(url).path
-    assert path.startswith("/display/ENG/")
-    assert unquote_plus(path.removeprefix("/display/ENG/")) == title
-
-
-def test_display_url_datacenter_plus_in_title_is_percent_encoded() -> None:
-    """A plus sign in a title is encoded as %2B, not left as an encoded space."""
-    url = display_url(DC_BASE, ConfluenceDeploymentType.DATACENTER, "ENG", "1", "C++ guide")
-
-    assert url == f"{DC_BASE}/display/ENG/C%2B%2B+guide"
-
-
-def test_display_url_cloud_ignores_title() -> None:
-    """Cloud URLs use the content ID and never the title."""
-    url = display_url(CLOUD_BASE, ConfluenceDeploymentType.CLOUD, "ENG", "1", "C++ guide")
-
-    assert url == f"{CLOUD_BASE}/spaces/ENG/pages/1"
+    assert record.metadata["url"] == f"{base_url}/{link}"
+    assert safe_citation_uri(f"{base_url}/{link}#attachment-9") == f"{base_url}/{link}"
 
 
 @pytest.mark.parametrize("title", [NBSP, f"{NBSP}{NNBSP} ", ""])

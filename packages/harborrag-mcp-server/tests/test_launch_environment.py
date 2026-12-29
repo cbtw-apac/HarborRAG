@@ -22,6 +22,15 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.unit
 
+_OWNER_ONLY = (
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "MINIO_ROOT_USER",
+    "MINIO_ROOT_PASSWORD",
+    "HARBORRAG_SECRETS_ENCRYPTION_KEY",
+    "HARBORRAG_SECRETS_ENCRYPTION_KEY_FILE",
+)
+
 
 def _checkout(root: Path) -> None:
     """Write a checkout with owner, read-only and model values, and an MCP file."""
@@ -208,6 +217,76 @@ def test_access_db_line_in_the_mcp_file_is_interpolated(
     load_launch_environment(checkout_root=tmp_path, environ=environment)
 
     assert environment["HARBORRAG_ACCESS_DB_URL"] == expected
+
+
+@pytest.mark.parametrize("from_checkout", [True, False])
+def test_owner_credentials_and_the_secrets_key_never_reach_the_server(
+    tmp_path: Path, *, from_checkout: bool
+) -> None:
+    """No env file hands the owner's values over, as the checkout's file or an extra one.
+
+    Mutant killed: only the checkout's own database file filtered, so the same file given
+    with ``--env-file`` puts the owner's credentials in the server's environment.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text()
+        + "HARBORRAG_SECRETS_ENCRYPTION_KEY=stack-key\n"
+        + "HARBORRAG_SECRETS_ENCRYPTION_KEY_FILE=/run/secrets/stack-key\n",
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(
+        checkout_root=tmp_path if from_checkout else None,
+        env_files=[] if from_checkout else [database],
+        environ=environment,
+    )
+
+    assert environment["POSTGRES_DB"] == "harbor"
+    assert [name for name in _OWNER_ONLY if name in environment] == []
+    assert [
+        name
+        for name, value in environment.items()
+        if any(secret in value for secret in ("owner-secret", "object-root", "stack-key"))
+    ] == []
+
+
+def test_an_env_files_own_login_fills_in_its_control_db_line(tmp_path: Path) -> None:
+    """A database URL takes the login its own file names, and only the URL is copied.
+
+    The checkout's database file names the owner too, and that one is never used.
+    Mutants killed: the login dropped before the URL is resolved, which refuses the start;
+    and the login copied into the environment beside the URL.
+    """
+    _checkout(tmp_path)
+    mcp = tmp_path / "env/.env.mcp"
+    mcp.write_text(
+        mcp.read_text()
+        + "POSTGRES_USER=own-login\nPOSTGRES_PASSWORD=own-secret\n"
+        + 'HARBORRAG_CONTROL_DB_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}'
+        '@127.0.0.1:5432/${POSTGRES_DB}"\n',
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_CONTROL_DB_URL"] == (
+        "postgresql+asyncpg://own-login:own-secret@127.0.0.1:5432/harbor"
+    )
+    assert [name for name in _OWNER_ONLY if name in environment] == []
+
+
+def test_launch_leaves_the_callers_own_environment_alone(tmp_path: Path) -> None:
+    """A secrets key the caller exported stays, because only env files are filtered."""
+    _checkout(tmp_path)
+    environment = {"HARBORRAG_SECRETS_ENCRYPTION_KEY": "process-key"}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_SECRETS_ENCRYPTION_KEY"] == "process-key"
 
 
 def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Path) -> None:

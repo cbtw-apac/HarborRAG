@@ -41,17 +41,22 @@ env_line_start() {
     printf '%s%s%s' '^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}' "$1" '[[:space:]]*='
 }
 
-# The last NAME=value of an env file, read the way Compose reads it: without a trailing
-# comment, outer whitespace (a carriage return included) or surrounding quotes. Empty when
-# unset.
+# The last NAME=value of an env file, read the way Compose reads it and never evaluated:
+# without a trailing comment, outer whitespace (a carriage return included) or surrounding
+# quotes. A quoted value is matched first, so a space and '#' inside a folder name stay part
+# of it. Empty when unset.
 env_file_value() {
     local value
+    local double_quoted='^[[:blank:]]*"([^"]*)"[[:space:]]*(#.*)?$'
+    local single_quoted="^[[:blank:]]*'([^']*)'[[:space:]]*(#.*)?$"
     value="$(sed -n "s/$(env_line_start "$2")//p" "${ROOT_DIR}/$1" | tail -n 1)"
-    value="${value%%[[:space:]]#*}"
-    value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    value="${value#[\"\']}"
-    value="${value%[\"\']}"
+    if [[ "${value}" =~ ${double_quoted} || "${value}" =~ ${single_quoted} ]]; then
+        value="${BASH_REMATCH[1]}"
+    else
+        value="${value%%[[:space:]]#*}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+    fi
     printf '%s\n' "${value}"
 }
 

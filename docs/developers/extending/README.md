@@ -40,15 +40,19 @@ reported through `skipped` rather than silently omitted.
 Register one `ConnectorProviderDefinition` holding the connector class, typed config factory,
 aliases, constructor dependency names, config path fields and default document kind. Runtime
 configuration and construction derive their behaviour from this definition; do not add
-parallel provider-name switches. A connector that opens HTTP sessions lists
-`"destination_policy": "destination_policy"` among its constructor dependencies, takes an
-optional `destination_policy: DestinationPolicy | None = None` argument and creates every
-session with `guarded_session(destination_policy or DestinationPolicy())`:
+parallel provider-name switches. To run it from a stored connection, also add a source type in
+`harborrag_runtime/config/connectors/models/` to `source_types` in `registry.py`, and its name
+to `SourceTypeName` in `harborrag_app/operations/schemas/connections.py`. A connector that
+opens HTTP sessions lists `"destination_policy": "destination_policy"` among its constructor
+dependencies, takes an optional `destination_policy: DestinationPolicy | None = None` argument
+and creates every session with `guarded_session`, passing the policy and the connector's name:
 
 ```python
 from harborrag_adapters.connectors.policies.network import DestinationPolicy, guarded_session
 
-self.session = guarded_session(destination_policy or DestinationPolicy())
+self.session = guarded_session(
+    destination_policy or DestinationPolicy(), connector="example"
+)
 ```
 
 The runtime builds the policy once from the environment. A connector built without one gets
@@ -169,8 +173,9 @@ requested from a provider that lacks it. A registration cannot reuse a built-in 
 already registered name.
 
 S3, Qdrant and FalkorDB remain the defaults. For local object storage, select `filesystem` and
-set `HARBORRAG_OBJECT_STORE_ROOT`; `memory` is useful in tests. A provider plugin must be
-importable in every API and worker process that composes its storage resources.
+set `HARBORRAG_OBJECT_STORE_ROOT`; `memory` is useful in tests. The shipped API, worker and
+MCP server do not discover plugins, so a process that uses your provider needs an entry point
+of your own that calls `discover_runtime_plugins()` before it composes the service.
 
 ## Engine stages
 

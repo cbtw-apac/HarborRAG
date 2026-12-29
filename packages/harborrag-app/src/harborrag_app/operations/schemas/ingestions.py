@@ -45,6 +45,7 @@ class IngestionDocumentItem(ApiModel):
     """One document of an ingestion and its outcome."""
 
     document_ref: VerbatimText
+    title: str | None = None
     document_id: str
     status: Literal["succeeded", "skipped", "failed"]
     stage: Literal["capture", "interpret", "commit", "derive", "publish"]
@@ -77,6 +78,7 @@ class FailureOut(ApiModel):
     ingestion_id: str
     connection_ref: str
     document_ref: VerbatimText
+    title: str | None = None
     stage: FailureStage
     error_category: str
     message: str

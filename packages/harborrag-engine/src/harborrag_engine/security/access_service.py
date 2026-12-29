@@ -424,6 +424,34 @@ class AccessService:
             if document.active_version_id is not None and in_scope(scope, document.labels)
         )
 
+    async def documents_in_scope(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return which of the documents lie inside ``scope``, published or retired.
+
+        Only for deciding whether a document's ID and source link may be shown, such as an
+        attachment's parent that was retired before it. Releasing content takes
+        ``final_check`` or ``readable_documents``, which also need an ACTIVE version. Makes
+        one lookup, and none when no document is named.
+
+        Args:
+            scope: Everything the caller may read, from a ``CallerAccess`` taken fresh from
+                ``context_for_key`` for this request.
+            document_ids: Documents to look up.
+
+        Returns:
+            The ones among ``document_ids`` the store knows inside ``scope``.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        facts = await self._reader.document_facts(document_ids)
+        return frozenset(
+            document_id
+            for document_id, document in facts.items()
+            if in_scope(scope, document.labels)
+        )
+
     def forget_key(self, key_id: ApiKeyId) -> None:
         """Drop every cached context of a key, for example after it is revoked here.
 

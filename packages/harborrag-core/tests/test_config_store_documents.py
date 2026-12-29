@@ -122,3 +122,27 @@ def test_plan_import_prune_skips_stored_reindex_key() -> None:
 
     assert [(change.key, change.to_value) for change in plan.changes] == [(KEY, None)]
     assert plan.skipped == (SkippedSetting("tenant", "models.embedding", "reindex_required"),)
+
+
+def test_retired_overrides_are_inert_across_export_import_and_drift() -> None:
+    retired = {
+        "parsing.pdf_parser": "docling",
+        "parsing.ocr.enabled": False,
+        "parsing.ocr.languages": ["vi"],
+        "capture.max_pdf_pages": 10,
+    }
+    snapshot = SettingsSnapshot(
+        "acme", 7, {"tenant": {KEY: 512, **retired}, "project:demo": retired}
+    )
+    exported = export_document(snapshot, None)
+    assert exported.levels == {"tenant": {KEY: 512}}
+    assert plan_import(REGISTRY, snapshot, exported, prune=True).empty
+    legacy = _document(tenant={KEY: 512, **retired})
+    plan = plan_import(REGISTRY, snapshot, legacy, prune=True)
+    assert plan.empty
+    assert plan.skipped == tuple(
+        SkippedSetting("tenant", key, "retired") for key in sorted(retired)
+    )
+    assert drift_keys(REGISTRY, snapshot, legacy) == drift_keys(REGISTRY, snapshot, exported) == ()
+    with pytest.raises(HarborValidationError):
+        plan_import(REGISTRY, snapshot, _document(tenant={"parsing.typo": True}), prune=False)

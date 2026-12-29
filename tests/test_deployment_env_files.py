@@ -1,7 +1,7 @@
 """How the deployment scripts read an env file, compared with how the CLI reads it.
 
 The shell functions are sourced on their own. ``dev.sh`` runs its command dispatch when it
-is sourced, so only the text of its function is taken.
+is sourced, so only the text of its functions is taken.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 DEV_CHECKS = ROOT / "scripts/deployment/common/dev-checks.sh"
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
-SOURCE_DIR_FUNCTION = "resolve_local_source_dir"
+SOURCE_DIR_FUNCTIONS = ("disable_local_source_mount", "resolve_local_source_dir")
 
 
 def _run(checkout: Path, script: str) -> str:
@@ -34,20 +34,25 @@ def _run(checkout: Path, script: str) -> str:
     return done.stdout
 
 
-def _mounted_folder(checkout: Path) -> Path:
-    """Return the folder ``dev.sh`` mounts into the workers for ``checkout``."""
+def _shell_function(name: str) -> str:
+    """Return the text of one of ``dev.sh``'s functions."""
     function = re.search(
-        rf"^{SOURCE_DIR_FUNCTION}\(\) \{{$.*?^\}}$",
-        DEV_SCRIPT.read_text(encoding="utf-8"),
-        re.M | re.S,
+        rf"^{name}\(\) \{{$.*?^\}}$", DEV_SCRIPT.read_text(encoding="utf-8"), re.M | re.S
     )
     assert function is not None
+    return function.group()
+
+
+def _source_mount(checkout: Path) -> tuple[Path, str]:
+    """Return the folder ``dev.sh`` mounts for ``checkout``, and its name below ``/data``."""
+    functions = "\n".join(map(_shell_function, SOURCE_DIR_FUNCTIONS))
     printed = _run(
         checkout,
-        f"CONNECTOR_ENV_FILE=env/.env.connector\n{function.group()}\n{SOURCE_DIR_FUNCTION}\n"
-        'printf %s "${HARBORRAG_LOCAL_SOURCE_DIR}"',
+        f"CONNECTOR_ENV_FILE=env/.env.connector\n{functions}\n{SOURCE_DIR_FUNCTIONS[-1]}\n"
+        'printf "%s\\n%s" "${HARBORRAG_LOCAL_SOURCE_DIR}" "${HARBORRAG_LOCAL_SOURCE_NAME}"',
     )
-    return Path(printed)
+    folder, name = printed.split("\n")
+    return Path(folder), name
 
 
 @pytest.fixture
@@ -71,9 +76,6 @@ def env_file(tmp_path: Path) -> Path:
         pytest.param(
             "LOCAL_SOURCE_PATH=docs\nexport LOCAL_SOURCE_PATH=corpus\n", "corpus", id="last-wins"
         ),
-        pytest.param("# LOCAL_SOURCE_PATH=corpus\n", "docs", id="commented-out"),
-        pytest.param("OTHER_LOCAL_SOURCE_PATH=corpus\n", "docs", id="another-name"),
-        pytest.param("export LOCAL_SOURCE_PATH=\n", "docs", id="blank"),
     ],
 )
 def test_dev_script_and_cli_read_one_local_source_folder(
@@ -81,14 +83,34 @@ def test_dev_script_and_cli_read_one_local_source_folder(
 ) -> None:
     """The CLI writes the canary files into the folder the script mounts into the workers.
 
-    Mutants killed: the script reading only ``NAME=value``, so it mounts ``docs`` while the
-    CLI writes elsewhere; and quotes, comments or trailing spaces kept in the folder's name.
+    Mutants killed: the script reading only ``NAME=value``, so it mounts nothing while the
+    CLI writes the files; and quotes, comments or trailing spaces kept in the folder's name.
     """
     env_file.write_bytes(lines.encode())
     checkout = env_file.parents[1]
 
-    assert _mounted_folder(checkout) == checkout / folder
+    assert _source_mount(checkout) == (checkout / folder, "sources")
     assert checkout_local_source_dir(checkout, {}) == checkout / folder
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        pytest.param("# LOCAL_SOURCE_PATH=corpus\n", id="commented-out"),
+        pytest.param("OTHER_LOCAL_SOURCE_PATH=corpus\n", id="another-name"),
+        pytest.param("export LOCAL_SOURCE_PATH=\n", id="blank"),
+    ],
+)
+def test_dev_script_mounts_nothing_when_no_folder_is_named(env_file: Path, lines: str) -> None:
+    """Without a folder the workers get no ``/data/sources``, even beside a real ``docs``.
+
+    Mutants killed: ``docs`` mounted when nothing names a folder; and a commented-out line
+    or a longer name read as the setting.
+    """
+    env_file.write_text(lines, encoding="utf-8")
+    checkout = env_file.parents[1]
+
+    assert _source_mount(checkout) == (checkout / "config", "local-source-missing")
 
 
 @pytest.mark.parametrize(

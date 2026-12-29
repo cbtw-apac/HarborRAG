@@ -194,14 +194,15 @@ def _refusing_mkstemp(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
 
 
 def _checkout(root: Path, api_env: str | None = None) -> Path:
-    """Make ``root`` a repo checkout with a ``docs`` folder and an optional env file."""
+    """Make ``root`` a repo checkout that mounts ``docs``, with an optional API env file."""
     (root / "config" / "sources").mkdir(parents=True)
     (root / "config" / "sources" / "connectors.yaml").write_text(
         "version: 1\nconnectors: {}\n", encoding="utf-8"
     )
     (root / "docs").mkdir(exist_ok=True)
+    (root / "env").mkdir(exist_ok=True)
+    (root / "env" / ".env.connector").write_text("LOCAL_SOURCE_PATH=./docs\n", encoding="utf-8")
     if api_env is not None:
-        (root / "env").mkdir()
         (root / "env" / ".env.api").write_text(api_env, encoding="utf-8")
     return root
 
@@ -410,23 +411,28 @@ def test_canary_reset_needs_the_worker_source_root(
     assert (reset.calls, served.opened) == ([], 0)
 
 
+@pytest.mark.parametrize(
+    ("folder", "told"),
+    [("./missing", "missing is not a folder"), ("", "not set in env/.env.connector")],
+    ids=["missing", "blank"],
+)
 def test_canary_reset_needs_the_mounted_source_folder(
-    reset: _Reset, served: _Served, cli_project: Path, capsys: pytest.CaptureFixture[str]
+    served: _Served, cli_project: Path, capsys: pytest.CaptureFixture[str], folder: str, told: str
 ) -> None:
-    """A missing source folder exits 2 naming ``LOCAL_SOURCE_PATH`` and the path.
+    """Without a folder that ``dev.sh`` mounts, the reset exits 2 and says what to set.
 
-    Mutant killed: the folder not checked, so the reset writes where no worker reads.
+    Mutants killed: the folder not checked, so the reset writes where no worker reads; a
+    blank value read as ``docs``, which ``dev.sh`` does not mount.
     """
-    (cli_project / "env").mkdir()
     (cli_project / "env" / ".env.connector").write_text(
-        "LOCAL_SOURCE_PATH=./missing\n", encoding="utf-8"
+        f"LOCAL_SOURCE_PATH={folder}\n", encoding="utf-8"
     )
 
     code, _, err = _run(capsys, "--yes")
 
     assert code == 2
-    assert "LOCAL_SOURCE_PATH" in err and "missing" in err
-    assert (reset.calls, served.opened) == ([], 0)
+    assert "LOCAL_SOURCE_PATH" in err and told in " ".join(err.split())
+    assert served.opened == 0
 
 
 @pytest.mark.parametrize("problem", ["directory", "world-writable"])

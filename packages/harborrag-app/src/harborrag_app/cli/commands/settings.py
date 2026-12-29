@@ -47,7 +47,7 @@ def parse_setting(argument: str) -> tuple[str, object]:
     """Split ``KEY=VALUE`` at the first ``=``; the value is JSON when it parses, else text.
 
     Args:
-        argument: For example ``chunking.max_tokens=384``, ``parsing.pdf_parser=liteparse`` or
+        argument: For example ``chunking.max_tokens=384``, ``capture.max_document_mb=10`` or
             ``retrieval.top_k=null``, which removes the override.
 
     Returns:

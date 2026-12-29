@@ -445,6 +445,11 @@ def _host_root(root: Path) -> Path:
         folder = checkout_local_source_dir(root, os.environ)
     except ValueError as error:
         raise typer.BadParameter(str(error), param_hint=LOCAL_SOURCE_PATH) from None
+    if folder is None:
+        raise typer.BadParameter(
+            "not set in env/.env.connector; set it to the folder scripts/deployment/dev.sh mounts",
+            param_hint=LOCAL_SOURCE_PATH,
+        )
     if not folder.is_dir():
         raise typer.BadParameter(
             f"{folder} is not a folder; set {LOCAL_SOURCE_PATH} in env/.env.connector to the "

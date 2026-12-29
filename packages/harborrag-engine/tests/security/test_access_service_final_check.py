@@ -268,6 +268,29 @@ async def test_readable_documents_are_known_active_and_in_scope(store: InMemoryA
 
 
 @pytest.mark.asyncio
+async def test_documents_in_scope_keep_a_retired_one_and_drop_a_foreign_one(
+    store: InMemoryAccessStore,
+) -> None:
+    """Only the labels decide here: a retired document in scope counts, a foreign one never.
+
+    Mutants killed: the ACTIVE version required, which hides a retired page from its own
+    attachments; the labels not checked; an unknown document counted; an outage read as
+    "none in scope".
+    """
+    scope = await _scope(store, "hr.user")
+    retired = replace(store.document("employees", "note-2.md"), active_version_id=None)
+    foreign = store.document("tech", "canary.md")
+    store.put_document(retired)
+    asked = {retired.document_id, foreign.document_id, DocumentId("doc_missing")}
+
+    assert await _service(store).documents_in_scope(scope, asked) == {retired.document_id}
+
+    store.fail = True
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await _service(store).documents_in_scope(scope, asked)
+
+
+@pytest.mark.asyncio
 async def test_readable_documents_store_unavailable_raises_unless_none_is_asked_about(
     store: InMemoryAccessStore,
 ) -> None:

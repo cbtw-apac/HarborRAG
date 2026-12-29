@@ -88,6 +88,7 @@ def test_release_docs_wait_for_the_verified_package_to_publish() -> None:
     triggers = _workflow("docs-dispatch.yml")[True]
     assert set(triggers) == {"push", "workflow_dispatch", "workflow_call"}
     caller = _workflow("publish.yml")["jobs"]["release-docs"]
+    assert set(caller["secrets"]) == set(triggers["workflow_call"]["secrets"])
     assert caller["uses"] == "./.github/workflows/docs-dispatch.yml"
     assert "publish-package" in caller["needs"]
     assert caller["if"] == "needs.determine-package.outputs.package == 'harborrag'"

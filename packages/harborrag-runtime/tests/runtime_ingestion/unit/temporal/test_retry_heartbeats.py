@@ -110,7 +110,10 @@ class _Observability:
 
 @pytest.mark.asyncio
 async def test_the_retry_activity_heartbeats_while_it_releases_the_document() -> None:
-    sources = SimpleNamespace(retry_one=_published)
+    sources = SimpleNamespace(
+        retry_one=_published,
+        require_expected_processing=lambda *args, **kwargs: None,
+    )
     runtime = SimpleNamespace(sources=sources, source_plans=None)
     activities = IngestionActivities(cast(Any, runtime))
     activities._observability = cast(Any, _Observability())
@@ -132,7 +135,11 @@ async def test_the_retry_activity_heartbeats_while_it_releases_the_document() ->
 
 async def _planned(request: object) -> object:
     del request
-    return SimpleNamespace(request=SimpleNamespace(configuration_fingerprint="config-v1"))
+    return SimpleNamespace(
+        request=SimpleNamespace(
+            configuration_fingerprint="config-v1", processing=None, run_settings=None
+        )
+    )
 
 
 async def _published(**kwargs: object) -> DocumentIngestionOutcome:

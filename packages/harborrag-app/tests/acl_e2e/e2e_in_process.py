@@ -63,8 +63,11 @@ METRICS_SCRAPE_TOKEN = secrets.token_urlsafe(32)
 """The in-process app's scrape token, made at import and never printed."""
 UNLIMITED_RATE = 10_000
 """A rate no in-process run reaches, per second or per minute; one test lowers it."""
-CHAT_ANSWER = "[1] [2] [3]"
-"""What the chat model double answers, citing the first three passages."""
+CHAT_ANSWER = "Three notes [1] [2] [3]"
+"""What the chat model double answers, citing the first three passages.
+
+Without passages the invented markers are dropped and the words are left.
+"""
 REMOVED_VARIABLES = (
     "OPENAI_API_KEY",
     "HARBORRAG_CHAT_API_KEY",

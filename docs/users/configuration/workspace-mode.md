@@ -77,10 +77,11 @@ profile (in `~/.config/harborrag/config.yaml`) is chosen only by `--profile` or
 ### CLI
 
 Pass `--tenant` to every command of a workflow; it is the only tenant scope of a CLI
-command. Connections are stored per tenant and project, so the same name in two tenants is
-two separate connections. Connections imported from `config/sources/connectors.yaml` exist
-only in the import tenant, under project `default`: starting `default/harborrag-workspace`
-with `--tenant tenant-1` answers `422 reference_not_found`.
+command. Connections are stored per tenant and project. Project IDs are unique across
+tenants: one that another tenant uses answers `409 already_exists`, so give each tenant its
+own. Connections imported from `config/sources/connectors.yaml` exist only in the import
+tenant: starting `default/harborrag-workspace` with `--tenant tenant-1` answers
+`422 reference_not_found`.
 
 To ingest for another tenant, create its own project and connection. From a repository
 checkout these writes refuse the local SQLite control database until
@@ -91,9 +92,9 @@ The first write into an empty tenant asks before it creates the tenant; answer `
 [Manage projects and connections](../cli-reference/README.md#manage-projects-and-connections).
 
 ```bash
-harborrag projects create demo --project-name Demo --tenant tenant-1
-harborrag connections create demo/handbook -f handbook.yaml --tenant tenant-1
-harborrag ingestions start demo/handbook --wait --tenant tenant-1
+harborrag projects create tenant-1-demo --project-name Demo --tenant tenant-1
+harborrag connections create tenant-1-demo/handbook -f handbook.yaml --tenant tenant-1
+harborrag ingestions start tenant-1-demo/handbook --wait --tenant tenant-1
 harborrag chat "Summarize the deployment requirements." --tenant tenant-1 -o json
 ```
 
@@ -115,7 +116,13 @@ form as the CLI's connection ref:
 ```python
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext, AccessScope
-from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
+from harborrag_runtime.sdk import (
+    ExecutionMode,
+    HarborRAG,
+    HarborRAGConfig,
+    IngestionRequest,
+    RetrievalRequest,
+)
 
 tenant = TenantId("tenant-1")
 access = AccessContext(
@@ -123,8 +130,11 @@ access = AccessContext(
 )
 
 async def index_and_search() -> None:
-    async with HarborRAG(HarborRAGConfig()) as harbor:
-        await harbor.ingestion.run(IngestionRequest(access=access, connector_name="demo/handbook"))
+    config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
+    async with HarborRAG(config) as harbor:
+        await harbor.ingestion.run(
+            IngestionRequest(access=access, connector_name="tenant-1-demo/handbook")
+        )
         response = await harbor.retrieval.search(
             RetrievalRequest(access=access, query="deployment requirements", top_k=5)
         )

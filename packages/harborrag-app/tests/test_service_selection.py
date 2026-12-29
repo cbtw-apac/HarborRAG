@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_runtime.application.composition.selection import select_app_service
 from harborrag_runtime.application.composition.service import AppService
 from harborrag_runtime.config import ParserConfigurationError
+from harborrag_runtime.ingestion.profiles import build_processing_profile
 
 _SELECTION_LOGGER = "harborrag.runtime.application.composition.selection"
 
@@ -158,3 +160,18 @@ def test_api_startup_invalid_parser_catalog_is_rejected(
 
     message = str(error.value)
     assert [name for name in named_in_error if name not in message] == []
+
+
+@pytest.mark.blackbox
+def test_api_pins_the_catalog_before_first_ingestion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Keep the catalog checked by API startup even if its file changes before submission."""
+    catalog = "version: 1\nparsers: {pdf: {parser: pdf}}\n"
+    _use_parser_catalog(monkeypatch, tmp_path, catalog)
+    service, _ = select_app_service()
+    assert isinstance(service, AppService)
+    path = tmp_path / "parsers.yaml"
+    expected = "parser-" + sha256(path.read_bytes()).hexdigest()[:16]
+    path.write_text(catalog + "# updated\n", encoding="utf-8")
+    assert build_processing_profile(service._settings).parser_profile == expected

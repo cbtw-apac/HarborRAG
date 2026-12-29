@@ -201,6 +201,30 @@ def test_table_columns_come_from_every_row_not_only_the_first(
     assert _JIRA in out
 
 
+def test_a_title_cannot_send_escape_codes_to_the_terminal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    render("list_failures", {"items": [{"title": "a\x1b]0;x\x07\x1b[31m\x9b1mb.pdf"}]})
+
+    output = capsys.readouterr().out
+    assert "a]0;x[31m1mb.pdf" in output
+    assert not {"\x1b", "\x07", "\x9b"} & set(output)
+
+
+def test_a_secret_suffix_cannot_send_escape_codes_to_the_terminal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    render("get_connection", {"token": {"set": True, "last4": "\x1b[1m"}})
+
+    assert capsys.readouterr().out.strip().endswith("token: set ****[1m")
+
+
+def test_a_chat_answer_keeps_its_line_breaks(capsys: pytest.CaptureFixture[str]) -> None:
+    render("create_chat_completion", {"answer": "First line.\n\n- second\x1b[31m"})
+
+    assert capsys.readouterr().out == "First line.\n\n- second[31m\n"
+
+
 def test_a_page_without_known_columns_prints_its_tree(capsys: pytest.CaptureFixture[str]) -> None:
     render("list_failures", {"items": [{"document_ref": "DEMO-1"}], "next_cursor": None})
     out = capsys.readouterr().out

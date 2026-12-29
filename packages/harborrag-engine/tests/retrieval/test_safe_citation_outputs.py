@@ -109,6 +109,7 @@ def _resources() -> SimpleNamespace:
         snapshots=artifacts,
         chunks=artifacts,
         object_store_hosts=STORAGE_HOSTS,
+        document_refs=None,
     )
 
 
@@ -136,6 +137,7 @@ async def _evidence_read() -> object:
     reader = ImmutableEvidenceReader(_resources())  # type: ignore[arg-type]  # structural double
     request = EvidenceReadRequest(ACCESS, (EvidenceReadSelector("chunk-1"),))
     (item,) = await reader.read(request, CONTEXT)
+    assert item.document is not None and item.document.url is None
     return item.citation_locator
 
 

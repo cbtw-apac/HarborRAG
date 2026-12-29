@@ -74,7 +74,7 @@ SESSIONS_PATH = "/v1/chat/sessions"
 CHAT_PATH = "/v1/chat/completions"
 QUESTION = "Which notes does each source hold?"
 """A question that names no canary, because the listing shows it whatever the grants."""
-CITE_EVERY_PASSAGE = " ".join(f"[{n}]" for n in range(1, 7))
+CITE_EVERY_PASSAGE = "Every note: " + " ".join(f"[{n}]" for n in range(1, 7))
 """An answer of the fake chat model that cites each of the six passages hr.user reads."""
 EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
 RECRUITING_CANARY = "CANARY-RECRUITING"

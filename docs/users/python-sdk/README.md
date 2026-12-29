@@ -2,7 +2,7 @@
 
 Ingest sources, retrieve passages and chat from your own Python code. `HarborRAG` is an async context manager that exposes service facades over
 one configured runtime: `ingestion`, `retrieval`, `graph` and `chat`, plus `knowledge`
-for evidence and document reads and `memory` for conversation context.
+for evidence and document reads.
 
 ## Before you start
 

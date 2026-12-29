@@ -224,7 +224,7 @@ async def test_leak_matrix(target: E2eTarget, operation: str, variant: str, colu
 
 @pytest.mark.parametrize("column", COLUMNS)
 async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: Column) -> None:
-    """Detect foreign text in an SSE delta even when the final citations are correct."""
+    """Detect foreign text or sources in any SSE event even when the final citations are correct."""
     cell = ("create_chat_completion", "in_scope")
     request = MATRIX_REQUESTS[cell[0]][cell[1]]
     assert isinstance(request.body, Mapping)
@@ -244,10 +244,23 @@ async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: C
         for line in response.iter_lines()
         if line.startswith("data: ")
     ]
-    assert events == ["response.started", "response.output_text.delta", "response.completed"]
-    started, delta, completed = data
+    started, preview, *_, completed = data
+    assert list(dict.fromkeys(events)) == [
+        "run.started",
+        "retrieval.results",
+        "message.delta",
+        *(["citation"] if completed["citations"] else []),
+        "usage",
+        "run.completed",
+    ]
     assert not document_markers(json.dumps(started))
-    assert delta == {"content": completed["answer"]}
+    deltas = [
+        payload["content"]
+        for name, payload in zip(events, data, strict=True)
+        if name == "message.delta"
+    ]
+    assert "".join(deltas) == completed["answer"]
+    assert_sources(cell, column, preview)
     assert_sources(cell, column, completed)
 
 

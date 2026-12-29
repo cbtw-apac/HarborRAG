@@ -19,15 +19,12 @@ from harborrag_core.contracts.errors import (
     HarborNoIndexedContentError,
     HarborNotFoundError,
     HarborSecurityError,
-    HarborUnavailableError,
     HarborValidationError,
 )
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_core.models.errors import HarborModelError
 from harborrag_core.ports.control_plane import ProjectRepositoryPort
 from harborrag_core.ports.conversation import (
     ConversationHistoryRepository,
-    new_message_id,
 )
 from harborrag_core.ports.usage import ModelUsageRepository
 from harborrag_core.schemas.ids import ProjectId, TenantId
@@ -45,26 +42,23 @@ from harborrag_runtime.memory.locks import SessionLocks
 from harborrag_runtime.memory.messages import AnswerReader, ExchangeRecord, record_exchange
 from harborrag_runtime.memory.projects import require_project
 from harborrag_runtime.memory.titles import conversation_title
-from harborrag_runtime.memory.usage import ModelCall, record_model_usage
 from harborrag_runtime.observability.chat_telemetry import (
     ChatTelemetry,
     ChatTurnStatus,
     shared_chat_telemetry,
 )
 
-from .citations import CitationNumbering
 from .completion import (
     AnswerDelta,
     Completion,
-    CompletionUsage,
     RetrievalFound,
     TurnCompleted,
     TurnEvent,
 )
+from .generation import MODEL_FAILURES, AnswerGeneration
 from .options import ChatExecutionOptions
 from .preparation import (
     ChatTurnResources,
-    PreparedTurn,
     RuntimeProvider,
     TurnScope,
     prepare_turn,
@@ -72,12 +66,10 @@ from .preparation import (
 from .query_scope import ScopeCheck, ScopeHistory, check_query_scope, scope_history
 
 if TYPE_CHECKING:
-    from harborrag_core.models.chat import HarborChatResponse
     from harborrag_core.ports.config_store import ConfigProvider
 
 logger = logging.getLogger("harborrag.runtime.application.chat.service")
 
-_MODEL_FAILURES = (HarborModelError, HarborConnectionError, HarborUnavailableError)
 _CALLER_FAILURES = (
     HarborValidationError,
     HarborNotFoundError,
@@ -120,6 +112,7 @@ class ChatApplicationService:
         catalog: ConnectionCatalog | None = None,
         telemetry: ChatTelemetry | None = None,
     ) -> None:
+        """Bind the runtime ports and session coordination for chat turns."""
         self._resources = ChatTurnResources(
             runtime_provider=runtime_provider,
             settings=settings,
@@ -193,7 +186,12 @@ class ChatApplicationService:
             HarborError: As ``answer`` raises; any other failure is answered as an
                 unavailable chat service.
         """
-        events = self.answer(query, tenant_id=tenant_id, principal_id=principal_id, options=options)
+        events = self.answer(
+            query,
+            tenant_id=tenant_id,
+            principal_id=principal_id,
+            options=replace(options, streaming=False),
+        )
         try:
             async with contextlib.aclosing(events):
                 async for event in events:
@@ -292,36 +290,22 @@ class ChatApplicationService:
             history = await self._scope_history(identity, options, scope.reader)
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
-            refusal = check.refusal if check is not None else None
-            response = (
-                await self._generate(prepared, identity, options) if refusal is None else None
-            )
-            numbering = CitationNumbering(() if response is None else prepared.results)
-            text = numbering.feed(response.text if response is not None else refusal or "")
-            text += numbering.finish()
-            if not text.strip():
-                raise ChatModelUnavailableError("The chat model returned no answer")
-            citation_check = numbering.check()
+            generation = AnswerGeneration(self._resources, prepared, identity, options, check)
+            async with contextlib.aclosing(generation.deltas()) as deltas:
+                async for delta in deltas:
+                    yield delta
+            completion = generation.completion(trace_id)
+            citation_check = generation.numbering.check()
             if citation_check is not None:
                 self._telemetry.record_citation_check(citation_check)
-            yield AnswerDelta(text)
-            calls = [check.response] if check is not None else []
-            if response is not None:
-                calls.append(response)
-            completion = Completion(
-                completion_id=new_message_id(),
-                session_id=identity.session_id,
-                trace_id=trace_id,
-                mode=options.mode,
-                answer=text,
-                citations=numbering.citations(),
-                usage=_usage(options, calls),
-            )
             if validate is not None:
                 validate(completion)
-            answer_tokens = response.usage.completion_tokens if response is not None else None
             await self._remember(
-                query, identity, completion, answer_tokens, scope.reader.fingerprint
+                query,
+                identity,
+                completion,
+                generation.answer_tokens,
+                scope.reader.fingerprint,
             )
             yield TurnCompleted(completion)
 
@@ -440,21 +424,8 @@ class ChatApplicationService:
                 trace_id=options.trace_id,
                 key_id=options.key_id,
             )
-        except _MODEL_FAILURES as exc:
+        except MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
-
-    async def _generate(
-        self, prepared: PreparedTurn, identity: MemoryIdentity, options: ChatExecutionOptions
-    ) -> HarborChatResponse:
-        """Call the answer model and account for the call, whatever it answered."""
-        try:
-            response = await self._resources.runtime().chat.complete(
-                prepared.request, prompt=options.system
-            )
-        except _MODEL_FAILURES as exc:
-            raise ChatModelUnavailableError("The chat model is unavailable") from exc
-        await record_model_usage(self._resources.usage, identity, ModelCall.from_response(response))
-        return response
 
     async def _remember(
         self,
@@ -514,17 +485,4 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
         user_id=identity.user_id,
         project_id=identity.project_id,
         session_id=identity.session_id,
-    )
-
-
-def _usage(options: ChatExecutionOptions, calls: Sequence[HarborChatResponse]) -> CompletionUsage:
-    """Total the tokens and cost of the turn's model calls; ``cost_usd`` is ``None`` when one is unpriced."""
-    costs = [call.estimated_cost_usd for call in calls]
-    return CompletionUsage(
-        mode=options.mode,
-        steps=1,
-        prompt_tokens=sum(call.usage.prompt_tokens for call in calls),
-        completion_tokens=sum(call.usage.completion_tokens for call in calls),
-        reasoning_tokens=sum(call.usage.reasoning_tokens or 0 for call in calls),
-        cost_usd=None if None in costs else sum(cost for cost in costs if cost is not None),
     )

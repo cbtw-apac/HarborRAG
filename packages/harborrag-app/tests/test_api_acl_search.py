@@ -58,8 +58,11 @@ CHAT_PATH = "/v1/chat/completions"
 SESSIONS_PATH = "/v1/chat/sessions"
 CHAT_QUESTION = "CANARY-EMPLOYEES CANARY-TECH CANARY-ARCH"
 """Names a canary every key may not read next to the ones ``eng.user`` may."""
-CITE_THREE = "[1] [2] [3]"
-"""An answer of the fake chat model that cites the first three passages it was given."""
+CITE_THREE = "Three notes [1] [2] [3]"
+"""An answer of the fake chat model that cites the first three passages it was given.
+
+Without passages the invented markers are dropped and the words are left.
+"""
 ALL_CANARIES = frozenset(source.canary for source in CANARY_CORPUS.sources)
 RANDOM_PROJECT = "prj_random"
 """A project ID that no tenant has."""

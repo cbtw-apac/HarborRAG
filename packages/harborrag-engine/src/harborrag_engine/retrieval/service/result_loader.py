@@ -35,6 +35,7 @@ class EvidenceResultLoader:
         embed_client: AsyncHarborEmbedClientProtocol,
         policy: RetrievalPolicy,
     ) -> None:
+        """Bind query embeddings to the index dimensions in the retrieval policy."""
         self._embed = embed_client
         self._policy = policy
 
@@ -93,8 +94,11 @@ class EvidenceResultLoader:
                 failures += 1
                 logger.warning(
                     "Skipping malformed or unreadable retrieval candidate",
-                    extra={"request_id": request_id, "candidate_id": str(candidate.id)},
-                    exc_info=(type(result), result, result.__traceback__),
+                    extra={
+                        "request_id": request_id,
+                        "candidate_id": str(candidate.id),
+                        "error_code": type(result).__name__,
+                    },
                 )
                 continue
             if isinstance(result, BaseException):
@@ -127,6 +131,7 @@ class EvidenceResultLoader:
         metadata: dict[str, object] = {
             "document_id": required_text(payload, "document_id"),
             "document_version_id": required_text(payload, "document_version_id"),
+            "document_kind": optional_text(payload, "document_kind"),
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),

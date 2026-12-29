@@ -18,7 +18,12 @@ from harborrag_core.ingestion import (
     TaskRegistration,
     TaskTrigger,
 )
-from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
+from harborrag_core.ingestion.run_contracts import (
+    PreparedSourceSubmission,
+    RunSettings,
+    SourceSubmission,
+)
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion_contracts import IngestionGateway
 
@@ -28,6 +33,21 @@ type SourceInputBuilder = Callable[
     [RuntimeSettings, SourceSubmission], Awaitable[PreparedSourceSubmission]
 ]
 type TaskIdFactory = Callable[[], str]
+
+
+class ExpectedProcessing(Protocol):
+    """Builds the processing profile a stored run would get now."""
+
+    async def __call__(
+        self,
+        settings: RuntimeSettings,
+        submission: SourceSubmission,
+        *,
+        configuration_fingerprint: str,
+        run_settings: RunSettings | None,
+    ) -> ProcessingProfileInput:
+        """Return the profile for the run's connection revision and pinned settings."""
+        ...
 
 
 class PublicTaskStore(Protocol):
@@ -68,6 +88,19 @@ class PublicTaskStore(Protocol):
 
     async def pending_submissions(self, *, limit: int = 100) -> tuple[IngestionTask, ...]:
         """Return up to ``limit`` tasks whose workflow start was never confirmed."""
+
+    async def fail_if_unsubmitted(
+        self,
+        task_id: str,
+        *,
+        summary: Mapping[str, object],
+    ) -> IngestionTaskState | None:
+        """Fail a PENDING task whose start was never submitted; return its state, atomically."""
+
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Cancel a PENDING task whose start is unconfirmed, even if claimed; return its state."""
 
     async def claim_submission(self, task_id: str) -> str | None:
         """Claim a pending task for a start attempt; ``None`` when owned or already started."""
