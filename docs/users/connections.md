@@ -441,8 +441,11 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
-`error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
+`error_category`, `error_message`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
+
+`error_message` explains a run that stopped on a blocked address (`destination_blocked`): it
+names the host and `HARBORRAG_CONNECTOR_ALLOWED_HOSTS`. It is `null` for every other failure.
 
 When a run is still active, this read checks its workflow. If it was terminated in
 Temporal, the run is recorded as `cancelled` with `finished_at` set. If it is paused in

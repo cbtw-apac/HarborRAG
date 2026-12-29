@@ -22,7 +22,7 @@ For all arguments and flags, see the [CLI command reference](commands.md) or run
 
 The CLI is a second way to call the operations behind the HTTP API. A command takes the
 same input as its route, runs the same validation, tenant and role checks, prints the
-same JSON and fails with the same error codes. In 2.0.0 the CLI runs in **local mode**:
+same JSON and fails with the same error codes. In 2.0.1 the CLI runs in **local mode**:
 it calls the operations in its own process, against the control database, Temporal and
 the stores the checkout's environment names, so it needs no running API.
 
@@ -117,7 +117,7 @@ uv run harborrag --version
 ```
 
 ```text
-harborrag 2.0.0
+harborrag 2.0.1
 ```
 
 `--version` reads no project, environment file or database, so it works from any
@@ -434,7 +434,7 @@ uv run harborrag ingestions start default/harborrag-workspace --wait
 `start` submits the run to Temporal and prints it, as `POST /v1/admin/ingestions`
 answers. `--mode force` re-reads and re-processes everything, and `--updated-after` takes
 a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`. `--item-refs` answers
-`501 not_supported` in 2.0.0. A second start while a run is going fails with
+`501 not_supported` in 2.0.1. A second start while a run is going fails with
 `409 already_running`, exit 4.
 
 An unknown project or connection is `422 reference_not_found`, exit 2, as over HTTP.

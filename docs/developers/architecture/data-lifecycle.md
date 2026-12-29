@@ -136,7 +136,7 @@ changes the authority model above.
   request sets `rerank=True`; the MCP `vector_search` tool does not. See [Rerank chat
   retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
-- Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
+- Connectors do not synchronize permission snapshots, and 2.0.1 has no command, route or
   tool that imports them (the runtime function `import_permissions` in
   `harborrag_runtime/topology/security_operations.py` has no operator entry point); a tenant
   whose corpus is deliberately shared uses `tenant_shared` instead. See

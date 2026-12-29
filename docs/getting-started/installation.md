@@ -109,8 +109,8 @@ The PyPI packages are for using HarborRAG as a Python library, through the
 [Python SDK](../users/python-sdk/README.md). The operator CLI, `harborrag`, runs from a
 repository checkout, as in the [Quick Start](quick-start.md).
 
-These instructions describe 2.0.0. If your installed version is 2.0.0a2, review the
-[upgrade checklist](../users/upgrading/2.0.0.md) before changing versions.
+These instructions describe 2.0.1. If you have an earlier version installed, follow
+[Upgrading](../users/upgrading/README.md) before changing versions.
 
 For the SDK with the clients of the local stack, install the `local` and `postgres` extras.
 Add `temporal` to submit ingestions to the stack's worker:
