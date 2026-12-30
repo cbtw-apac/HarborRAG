@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from harborrag_core.security.api_keys import generate_key
+from harborrag_runtime.config.checkout import STACK_LOCAL_SOURCE_ROOT
 
 from .dev_script_support import DEV_SCRIPT, bootstrap_project, copy_dev_checks
 
@@ -870,7 +871,7 @@ def test_api_and_worker_share_the_container_local_source_root(
 
     environment = document["services"][service]["environment"]
 
-    assert environment["HARBORRAG_LOCAL_SOURCE_ROOT"] == "/data/sources"
+    assert environment["HARBORRAG_LOCAL_SOURCE_ROOT"] == STACK_LOCAL_SOURCE_ROOT == "/data/sources"
 
 
 @pytest.mark.parametrize(

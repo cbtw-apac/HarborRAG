@@ -523,9 +523,12 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
-`error_category`, `triggered_by`, `settings_revision`, `connection_revision`,
-`workflow_id`, `run_id`, `trace_id`, `links` (`temporal`, `grafana`, `langfuse`),
-`created_at`, `finished_at`.
+`error_category`, `error_message`, `triggered_by`, `settings_revision`,
+`connection_revision`, `workflow_id`, `run_id`, `trace_id`, `links` (`temporal`,
+`grafana`, `langfuse`), `created_at`, `finished_at`.
+
+`error_message` explains a run that stopped on a blocked address (`destination_blocked`): it
+names the host and `HARBORRAG_CONNECTOR_ALLOWED_HOSTS`. It is `null` for every other failure.
 
 When a run is still active, this read checks its workflow. If it was terminated in
 Temporal, the run is recorded as `cancelled` with `finished_at` set. If it is paused in
@@ -899,9 +902,15 @@ is set, `source_path` must be an absolute path inside that directory, and a symb
 link out of it is refused too.
 
 - Only `HARBORRAG_LOCAL_SOURCE_ROOT` sets the root. `LOCAL_SOURCE_PATH` does not.
-- Set the same value on the API, the workers and the `harborrag` CLI. The compose files
-  set it for the API and the workers. From a checkout, the CLI reads it from
-  `env/.env.database`.
+- Set the same value on the API and the workers. The compose files do.
+- Leave it unset for the `harborrag` CLI on the host of the Compose stack. The CLI checks
+  `source_path` against its own value, so with a container path such as `/data/sources` it
+  refuses folders on this machine, and with a folder on this machine it refuses the
+  stack's connections. The CLI reads the variable from its environment or, in a checkout,
+  from `env/.env.database`.
+- A connection the stack ingests names the folder as the containers see it, such as
+  `/data/sources`. The CLI also saves a folder that only this machine has, and the worker
+  then refuses to ingest it; see [Troubleshooting](troubleshooting/README.md).
 - `harborrag connections test` and `harborrag ingestions start --inline` look for the
   folder on the machine where the CLI runs, not in the containers.
 - Without a root, the API refuses `local_file` connections with `422` on

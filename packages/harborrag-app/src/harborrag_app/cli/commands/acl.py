@@ -65,6 +65,7 @@ from harborrag_engine.security import MAX_LIFETIME, check_reset_allowed
 from harborrag_runtime.config.checkout import (
     LOCAL_SOURCE_PATH,
     LOCAL_SOURCE_ROOT,
+    STACK_LOCAL_SOURCE_ROOT,
     checkout_local_source_dir,
 )
 
@@ -424,16 +425,13 @@ def _revealed(value: object) -> object:
 
 
 def _worker_root() -> PurePosixPath:
-    """Return the folder the stack's workers read local sources from, as they see it."""
-    value = os.environ.get(LOCAL_SOURCE_ROOT, "").strip()
-    if not value:
-        raise typer.BadParameter(
-            "not set; it is the folder the stack's workers read local sources from, such as "
-            "/data/sources; add it to env/.env.database, as env-example/.env.database.example "
-            "has it",
-            param_hint=LOCAL_SOURCE_ROOT,
-        )
-    root = PurePosixPath(value)
+    """Return the folder the stack's workers read local sources from, as they see it.
+
+    It is the path the Compose files mount, unless ``HARBORRAG_LOCAL_SOURCE_ROOT`` names
+    the root of workers started another way. That value is read unstripped, as the check
+    of a saved connection reads it, so the two never disagree part way through a reset.
+    """
+    root = PurePosixPath(os.environ.get(LOCAL_SOURCE_ROOT) or STACK_LOCAL_SOURCE_ROOT)
     if not root.is_absolute():
         raise typer.BadParameter("must be an absolute path", param_hint=LOCAL_SOURCE_ROOT)
     return root

@@ -70,11 +70,11 @@ covers the API itself. These logical indexes are current:
 | Index | Written by |
 | --- | --- |
 | `evidence` | Ingestion: one point per evidence chunk |
-| `memories` | Long-term memory of earlier releases; 2.0.0 writes none |
+| `memories` | Long-term memory of earlier releases; 2.0.1 writes none |
 | `contextual-v2-<fingerprint>`, `parent-v2-<fingerprint>` | Semantic topology derived vectors, built by the topology runtime |
 | `entity-v2-<fingerprint>` | Searchable source-entity summary cards, written by the ingestion worker when `summarization.enabled` in `config/graph/build.yaml` and `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED` are both on |
 
-2.0.0 has no command, route or tool that previews or deletes the derived-vector and graph
+2.0.1 has no command, route or tool that previews or deletes the derived-vector and graph
 projections of retired topology builds. The runtime functions behind that work live in
 `harborrag_runtime/topology/maintenance.py` and have no operator entry point.
 

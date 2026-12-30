@@ -457,8 +457,8 @@ def deny_creation(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
 def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the CLI in ``cli_project`` with a ``docs`` folder and no user settings.
 
-    The workers' source root is ``/data/sources``, and ``env/.env.connector`` names
-    ``docs`` as ``LOCAL_SOURCE_PATH``. The ``harborrag`` logger prints nothing.
+    No source root is exported, and ``env/.env.connector`` names ``docs`` as
+    ``LOCAL_SOURCE_PATH``. The ``harborrag`` logger prints nothing.
     """
     monkeypatch.chdir(cli_project)
     dsn = "postgresql+asyncpg://u:p@127.0.0.1:1/never"
@@ -474,10 +474,10 @@ def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch)
         "HARBORRAG_OUTPUT",
         "HARBORRAG_PROFILE",
         "HARBORRAG_LOG_LEVEL",
+        "HARBORRAG_LOCAL_SOURCE_ROOT",
         "LOCAL_SOURCE_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(WORKER_ROOT))
     monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
     (cli_project / "docs").mkdir()
     (cli_project / "env").mkdir()

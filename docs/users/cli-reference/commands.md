@@ -58,8 +58,8 @@ These commands call no HTTP operation; where an HTTP route does the same job, th
 | [`harborrag labels backfill`](#harborrag-labels-backfill) | Labels stored points and graph records in place; an operator command |
 | [`harborrag labels verify`](#harborrag-labels-verify) | Checks stored points and graph records carry their labels; writes no label and creates no collection |
 | [`harborrag me`](#harborrag-me) | Shows the local operator the CLI acts as |
-| [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.0 |
-| [`harborrag settings import`](#harborrag-settings-import) | Writes a settings file as one revision; no HTTP route in v2.0.0 |
+| [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.1 |
+| [`harborrag settings import`](#harborrag-settings-import) | Writes a settings file as one revision; no HTTP route in v2.0.1 |
 
 ## HTTP-only operations
 
@@ -498,7 +498,7 @@ harborrag ingestions start [OPTIONS] REF
 | `REF` | text | required | PROJECT_ID/CONNECTION_ID, e.g. engineering/jira-main. |
 | `--mode` | text | `incremental` | incremental reads what changed since the last sync; force re-reads everything. |
 | `--updated-after DATE_TIME` | text |  | Re-read items changed since then, with a UTC offset: 2026-11-01T00:00:00Z. |
-| `--item-refs A,B` | text |  | Only these items, e.g. DEMO-1 (not in v2.0.0). |
+| `--item-refs A,B` | text |  | Only these items, e.g. DEMO-1 (not in v2.0.1). |
 | `--wait` | boolean | `false` | Follow the run; exit 8 when it fails or is cancelled. |
 | `--inline` | boolean | `false` | Run the pipeline in this process without Temporal (development); 409 already_running when the connection has an active run. |
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |

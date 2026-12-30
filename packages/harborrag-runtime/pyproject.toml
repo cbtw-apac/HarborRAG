@@ -1,15 +1,15 @@
 [project]
 name = "harborrag-runtime"
-version = "2.0.0"
+version = "2.0.1"
 description = "Direct and durable production execution for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0",
-    "harborrag-engine==2.0.0",
-    "harborrag-adapters==2.0.0",
+    "harborrag-core==2.0.1",
+    "harborrag-engine==2.0.1",
+    "harborrag-adapters==2.0.1",
     "PyYAML>=6.0.0",
     "pydantic>=2.13,<3",
     "pydantic-settings>=2.2",
@@ -23,14 +23,14 @@ classifiers = [
 
 [project.optional-dependencies]
 reader = [
-    "harborrag-adapters[control-plane,falkordb,llm,opentelemetry,postgres,qdrant,s3]==2.0.0",
+    "harborrag-adapters[control-plane,falkordb,llm,opentelemetry,postgres,qdrant,s3]==2.0.1",
 ]
-chat = ["harborrag-adapters[llm]==2.0.0"]
+chat = ["harborrag-adapters[llm]==2.0.1"]
 temporal = [
     "temporalio>=1.37,<2",
 ]
 production = [
-    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,pdf-liteparse,postgres,qdrant,redis,s3,tables]==2.0.0",
+    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,pdf-liteparse,postgres,qdrant,redis,s3,tables]==2.0.1",
 ]
 dev = [
     "types-PyYAML>=6.0,<7",

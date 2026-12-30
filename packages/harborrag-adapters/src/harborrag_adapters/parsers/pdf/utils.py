@@ -1,10 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
+
+HUB_KERNELS_SWITCH = "USE_HUB_KERNELS"
+"""Environment variable transformers reads on each model load to allow Hub kernels."""
+
+
+def keep_hub_kernels_off(environment: MutableMapping[str, str]) -> None:
+    """Turn Hub kernels off in an environment that doesn't set them.
+
+    From 5.25, transformers replaces model layers with compiled kernels it downloads
+    from the Hugging Face Hub. ``uv.lock`` doesn't pin that code, so it runs only when
+    an operator sets ``USE_HUB_KERNELS=YES``.
+
+    Args:
+        environment: Environment of the process that loads the models, changed in place.
+    """
+
+    environment.setdefault(HUB_KERNELS_SWITCH, "NO")
 
 
 def merge_dataclass_options[OptionT: "DataclassInstance"](
