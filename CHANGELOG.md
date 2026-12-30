@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.1] - 2026-12-29
+## [2.0.1] - 2026-12-30
 
 **Upgrading from 2.0.0?** Back up the control database and stop the 2.0.0 workers. Start one
 API replica, wait for `/readyz`, then start the workers and the MCP server. Give each
