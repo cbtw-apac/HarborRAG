@@ -267,8 +267,8 @@ Check these settings before running the reset.
   run when it names another environment, and also when nothing names it.
   `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`.
 - `HARBORRAG_LOCAL_SOURCE_ROOT` names the folder the workers read local sources from, such
-  as `/data/sources`. If `env/.env.database` lacks it, add it as
-  `env-example/.env.database.example` has it.
+  as `/data/sources`. Export it for the reset only: while it is set, the CLI refuses
+  `local_file` connections to folders outside it.
 - `LOCAL_SOURCE_PATH` in `env/.env.connector` names a folder that exists and that you can
   write to. The stack mounts that folder into its workers. The setting has no default: when
   it is missing or blank, the stack mounts no folder and the reset stops. If

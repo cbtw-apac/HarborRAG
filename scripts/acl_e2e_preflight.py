@@ -213,8 +213,8 @@ def _source_root_refusal() -> str | None:
     if os.environ.get(LOCAL_SOURCE_ROOT, "").strip():
         return None
     return (
-        f"{LOCAL_SOURCE_ROOT} is not set; add it to env/.env.database as "
-        "env-example/.env.database.example has it"
+        f"{LOCAL_SOURCE_ROOT} is not set; export it for this run as the folder the stack's "
+        "workers read local sources from, such as /data/sources"
     )
 
 

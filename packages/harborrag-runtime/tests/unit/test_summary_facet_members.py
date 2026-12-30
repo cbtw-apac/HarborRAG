@@ -21,6 +21,7 @@ from harborrag_runtime.topology.summary_service import _with_facets
 
 SKILLS = SummaryFacet(name="skill_set", field="Skill Set")
 LABELS = SummaryFacet(name="labels", field="labels")
+LOCATION = SummaryFacet(name="location", field="Location")
 YEARS = SummaryFacet(name="years", field="Years", kind="integer")
 
 
@@ -79,6 +80,29 @@ def test_a_multi_select_and_labels_keep_each_member() -> None:
     # The same members the evidence path filters ``fields.skill_set`` by.
     evidence = filterable_fields(custom_field_metadata(issue))["skill_set"]
     assert [value.casefold() for value in evidence] == payload["skill_set"]
+
+
+def test_a_cascading_select_keeps_each_level() -> None:
+    issue = {
+        "fields": {
+            "customfield_1": {"value": "Country A", "id": "1", "child": {"value": "City B"}},
+        },
+        "names": {"customfield_1": "Location"},
+        "schema": {"customfield_1": {"type": "option-with-child"}},
+    }
+    card = _with_facets(
+        SummaryCard(description="x"),
+        _node(issue, []),
+        SummaryPolicy(model_fingerprint="m", facets=(LOCATION,)),
+        (ISSUE_DOCUMENT,),
+    )
+
+    assert [(item.name, item.values) for item in card.attributes] == [
+        ("location", ("Country A", "City B"))
+    ]
+    # The same members the evidence path filters ``fields.location`` by.
+    evidence = filterable_fields(custom_field_metadata(issue))["location"]
+    assert evidence == ["Country A", "City B"]
 
 
 def test_a_single_value_is_still_one_member() -> None:

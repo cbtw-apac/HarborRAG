@@ -429,8 +429,7 @@ def _worker_root() -> PurePosixPath:
     if not value:
         raise typer.BadParameter(
             "not set; it is the folder the stack's workers read local sources from, such as "
-            "/data/sources; add it to env/.env.database, as env-example/.env.database.example "
-            "has it",
+            "/data/sources; export it for this reset",
             param_hint=LOCAL_SOURCE_ROOT,
         )
     root = PurePosixPath(value)

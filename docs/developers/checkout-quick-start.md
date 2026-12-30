@@ -183,8 +183,9 @@ uv run harborrag doctor
 every required check passes, 6 when only service checks fail, and 1 when a configuration
 check fails; `-o json` prints the same report as JSON. In a fresh checkout,
 `connector credentials` warns until `env/.env.connector` holds the credentials of the
-enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE_ROOT`
-names a container path such as `/data/sources`. Warnings do not change the exit code.
+enabled remote connections, and `source path` warns because `HARBORRAG_LOCAL_SOURCE_ROOT`
+is unset on the host, which is fine: Compose sets it for the API and the worker. Warnings
+do not change the exit code.
 
 If `LOCAL_SOURCE_PATH` is blank, missing or points to a folder that does not exist,
 `dev.sh` warns and mounts nothing at `/data/sources`. The other connectors can still run.
@@ -242,10 +243,9 @@ Ctrl-C stops following and leaves the run going.
 
 `--inline` runs the pipeline in the CLI's own process, without Temporal or a worker, which
 helps when you debug the pipeline. It reads the files on this machine, so it needs a
-connection whose `source_path` is a directory here, inside the CLI's
-`HARBORRAG_LOCAL_SOURCE_ROOT` (`/data/sources` in the `env/.env.database` template). The
-stack's `default/harborrag-workspace` names `/data/sources` as the containers see it, so
-on a machine without that directory `--inline` refuses it with `422 validation_error`.
+connection whose `source_path` is a directory here. The stack's
+`default/harborrag-workspace` names `/data/sources` as the containers see it, so on a
+machine without that directory `--inline` refuses it with `422 validation_error`.
 See [Run an ingestion in this process](../users/cli-reference/README.md#run-an-ingestion-in-this-process).
 
 Re-running the same ingestion counts the unchanged documents as `skipped`. That is the

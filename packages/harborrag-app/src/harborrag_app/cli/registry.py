@@ -92,8 +92,8 @@ HTTP_ONLY: Mapping[str, str] = {
 CLI_ONLY: Mapping[str, str] = {
     "me": "Shows the local operator the CLI acts as",
     "doctor": "Checks the local project, configuration and services",
-    "settings import": "Writes a settings file as one revision; no HTTP route in v2.0.0",
-    "settings export": "Prints the stored overrides as a settings file; no HTTP route in v2.0.0",
+    "settings import": "Writes a settings file as one revision; no HTTP route in v2.0.1",
+    "settings export": "Prints the stored overrides as a settings file; no HTTP route in v2.0.1",
     "auth keys list": (
         "The CLI lists keys from the local control database; over HTTP use GET /v1/admin/keys"
     ),

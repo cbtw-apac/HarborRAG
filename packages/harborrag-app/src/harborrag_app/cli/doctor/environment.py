@@ -299,12 +299,12 @@ def source_root_check() -> Check:
     root = local_source_root()
     if root is None:
         detail = (
-            f"{LOCAL_SOURCE_ROOT_VARIABLE} is unset; the CLI accepts any local_file path, "
-            "the API refuses every local_file connection"
+            f"{LOCAL_SOURCE_ROOT_VARIABLE} is unset here; the CLI accepts any local_file path, "
+            "the API refuses every local_file connection while its own is unset"
         )
         hint = (
-            f"Set {LOCAL_SOURCE_ROOT_VARIABLE} in the API and worker environment, and for the "
-            f"CLI on its line in {env_hint('database')}."
+            "Fine with the Compose stack, which sets it for the API and workers; otherwise set "
+            f"{LOCAL_SOURCE_ROOT_VARIABLE} in the API and worker environment."
         )
         return Check("source path", "environment", "warn", detail, hint=hint, required=False)
     if not root.is_dir():

@@ -50,7 +50,7 @@ check reads the history first.
 
 Retrieval always searches the raw question, in both modes. Chat completions do
 not run rolling summaries, query rewriting, long-term recall or fact
-extraction, and 2.0.0 has no SDK call that does: see
+extraction, and 2.0.1 has no SDK call that does: see
 [Removed memory settings](#removed-memory-settings).
 
 ## Persistence and titles
@@ -140,7 +140,7 @@ endpoints.
 
 ## Erase a user's history
 
-2.0.0 has no HTTP route or CLI command that erases history. From Python,
+2.0.1 has no HTTP route or CLI command that erases history. From Python,
 `MemoryAdministrationService.erase_user` in `harborrag_runtime.memory.administration`
 erases everything kept for one user in one tenant:
 
@@ -153,7 +153,7 @@ erases everything kept for one user in one tenant:
 
 It returns an `ErasureReport`, whose `as_dict()` gives the counts `memories`,
 `index_points`, `sessions`, `conversation_messages_cleared` and
-`completion_requests`. 2.0.0 writes no memories itself; `memories` counts the
+`completion_requests`. 2.0.1 writes no memories itself; `memories` counts the
 ones earlier releases stored.
 
 A 2.0.0a2 application that called `HarborRAG().memory.extract` also stored a vector for
@@ -162,7 +162,7 @@ Qdrant collection, such as `harborrag_DEFAULT_memories`. A vector holds the memo
 embedding and owner IDs, not its text. `erase_user` deletes those vectors only when the
 service is given the memory index, a `QdrantMemoryIndex` from
 `harborrag_adapters.repositories.vector`, as `index`; without it, `index_points` stays 0
-and the vectors remain. 2.0.0 never reads that collection, so you can also delete the
+and the vectors remain. 2.0.1 never reads that collection, so you can also delete the
 whole collection in Qdrant to remove every such vector at once.
 
 While a session of the user is answering a turn, the erasure fails with a

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from harborrag_app.cli.environment import load_project_environment, stack_tenant_id
+from harborrag_runtime.config.connectors.models import validate
 
 pytestmark = pytest.mark.unit
 
@@ -506,6 +507,24 @@ def test_an_exported_local_source_root_outranks_the_file(
     load_project_environment(tmp_path)
 
     assert os.environ["HARBORRAG_LOCAL_SOURCE_ROOT"] == "/srv/docs"
+
+
+def test_the_shipped_database_template_leaves_both_local_folders_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI accepts the stack's container folder and a folder on this machine."""
+    template = Path(__file__).resolve().parents[3] / "env-example/.env.database.example"
+    _write(tmp_path, "env/.env.database", template.read_text(encoding="utf-8"))
+    _mark_checkout(tmp_path)
+    _clear_control_db(monkeypatch)
+    _clear_object_store(monkeypatch)
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "")
+    monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT")
+
+    load_project_environment(tmp_path)
+
+    validate("local_file", {}, {"source_path": "/data/sources"})
+    validate("local_file", {}, {"source_path": str(tmp_path)})
 
 
 _REMOVED_ACCESS = ("HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID")

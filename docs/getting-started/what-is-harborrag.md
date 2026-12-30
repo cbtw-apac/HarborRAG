@@ -8,8 +8,8 @@ It uses ports and adapters, so source systems, document formats, model providers
 backends and operator surfaces can change independently. This page explains what is built
 today and why the code is split the way it is.
 
-These docs describe HarborRAG 2.0.0. If you run 2.0.0a2, follow the
-[upgrade guide](../users/upgrading/2.0.0.md). For changes by release, see the
+These docs describe HarborRAG 2.0.1. If you run an earlier version, follow
+[Upgrading](../users/upgrading/README.md). For changes by release, see the
 [changelog](../../CHANGELOG.md).
 
 ## Capability status

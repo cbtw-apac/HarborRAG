@@ -22,7 +22,7 @@ For all arguments and flags, see the [CLI command reference](commands.md) or run
 
 The CLI is a second way to call the operations behind the HTTP API. A command takes the
 same input as its route, runs the same validation, tenant and role checks, prints the
-same JSON and fails with the same error codes. In 2.0.0 the CLI runs in **local mode**:
+same JSON and fails with the same error codes. In 2.0.1 the CLI runs in **local mode**:
 it calls the operations in its own process, against the control database, Temporal and
 the stores the checkout's environment names, so it needs no running API.
 
@@ -125,7 +125,7 @@ uv run harborrag --version
 ```
 
 ```text
-harborrag 2.0.0
+harborrag 2.0.1
 ```
 
 `--version` reads no project, environment file or database, so it works from any
@@ -448,7 +448,7 @@ uv run harborrag ingestions start default/harborrag-workspace --wait
 `start` submits the run to Temporal and prints it, as `POST /v1/admin/ingestions`
 answers. `--mode force` re-reads and re-processes everything, and `--updated-after` takes
 a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`. `--item-refs` answers
-`501 not_supported` in 2.0.0. A second start while a run is going fails with
+`501 not_supported` in 2.0.1. A second start while a run is going fails with
 `409 already_running`, exit 4.
 
 An unknown project or connection is `422 reference_not_found`, exit 2, as over HTTP.
@@ -506,7 +506,7 @@ exits 0 when `status` is `COMPLETED` or `PARTIAL`, else 8.
 `--inline` reads the files on this machine, so a `local_file` connection's `source_path`
 must be an existing file or directory here; if it is not, `--inline` refuses the
 connection, as shown below. It must also lie inside `HARBORRAG_LOCAL_SOURCE_ROOT` when
-the CLI has one; the template of `env/.env.database` sets `/data/sources`. The stack's
+the CLI has one, which it needs only to limit the folders it reads. The stack's
 connections name the folder as the containers see it: `default/harborrag-workspace`
 reads `/data/sources`. On a machine without that directory, `--inline` refuses such a
 connection with `422 validation_error` on `config.source_path`, exits 2 and runs
@@ -589,10 +589,10 @@ What to expect from a checkout:
 - The `source path` line reads `HARBORRAG_LOCAL_SOURCE_ROOT` the way `local_file`
   connections do. While it is unset the line warns: the CLI and `connectors.yaml` accept
   any path, but the API refuses every `local_file` connection until the variable is set.
-  The hint names where to set it, in the API and worker environment and, for the CLI, on
-  its line in `env/.env.database`. When it names a directory that does not exist on this
-  machine, for example `/data/sources`, which only the containers have, the line also
-  warns, because the API and workers resolve it in their own filesystem.
+  That is fine on the host of the Compose stack, which sets the variable for the API and
+  the workers. When it names a directory that does not exist on this machine, for example
+  `/data/sources`, which only the containers have, the line also warns, and the CLI
+  refuses connections to folders on this machine. Unset it for the CLI.
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.

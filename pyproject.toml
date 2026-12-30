@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harborrag-workspace"
-version = "2.0.0"
+version = "2.0.1"
 description = "A modular, provider-agnostic RAG framework for engineering knowledge with connectors, parsers, repositories, runtime, API, and MCP support"
 readme = "README.md"
 authors = [
@@ -48,7 +48,7 @@ dev = [
     "pytest-mock>=3.12.0",
     "pytest-timeout>=2.3.0",
     "pytest-xdist>=3.8.0",
-    "litellm>=1.106.0,<1.106.5",
+    "litellm>=1.110.0,<1.111",
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",

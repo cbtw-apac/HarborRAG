@@ -152,6 +152,9 @@ What a turn may read:
   or `page` when the source has one. `url` is set only when the source's link is an
   `http` or `https` page. It never carries a signature or fragment, and a link to the host
   of `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` or to a public cloud store is left out.
+  `document_kind`, `document_version_id`, `source_item_id` and `section_path` say what
+  kind of document it is, which version was indexed, which source item it came from and
+  under which headings.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See
