@@ -392,23 +392,38 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
     assert not (cli_project / ".harborrag").exists()
 
 
-def test_canary_reset_needs_the_worker_source_root(
-    reset: _Reset,
-    served: _Served,
+@pytest.mark.parametrize(
+    ("exported", "expected"),
+    [(None, "/data/sources"), ("", "/data/sources"), ("/srv/sources", "/srv/sources")],
+    ids=["unset", "blank", "another-root"],
+)
+@pytest.mark.usefixtures("reset", "served")
+def test_canary_reset_needs_no_worker_source_root(
+    exported: str | None,
+    expected: str,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the workers' source root the command exits 2 naming the variable.
+    """The reset uses the path the Compose files mount, unless a root is exported.
 
-    Mutant killed: ``/data/sources`` assumed when the variable is unset.
+    Mutants killed: the variable required again; an exported root ignored.
     """
-    monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT")
+    if exported is not None:
+        monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
+    roots: list[PurePosixPath] = []
 
-    code, _, err = _run(capsys, "--yes")
+    def recording_sink(
+        operations: Stack, *, host_root: Path, worker_root: PurePosixPath
+    ) -> OperationsSourceSink:
+        roots.append(worker_root)
+        return OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
 
-    assert code == 2
-    assert "HARBORRAG_LOCAL_SOURCE_ROOT" in err
-    assert (reset.calls, served.opened) == ([], 0)
+    monkeypatch.setattr(acl, "OperationsSourceSink", recording_sink)
+
+    code, _, _ = _run(capsys, "--yes")
+
+    assert code == 0
+    assert roots == [PurePosixPath(expected)]
 
 
 @pytest.mark.parametrize(
