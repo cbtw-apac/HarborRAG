@@ -159,7 +159,7 @@ takes one name per store:
 | --- | --- |
 | Qdrant | `harborrag_DEFAULT_{logical_index}` (one collection per logical index, e.g. `_evidence`) |
 | FalkorDB | graph `harborrag_DEFAULT` |
-| S3 / MinIO, filesystem | key prefix `harborrag_DEFAULT/{logical_key}` in each bucket |
+| S3 / RustFS, filesystem | key prefix `harborrag_DEFAULT/{logical_key}` in each bucket |
 | Postgres | rows with `tenant_id = 'DEFAULT'` |
 
 `HARBORRAG_STORAGE_NAMESPACE_PREFIX` (default `harborrag`) sets the prefix for all of

@@ -147,8 +147,8 @@ The loading is in `environment.py`:
   exactly as in `scripts/deployment/dev.sh`.
 - `env/.env.api` and `env/.env.database` are not loaded wholesale: they point services at
   in-cluster hostnames and at the API's own control-plane DSN, which a host CLI cannot
-  reach. From the checkout's `env/.env.database`, the CLI reads only the MinIO root pair
-  (the host reaches the same MinIO on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
+  reach. From the checkout's `env/.env.database`, the CLI reads only the RustFS root pair
+  (the host reaches the same RustFS on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
   uncommented `HARBORRAG_CONTROL_DB_URL` line, with the
   `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
   `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
@@ -238,7 +238,7 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_QDRANT_URL` | `http://localhost:6333` | Vector retrieval |
 | `HARBORRAG_FALKORDB_HOST` | `localhost` | Graph expansion |
 | `HARBORRAG_FALKORDB_PORT` | `6379` | Graph expansion |
-| `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` | `http://localhost:9000` | S3 or MinIO object store holding canonical chunk content |
+| `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` | `http://localhost:9000` | S3-compatible object store holding canonical chunk content |
 | `HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID` | unset | Object-store credential |
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
@@ -251,9 +251,9 @@ a removed shared-tenant corpus setting is set in its environment; see
 [Run from a repository checkout](../../../../../docs/users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `chat` reads its passages from the same object store the worker wrote them to. The
-Compose worker uses `http://minio:9000` on the shared Docker network, while the CLI on
-the host defaults to `http://localhost:9000`: the same MinIO container through its
-published port. They diverge if you change `MINIO_API_PORT` or run the CLI against
+Compose worker uses `http://rustfs:9000` on the shared Docker network, while the CLI on
+the host defaults to `http://localhost:9000`: the same RustFS container through its
+published port. They diverge if you change `RUSTFS_API_PORT` or run the CLI against
 another deployment; then point `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` at the worker's
 store.
 

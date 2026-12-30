@@ -12,7 +12,7 @@ such as `whoami`, `vector_search`, and `fetch_evidence`.
   HarborRAG, start the stack, and ingest a source. Leave the data services running.
 - On Windows, run the HarborRAG shell commands in your WSL 2 distribution. Your
   assistant or IDE can run in Windows or inside WSL.
-- The MCP server reads with its own read-only Postgres and MinIO accounts.
+- The MCP server reads with its own read-only Postgres and RustFS accounts.
   The API's migrations create the Postgres role and its grants, and
   `scripts/deployment/dev.sh up` sets the passwords as its last step, so there
   is nothing to run after the Quick Start. If you started the stack another

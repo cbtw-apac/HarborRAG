@@ -63,7 +63,7 @@ secret manager, never in the YAML file.
 - `maximum_attempts` counts the first execution: 8 means one attempt and at most seven
   retries.
 - `retries.document` gives about 23 minutes of retries (2 s doubling to a five-minute cap).
-  Storage, database and network errors are retried in every stage, so this rides out a MinIO,
+  Storage, database and network errors are retried in every stage, so this rides out a RustFS,
   Postgres or OCR outage; at 5 attempts any outage over about 30 s failed the document for
   good. A longer outage trips the batch circuit breaker instead.
 - `ingestion.batch_size` is the number of documents per `SourceBatchWorkflow` child, and

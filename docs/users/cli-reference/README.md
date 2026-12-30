@@ -296,7 +296,7 @@ such as in a pipe, it prints the error envelope instead:
 ```
 
 In a checkout, the CLI reads `env/.env.connector`, `env/.env.parser` and
-`env/.env.models` whole. From `env/.env.database` it reads only the MinIO credentials, an
+`env/.env.models` whole. From `env/.env.database` it reads only the RustFS credentials, an
 uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. From
 `env/.env.api` it reads only `HARBORRAG_TENANT_ID`, as the default tenant described under
 [Global options](#global-options). It does not read `env/.env.temporal`. An exported
@@ -610,6 +610,10 @@ What to expect from a checkout:
   names a file it could not read. Delete the lines before you start the stack, because the
   service that reads them can refuse to start; see
   [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
+- A `renamed settings` line appears, as a warning, while `env/.env.database` still gives a
+  value to one of the `MINIO_*` variables that 2.1.0 renamed. It names each variable with
+  its new name, never the value; see
+  [Move the Compose stack to RustFS](../upgrading/2.1.0.md#move-the-compose-stack-to-rustfs).
 - A `wildcard tenant` line appears, as a warning, while the control database holds a
   project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
   gives to no tenant. It counts the rows in each table; see
