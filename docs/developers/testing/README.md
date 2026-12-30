@@ -266,14 +266,12 @@ Check these settings before running the reset.
 - `HARBORRAG_ENV` is `dev`, exported or as a line in `env/.env.api`. The reset refuses to
   run when it names another environment, and also when nothing names it.
   `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`.
-- `HARBORRAG_LOCAL_SOURCE_ROOT` names the folder the workers read local sources from, such
-  as `/data/sources`. Export it for the reset only: while it is set, the CLI refuses
-  `local_file` connections to folders outside it.
 - `LOCAL_SOURCE_PATH` in `env/.env.connector` names a folder that exists and that you can
-  write to. The stack mounts that folder into its workers. The setting has no default: when
-  it is missing or blank, the stack mounts no folder and the reset stops. If
-  `CONNECTOR_ENV_FILE` names another file than `env/.env.connector`, export it for the reset
-  as you did for `scripts/deployment/dev.sh`. The reset stops when that file is missing.
+  write to. The stack mounts that folder into its workers at `/data/sources`. The setting
+  has no default: when it is missing or blank, the stack mounts no folder and the reset
+  stops. If `CONNECTOR_ENV_FILE` names another file than `env/.env.connector`, export it for
+  the reset as you did for `scripts/deployment/dev.sh`. The reset stops when that file is
+  missing.
 
 Run the command from the checkout root.
 
@@ -498,8 +496,7 @@ It runs three steps and stops at the first one that fails:
    - the MCP server's `/healthz` does not answer 200;
    - `HARBORRAG_CONTROL_DB_URL` does not name the stack's PostgreSQL;
    - that database's Alembic revision is not your checkout's newest one, so the images
-     were built from other code;
-   - `HARBORRAG_LOCAL_SOURCE_ROOT` is not set.
+     were built from other code.
 
    Its HTTP requests stay on this machine. The database it reads is whichever one
    `HARBORRAG_CONTROL_DB_URL` names, and it never prints that URL. Rebuild the images with

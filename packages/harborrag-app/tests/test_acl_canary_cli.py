@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from unittest.mock import Mock
 
 import pytest
 from canary_stack import Stack, deny_creation, hermetic_cli
@@ -392,23 +393,47 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
     assert not (cli_project / ".harborrag").exists()
 
 
-def test_canary_reset_needs_the_worker_source_root(
-    reset: _Reset,
+@pytest.mark.parametrize(
+    ("exported", "expected"),
+    [(None, "/data/sources"), ("", "/data/sources"), ("/srv/sources", "/srv/sources")],
+    ids=["unset", "empty", "another-root"],
+)
+@pytest.mark.usefixtures("reset", "served")
+def test_canary_reset_needs_no_worker_source_root(
+    exported: str | None,
+    expected: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reset uses the path the Compose files mount, unless a root is exported.
+
+    Mutants killed: the variable required again; an exported root ignored.
+    """
+    if exported is not None:
+        monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
+    sink = Mock(wraps=OperationsSourceSink)
+    monkeypatch.setattr(acl, "OperationsSourceSink", sink)
+
+    code, _, _ = _run(capsys, "--yes")
+
+    assert code == 0
+    assert sink.call_args.kwargs["worker_root"] == PurePosixPath(expected)
+
+
+@pytest.mark.parametrize("exported", ["  ", " /data/sources"], ids=["spaces", "leading-space"])
+def test_canary_reset_refuses_a_source_root_that_is_not_absolute(
+    exported: str,
     served: _Served,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the workers' source root the command exits 2 naming the variable.
-
-    Mutant killed: ``/data/sources`` assumed when the variable is unset.
-    """
-    monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT")
+    """Spaces count, as in the check of a saved connection, so nothing is opened first."""
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
 
     code, _, err = _run(capsys, "--yes")
 
-    assert code == 2
+    assert (code, served.opened) == (2, 0)
     assert "HARBORRAG_LOCAL_SOURCE_ROOT" in err
-    assert (reset.calls, served.opened) == ([], 0)
 
 
 @pytest.mark.parametrize(

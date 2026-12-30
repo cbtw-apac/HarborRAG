@@ -22,6 +22,8 @@ OWNER_PASSWORD = "POSTGRES_PASSWORD"  # noqa: S105 - a variable name, not a valu
 CONTROL_DB_URL = "HARBORRAG_CONTROL_DB_URL"
 SECRETS_ENCRYPTION_KEY = "HARBORRAG_SECRETS_ENCRYPTION_KEY"  # noqa: S105 - a variable name
 LOCAL_SOURCE_ROOT = "HARBORRAG_LOCAL_SOURCE_ROOT"
+STACK_LOCAL_SOURCE_ROOT = "/data/sources"
+"""The local source root the Compose files set for the API and the workers."""
 TENANT_ID = "HARBORRAG_TENANT_ID"
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"

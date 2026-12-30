@@ -40,7 +40,6 @@ from harborrag_app.cli.project import UnsafeProjectError, find_legacy_checkout
 from harborrag_engine.security.canary_reset import RESET_ENVIRONMENT
 from harborrag_runtime.config.checkout import (
     CONTROL_DB_URL,
-    LOCAL_SOURCE_ROOT,
     checkout_environment_name,
 )
 
@@ -208,22 +207,12 @@ def shipped_revisions() -> frozenset[str]:
     return frozenset(script.revision for script in scripts.walk_revisions())
 
 
-def _source_root_refusal() -> str | None:
-    """Refuse unless ``HARBORRAG_LOCAL_SOURCE_ROOT`` is set, as the reset requires."""
-    if os.environ.get(LOCAL_SOURCE_ROOT, "").strip():
-        return None
-    return (
-        f"{LOCAL_SOURCE_ROOT} is not set; export it for this run as the folder the stack's "
-        "workers read local sources from, such as /data/sources"
-    )
-
-
 async def first_refusal() -> str | None:
     """Run the checks in order and return the first refusal, or None when all pass.
 
     The order is the environment, the API's ``/readyz``, the MCP server's ``/healthz``,
-    the control database's revision, then the local source root. A check runs only when
-    every earlier one passed, so outside dev nothing is requested or opened.
+    then the control database's revision. A check runs only when every earlier one passed,
+    so outside dev nothing is requested or opened.
 
     Returns:
         One line naming what to fix, or None.
@@ -233,7 +222,6 @@ async def first_refusal() -> str | None:
         or await _probe_refusal(API_READY)
         or await _probe_refusal(MCP_HEALTHY)
         or await _database_refusal()
-        or _source_root_refusal()
     )
 
 
