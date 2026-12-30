@@ -39,6 +39,7 @@ from harborrag_engine.tools.retrieval_schemas import (
 )
 
 from .base import BaseTool, ToolSpec
+from .failures import ToolErrorCode, failure, invalid_arguments
 from .graph_search_support import (
     COMPLETION_SCHEMA,
     backend_failure,
@@ -141,10 +142,12 @@ class GraphTripletSearchTool(BaseTool):
                 ),
             )
         except (HarborValidationError, ValueError) as exc:
-            return {"ok": False, "error": str(exc)}
+            return invalid_arguments("graph_triplet_search", exc, logger)
         graph = self.graph_reader or (self.runtime.graph if self.runtime is not None else None)
         if graph is None:
-            return {"ok": False, "error": "graph retrieval backend is not configured"}
+            return failure(
+                "graph retrieval backend is not configured", ToolErrorCode.NOT_CONFIGURED
+            )
         try:
             response = await graph.search_triplets(request)
         except Exception as exc:
@@ -178,12 +181,24 @@ class GraphPathSearchTool(BaseTool):
         output_schema=success_or_failure_schema(
             {
                 "type": "object",
-                "required": ["ok", "outcome", "paths", "diagnostics", "completion"],
+                "required": [
+                    "ok",
+                    "outcome",
+                    "paths",
+                    "diagnostics",
+                    "completion",
+                ],
                 "properties": {
                     "ok": {"const": True},
                     "outcome": {
                         "type": "string",
-                        "enum": ["matched", "no_path_within_bounds"],
+                        "enum": [
+                            "matched",
+                            "no_path_within_bounds",
+                            "start_node_not_found",
+                            "end_node_not_found",
+                            "both_nodes_not_found",
+                        ],
                     },
                     "paths": {
                         "type": "array",
@@ -232,10 +247,12 @@ class GraphPathSearchTool(BaseTool):
             )
             request = GraphPathRequest(access=access(arguments, principal_id), query=query)
         except (HarborValidationError, ValueError) as exc:
-            return {"ok": False, "error": str(exc)}
+            return invalid_arguments("graph_path_search", exc, logger)
         graph = self.graph_reader or (self.runtime.graph if self.runtime is not None else None)
         if graph is None:
-            return {"ok": False, "error": "graph retrieval backend is not configured"}
+            return failure(
+                "graph retrieval backend is not configured", ToolErrorCode.NOT_CONFIGURED
+            )
         try:
             response = await graph.find_paths(request)
         except Exception as exc:
@@ -243,9 +260,10 @@ class GraphPathSearchTool(BaseTool):
                 "graph_path_search", exc, narrow="max_depth, max_paths or relationship_types"
             )
         diagnostics = response.diagnostics
+        outcome = response.outcome or ("matched" if response.paths else "no_path_within_bounds")
         return {
             "ok": True,
-            "outcome": "matched" if response.paths else "no_path_within_bounds",
+            "outcome": outcome,
             "paths": [compact_path(item) for item in response.paths],
             "diagnostics": diagnostics,
             "completion": completion(diagnostics),
@@ -337,10 +355,12 @@ class GraphSubgraphSearchTool(BaseTool):
                 query=query,
             )
         except (HarborValidationError, ValueError) as exc:
-            return {"ok": False, "error": str(exc)}
+            return invalid_arguments("graph_subgraph_search", exc, logger)
         graph = self.graph_reader or (self.runtime.graph if self.runtime is not None else None)
         if graph is None:
-            return {"ok": False, "error": "graph retrieval backend is not configured"}
+            return failure(
+                "graph retrieval backend is not configured", ToolErrorCode.NOT_CONFIGURED
+            )
         try:
             response = await graph.expand_subgraph(request)
         except Exception as exc:

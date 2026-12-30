@@ -5,25 +5,31 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import cast
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent, event_prefix
 from harborrag_core.ports.events import EventBusPort
+from harborrag_core.ports.source_freshness import SourceFreshnessReport
 from harborrag_engine.chat.scope import ControlPlaneConnectionCatalog
 from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.failure_inbox import FailureInboxService
 from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_engine.ingestion.presenters import STATUS_NAMES, TERMINAL_STATES
 from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositories
-from harborrag_runtime.config.connectors.importing import import_connectors_once
+from harborrag_runtime.config.connectors.importing import (
+    ConnectionImportService,
+    import_connectors_once,
+)
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
 from harborrag_runtime.memory.administration import MemoryAdministrationService
 from harborrag_runtime.memory.directory import ConversationDirectoryService
 from harborrag_runtime.memory.locks import SessionLocks
 from harborrag_runtime.memory.projects import project_lookup
+from harborrag_runtime.temporal.optional import load_temporal_attribute
 
 from ..chat import ChatApplicationService, ChatClientMixin
 from ..control_plane.connections import ConnectionService
@@ -33,6 +39,7 @@ from ..control_plane.effect_recovery import (
     recover_pending_control_plane_effects,
 )
 from ..control_plane.projects import ProjectService
+from ..control_plane.schedules import ConnectionScheduleService
 from ..control_plane.settings_import import SeedOutcome, SettingsImporter, seed_settings_once
 from ..control_plane.settings_service import SettingsService
 from ..control_plane.tenants import tenant_has_data, tenants_with_data
@@ -102,9 +109,11 @@ class AppService(
         self._instance_id = uuid.uuid4().hex
         selected = factories or AppServiceFactories()
         self._runtime_config = selected.ingestion_description(self._settings)
+        connection_sources = ConnectionSourceInputBuilder(
+            self._control_plane, selected.source_preparation
+        )
         self._source_input_builder: SourceInputBuilder = (
-            selected.source_input_builder
-            or ConnectionSourceInputBuilder(self._control_plane, selected.source_preparation)
+            selected.source_input_builder or connection_sources
         )
         self._resources = AppResources(
             self._settings,
@@ -116,6 +125,11 @@ class AppService(
             client_provider=self._resources.runtime_client,
             task_store_provider=self._resources.public_task_store,
             source_input_builder=self._source_input_builder,
+            expected_processing=(
+                connection_sources.expected_processing
+                if selected.source_input_builder is None
+                else None
+            ),
         )
         self._schedules = ScheduleApplicationService(
             self._settings,
@@ -159,6 +173,7 @@ class AppService(
             destination_policy=DestinationPolicy.from_environ(),
             instance_id=self._instance_id,
             settings=self._settings,
+            schedule_removal=lambda key: self._schedule_service.remove_for_connection(key),
         )
         self._ingestion_operations = IngestionOperations(
             connections=lambda: self._control_plane().connections,
@@ -184,6 +199,12 @@ class AppService(
             projects=self._project_service,
             connections=self._connection_service,
             runs=self._ingestion_operations,
+        )
+        self._schedule_service = ConnectionScheduleService(
+            control_plane=self._control_plane,
+            runs=self._resources.task_registry,
+            starter=self._ingestion_starter,
+            timers=self._resources.schedule_timers,
         )
         self._ingestion_follower = IngestionFollower(
             runs=self._ingestion_operations, events=self.stream_ingestion_events
@@ -241,6 +262,28 @@ class AppService(
         """Project use cases behind the ``/v1/admin/projects`` routes."""
         return self._project_service
 
+    @property
+    def schedule_service(self) -> ConnectionScheduleService:
+        """Schedule use cases behind the ``/v1/admin/schedules`` routes."""
+        return self._schedule_service
+
+    async def run_schedule_slots(self) -> None:
+        """Run the worker that fires schedule slots in this process until cancelled.
+
+        Slots start runs through ``POST /v1/admin/ingestions``, which only the API
+        composes, so their worker runs here and not on the ingestion worker.
+
+        Raises:
+            RuntimeConnectionError: Temporal cannot be reached; the caller retries.
+        """
+        serve = cast(  # the loader returns object; the module defines this coroutine function
+            "Callable[[RuntimeSettings, ConnectionScheduleService], Awaitable[None]]",
+            load_temporal_attribute(
+                "harborrag_runtime.temporal.schedule_slots", "serve_schedule_slots"
+            ),
+        )
+        await serve(self._settings, self._schedule_service)
+
     async def import_connectors_once(self) -> int:
         """Import ``connectors.yaml`` on the first start of a fresh install."""
         control_plane = self._control_plane()
@@ -251,7 +294,16 @@ class AppService(
             connections=control_plane.connections,
             settings=control_plane.settings,
         )
-        return len(plan.writes) if plan is not None else 0
+        if plan is not None:
+            return len(plan.writes)
+        if not self._settings.refresh_connector_environment:
+            return 0
+        importer = ConnectionImportService(
+            projects=control_plane.projects, connections=control_plane.connections
+        )
+        return await importer.refresh_environment(
+            self._settings.connector_config_path, tenant_id=self._settings.tenant_id
+        )
 
     async def seed_settings_once(self) -> SeedOutcome:
         """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""
@@ -319,6 +371,24 @@ class AppService(
     async def tenant_has_data(self, tenant_id: str) -> bool:
         """Whether the tenant holds a project, a connection or a saved settings revision."""
         return await tenant_has_data(self._control_plane(), tenant_id)
+
+    async def source_freshness(self, *, limit: int) -> SourceFreshnessReport:
+        """Read every tenant's source freshness, stalest first, for the operator metrics.
+
+        Args:
+            limit: The most sources to return.
+
+        Returns:
+            The sources read and how many exist in all.
+
+        Raises:
+            HarborUnavailableError: No control database or freshness reader is configured,
+                or the database cannot be read in time.
+        """
+        reader = self._control_plane().source_freshness
+        if reader is None:
+            raise HarborUnavailableError("source freshness reader is not configured")
+        return await reader.source_freshness(limit=limit)
 
     async def sync_declared_schedules(self) -> dict[str, int] | None:
         """Reconcile the declared schedules into the schedule engine; ``None`` when it has none."""

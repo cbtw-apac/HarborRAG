@@ -46,25 +46,34 @@ mapping, and any extra `ChunkStrategy` instances to `IngestionRuntimeBuilder` or
 `build_ingestion_runtime`. A strategy may expose a `record_validator` callable, which the
 chunking registry calls without adding provider branches to shared validation. Connector
 config factories, constructor dependencies, path fields, aliases and default public
-document kinds belong to the connector's `ConnectorProviderDefinition` registration, so a
-new source needs no edits in generic API, configuration or engine modules. Writing the
-strategy itself is covered in the
-[chunking notes](../../../../harborrag-engine/src/harborrag_engine/ingestion/chunking/README.md).
+document kinds belong to the connector's `ConnectorProviderDefinition` registration. A new
+source also needs a source type in `harborrag_runtime/config/connectors/models/`, added to
+`source_types` in `registry.py`, and its name in the API's `SourceTypeName`. Writing the
+strategy itself is covered in the [chunking
+notes](../../../../harborrag-engine/src/harborrag_engine/ingestion/chunking/README.md).
 
 ## Scheduled ingestion
 
-Recurring ingestion lives in `harborrag_runtime.scheduling`. `ScheduleService` validates
+Declared schedules live in `harborrag_runtime.scheduling`. `ScheduleService` validates
 definitions and manages creation, updates, pause and unpause, manual triggers, deletion,
 inspection and backfill through `temporal.schedules.TemporalScheduleBackend`. Each firing
 starts the source-ingestion workflow with a fresh task ID.
 
 At startup the application syncs `config/sources/schedules.yaml` into the config-owned
 schedules. Updating an existing schedule keeps an operator's pause state and note; a
-changed `paused` value in the file is applied. Schedules created through `ScheduleService` with owner `api` are left alone,
-and `ScheduleService` refuses API changes to a config-owned schedule. The control plane's
-`Connection.schedule` field plays no part in this reconciliation.
+changed `paused` value in the file is applied. Schedules created through
+`ScheduleService` with owner `api` are left alone, and `ScheduleService` refuses API
+changes to a config-owned schedule. The control plane's `Connection.schedule` field
+plays no part in this reconciliation.
 
-What operators declare and see (overlap policies, pause handling, skipped firings) is in
+The schedules of `/v1/admin/schedules` are separate. `ConnectionScheduleService` in
+`harborrag_runtime.application.control_plane.schedules` stores them in the control
+database; `temporal.schedule_timers` gives each one a Temporal Schedule, and
+`temporal.schedule_slots` holds the `harborrag.schedule_slot` workflow and the worker
+that runs it in the API process.
+
+What operators create, declare and see (timetables, overlap and pause handling, skipped
+slots and firings) is in
 [Scheduled ingestion](../../../../../docs/users/scheduled-ingestion.md).
 
 ## Tests
@@ -74,6 +83,7 @@ Tests mirror these boundaries under `packages/harborrag-runtime/tests/runtime_in
 - `fixtures/` holds the shared fakes.
 - `unit/document`, `unit/source`, `unit/maintenance`, `unit/temporal`,
   `unit/scheduling` and `unit/composition` hold the fast behaviour tests.
-- `workflows/` holds the deterministic Temporal replay tests.
+- `workflows/` holds the workflow behaviour tests; the Temporal replay tests are in
+  `unit/temporal`.
 - `smoke/` holds the opt-in deployed smoke checks; see its
   [README](../../../tests/runtime_ingestion/smoke/README.md).

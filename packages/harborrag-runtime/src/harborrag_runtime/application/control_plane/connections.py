@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
@@ -29,6 +30,7 @@ from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import Connection, ConnectionStatus, require_connection_id
 from harborrag_core.domain.job import Job, JobStatus
 from harborrag_core.ingestion import IngestionTask
+from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
 from harborrag_core.security.secret_refs import stored_refs
@@ -79,6 +81,7 @@ from .connection_writes import (
     validate_write,
 )
 from .effect_recovery import defer_retirement, log_activity, retire_refs
+from .schedule_settings import read_schedule_settings
 
 if TYPE_CHECKING:
     from harborrag_runtime.composition.connection_removal import ConnectionRemoval
@@ -87,6 +90,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("harborrag.runtime.application.control_plane.connections")
 
 _DELETE_CONNECTION_JOB: Final = "delete_connection"
+_GUARDED_SAVE_ATTEMPTS = 2
+"""Saves an unconditioned ``put`` tries before reporting a concurrent write."""
 SYNC_LEASE_TTL_SECONDS = 5.0
 
 
@@ -101,6 +106,8 @@ class ConnectionService:
         destination_policy: Hosts a connection test may reach beyond public addresses.
         instance_id: ID of this process, which names the holder of a connection sync lease.
         settings: Settings that choose each tenant's corpus mode.
+        schedule_removal: Removes a connection's schedules before its data; ``None``
+            when nothing schedules connections.
     """
 
     def __init__(  # noqa: PLR0913 - the stores and settings the service composes
@@ -113,6 +120,7 @@ class ConnectionService:
         destination_policy: DestinationPolicy,
         instance_id: str,
         settings: RuntimeSettings,
+        schedule_removal: Callable[[ConnectionKey], Awaitable[None]] | None = None,
     ) -> None:
         self._control_plane = control_plane
         self._runs = runs
@@ -121,11 +129,18 @@ class ConnectionService:
         self._destination_policy = destination_policy
         self._instance_id = instance_id
         self._settings = settings
+        self._schedule_removal = schedule_removal
         self._background: set[asyncio.Task[None]] = set()
         self._removing: set[tuple[str, str]] = set()
 
     async def get(self, key: ConnectionKey) -> tuple[dict[str, Any], int]:
         """Return a connection's view and version.
+
+        Args:
+            key: The connection's tenant, project and ``connection_id``.
+
+        Returns:
+            The API view with the latest run and document count, and the version.
 
         Raises:
             ConnectionValidationError: ``connection_id`` is malformed.
@@ -148,8 +163,13 @@ class ConnectionService:
         status: ConnectionStatus | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        scheduled: bool | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """Return one page of the tenant's connections, needing attention first."""
+        """Return one page of the tenant's connections, needing attention first.
+
+        ``scheduled`` keeps the connections with a schedule that is not paused when
+        ``True``, and the others when ``False``.
+        """
         canonical = source_types.canonical(source_type) if source_type else None
         connections, next_cursor = await self._control_plane().connections.list(
             tenant_ids=frozenset({tenant_id}),
@@ -158,8 +178,14 @@ class ConnectionService:
             status=status,
             limit=limit,
             cursor=cursor,
+            scheduled=scheduled,
         )
-        views = await read_connection_views(await self._runs(), connections, batch=True)
+        views = await read_connection_views(
+            await self._runs(),
+            connections,
+            batch=True,
+            next_runs=await self._next_runs(tenant_id, connections),
+        )
         return views, next_cursor
 
     async def searchable(
@@ -175,6 +201,9 @@ class ConnectionService:
             tenant_id: Tenant of the project.
             project_id: Project whose connections to list.
             principal_id: Subject the source ACL checks, such as an API key's owner.
+
+        Returns:
+            One filter chip per readable connection, with its document count.
 
         Raises:
             HarborNotFoundError: The project does not exist in the tenant.
@@ -278,7 +307,7 @@ class ConnectionService:
         """
         _require_connection_id(key)
         guarded = expected_version is None and not create_only
-        for attempt in range(2 if guarded else 1):
+        for attempt in range(_GUARDED_SAVE_ATTEMPTS if guarded else 1):
             try:
                 return await self._put_once(
                     key,
@@ -291,7 +320,14 @@ class ConnectionService:
                     guarded=guarded,
                 )
             except ConcurrentWriteError:
-                logger.info("connection %s changed while saving; attempt %d", key, attempt + 1)
+                log_event(
+                    logger,
+                    "control_plane.connection_changed_while_saving",
+                    tenant_id=key.tenant_id,
+                    project_id=key.project_id,
+                    connection_id=key.connection_id,
+                    attempt=attempt + 1,
+                )
         raise HarborConflictError(
             "the connection changed while it was being saved; read it and send it again"
         )
@@ -309,6 +345,19 @@ class ConnectionService:
         guarded: bool,
     ) -> ConnectionPutResult:
         """Run one save; ``guarded`` writes only over the version read here.
+
+        Args:
+            key: The connection's tenant, project and ``connection_id``.
+            write: Source type, name, credentials and config as sent.
+            actor: Subject of the caller's token.
+            expected_version: ``If-Match`` version, when sent.
+            create_only: ``If-None-Match: *`` was sent.
+            sync_now: Start an incremental sync after saving.
+            origin: ``operator`` lets the write set new ``env:`` references.
+            guarded: Neither precondition was sent, so the save checks the version read.
+
+        Returns:
+            The stored connection and, with ``sync_now``, the started ingestion or its error.
 
         Raises:
             ConcurrentWriteError: ``guarded`` and another write landed first.
@@ -373,8 +422,16 @@ class ConnectionService:
                 ingestion = await self.sync(key, actor=actor)
             except HarborError as error:
                 sync_error = error
-            except Exception:  # noqa: BLE001 - the connection is saved; report, do not fail
-                logger.exception("sync_now could not start an ingestion for %s", key)
+            except Exception as error:  # noqa: BLE001 - the connection is saved; report, do not fail
+                log_failure(
+                    logger,
+                    "control_plane.sync_now_failed",
+                    error,
+                    FailureKind.UNEXPECTED,
+                    tenant_id=key.tenant_id,
+                    project_id=key.project_id,
+                    connection_id=key.connection_id,
+                )
                 sync_error = HarborUnavailableError(
                     "the ingestion could not start; the connection was saved"
                 )
@@ -390,6 +447,11 @@ class ConnectionService:
         self, key: ConnectionKey, write: ConnectionWrite | None, *, origin: WriteOrigin = "api"
     ) -> dict[str, Any]:
         """Check form values, or the saved connection when ``write`` is None; saves nothing.
+
+        Args:
+            key: The connection's tenant, project and ``connection_id``.
+            write: Form values to check; None checks the saved connection.
+            origin: ``operator`` lets the values set new ``env:`` references.
 
         Returns:
             The ``ConnectionTest`` body; ``ok`` is False when a check failed.
@@ -458,6 +520,14 @@ class ConnectionService:
     ) -> dict[str, Any]:
         """Start an ingestion of the connection, recording ``actor`` and ``actor_type`` on the run.
 
+        Args:
+            key: The connection's tenant, project and ``connection_id``.
+            actor: Subject of the caller's token.
+            actor_type: ``user`` or ``api_key``.
+            mode: ``incremental``, or ``force`` to reprocess unchanged documents.
+            item_refs: Items to sync alone; must be empty until per-item syncs exist.
+            updated_after: Only items changed after this ISO time, when given.
+
         Returns:
             The spec's ``Ingestion`` object of the started run.
 
@@ -491,24 +561,27 @@ class ConnectionService:
             raise HarborAlreadyRunningError(
                 "an ingestion is starting for this connection", details={"ingestion_id": None}
             )
-        await self.refuse_if_running(key.tenant_id, connection.source_key)
-        accepted = await self._ingestions.submit(
-            IngestionCreateCommand(
-                tenant_id=key.tenant_id,
-                connection_id=connection.source_key,
-                force_reprocess=mode == "force",
-                public_request={
-                    "connection": connection.ref,
-                    "mode": mode,
-                    "updated_after": updated_after,
-                    "actor": actor,
-                },
-                updated_after=updated_after,
-                actor=actor,
-                actor_type=actor_type,
-            ),
-            idempotency_key=None,
-        )
+        try:
+            await self.refuse_if_running(key.tenant_id, connection.source_key)
+            accepted = await self._ingestions.submit(
+                IngestionCreateCommand(
+                    tenant_id=key.tenant_id,
+                    connection_id=connection.source_key,
+                    force_reprocess=mode == "force",
+                    public_request={
+                        "connection": connection.ref,
+                        "mode": mode,
+                        "updated_after": updated_after,
+                        "actor": actor,
+                    },
+                    updated_after=updated_after,
+                    actor=actor,
+                    actor_type=actor_type,
+                ),
+                idempotency_key=None,
+            )
+        finally:
+            await self._control_plane().leases.release(lease, holder)
         task = await runs.get(str(accepted["task_id"]))
         if task is None:
             raise HarborUnavailableError("the ingestion was accepted but cannot be read back")
@@ -519,6 +592,14 @@ class ConnectionService:
 
     async def delete(self, key: ConnectionKey, *, actor: str, purge: bool = False) -> str:
         """Start removing a connection in the background and return the job id.
+
+        Args:
+            key: The connection's tenant, project and ``connection_id``.
+            actor: Subject of the caller's token.
+            purge: Also drop the connection's Postgres history.
+
+        Returns:
+            The ID of the removal job.
 
         Raises:
             ConnectionValidationError: ``connection_id`` is malformed.
@@ -546,7 +627,7 @@ class ConnectionService:
         return job.id
 
     async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
-        """Remove the documents, then the secrets, then the row; idempotent and resumable."""
+        """Remove the schedules, documents, secrets, then the row; idempotent and resumable."""
         marker = (connection.tenant_id, connection.source_key)
         if marker in self._removing:
             return
@@ -565,6 +646,7 @@ class ConnectionService:
         control_plane = self._control_plane()
         job = await control_plane.jobs.get(job_id, tenant_ids=frozenset({connection.tenant_id}))
         try:
+            await self._remove_schedules(connection)
             await self._removal().remove(
                 tenant_id=connection.tenant_id, source_key=connection.source_key, purge=purge
             )
@@ -581,10 +663,14 @@ class ConnectionService:
                 connection_id=connection.connection_id,
             )
         except Exception as error:
-            logger.warning(
-                "Connection removal failed; it will be retried job_id=%s error_type=%s",
-                job_id,
-                type(error).__name__,
+            log_failure(
+                logger,
+                "control_plane.connection_removal_failed",
+                error,
+                FailureKind.EXPECTED,
+                job_id=job_id,
+                tenant_id=connection.tenant_id,
+                connection_id=connection.connection_id,
             )
             if job is None:
                 return
@@ -595,6 +681,13 @@ class ConnectionService:
             return
         if job is not None and job.job_type == _DELETE_CONNECTION_JOB:
             await control_plane.jobs.save(_finished(job, "succeeded"))
+
+    async def _remove_schedules(self, connection: Connection) -> None:
+        """Remove the connection's schedules first, so no slot starts a run during removal."""
+        if self._schedule_removal is not None:
+            await self._schedule_removal(
+                ConnectionKey(connection.tenant_id, connection.project_id, connection.connection_id)
+            )
 
     async def resume_deletions(self) -> int:
         """Finish every removal a previous process left in ``deleting``."""
@@ -612,6 +705,10 @@ class ConnectionService:
 
     async def refuse_if_running(self, tenant_id: str, source_key: str) -> None:
         """Refuse a new ingestion of a connection that has a pending, running or paused one.
+
+        Args:
+            tenant_id: Tenant of the connection.
+            source_key: The connection's source key, which its runs carry.
 
         Raises:
             HarborAlreadyRunningError: An ingestion is active; ``details.ingestion_id`` names it.
@@ -665,9 +762,32 @@ class ConnectionService:
         raise HarborNotFoundError(f"project {key.project_id!r} not found{hint}")
 
     async def _view(self, connection: Connection) -> dict[str, Any]:
-        """Return the API view with the latest run and document count."""
-        views = await read_connection_views(await self._runs(), [connection], batch=False)
+        """Return the API view with the latest run, document count and next scheduled run."""
+        views = await read_connection_views(
+            await self._runs(),
+            [connection],
+            batch=False,
+            next_runs=await self._next_runs(connection.tenant_id, [connection]),
+        )
         return views[0]
+
+    async def _next_runs(
+        self, tenant_id: str, connections: Sequence[Connection]
+    ) -> dict[tuple[str, str], datetime]:
+        """Read each connection's next scheduled run in one query.
+
+        Empty without a schedule store, or while ``schedules.enabled`` is false.
+        """
+        control_plane = self._control_plane()
+        schedules = control_plane.schedules
+        if schedules is None or not connections:
+            return {}
+        if not (await read_schedule_settings(control_plane.config, tenant_id)).enabled:
+            return {}
+        return await schedules.next_runs(
+            tenant_id=tenant_id,
+            connections=[(c.project_id, c.connection_id) for c in connections],
+        )
 
     async def _retire_replaced(self, connection: Connection, refs: list[str]) -> None:
         """Delete replaced stored secrets now, or once the running ingestion finishes."""
@@ -734,6 +854,9 @@ class ConnectionService:
 
 def _require_connection_id(key: ConnectionKey) -> None:
     """Refuse a malformed ``connection_id`` before any lookup, as the HTTP path pattern does.
+
+    Args:
+        key: The connection's tenant, project and ``connection_id``.
 
     Raises:
         ConnectionValidationError: The id does not match the ``connection_id`` pattern.

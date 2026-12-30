@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import and_, exists, false, or_, select
+from sqlalchemy import and_, exists, false, or_, select, true
 
 from harborrag_core.base import utc_now
 from harborrag_core.security.context import AccessContext
@@ -39,15 +39,23 @@ def readable_snapshot(snapshot: Any, access: AccessContext | None) -> Any:
     )
 
 
-def authorized_documents(tenant_id: str, access: AccessContext | None) -> Any:
+def authorized_documents(
+    tenant_id: str, access: AccessContext | None, *, published_only: bool = True
+) -> Any:
+    """Select the documents ``access`` may read.
+
+    ``published_only=False`` also admits documents without an active version. It is for
+    showing a document's id, never for releasing its content.
+    """
     if access is None or str(access.tenant_id) != tenant_id:
         return select(DOCUMENTS.c.document_id, DOCUMENTS.c.active_document_version_id).where(
             false()
         )
+    published = DOCUMENTS.c.active_document_version_id.is_not(None) if published_only else true()
     if access.corpus_mode == "tenant_shared":
         return select(DOCUMENTS.c.document_id, DOCUMENTS.c.active_document_version_id).where(
             DOCUMENTS.c.tenant_id == tenant_id,
-            DOCUMENTS.c.active_document_version_id.is_not(None),
+            published,
         )
     source = PERMISSION_SNAPSHOTS.alias("source_acl")
     document = PERMISSION_SNAPSHOTS.alias("document_acl")
@@ -71,7 +79,7 @@ def authorized_documents(tenant_id: str, access: AccessContext | None) -> Any:
         )
         .where(
             DOCUMENTS.c.tenant_id == tenant_id,
-            DOCUMENTS.c.active_document_version_id.is_not(None),
+            published,
             readable_snapshot(source, access),
             readable_snapshot(document, access),
         )

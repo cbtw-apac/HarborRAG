@@ -60,9 +60,22 @@ HarborRAG MCP preflight failed: HarborUnavailableError: settings store is unreac
 mean the same step: run `scripts/deployment/dev.sh mcp-access`, then start the
 server again. `scripts/deployment/dev.sh up` and `dev.sh api` run it on every
 start, so this usually means the stack was started another way, or the step
-printed a warning at the end of the start. Compose stops earlier, with
+printed a warning during the start. Compose stops earlier, with
 `run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
 `env/.env.database` has no such value.
+
+When the role can read a table the server does not need, the preflight refuses
+to start and names those tables after the fix, for example on a database that
+the API of this release has not migrated yet:
+
+```text
+HarborRAG MCP preflight failed: HarborConfigurationError: Postgres login harborrag_mcp can read 19 tables outside the MCP allow-list; apply the control-plane migrations, which set its grants, or revoke its SELECT on: document_failures, ingestion_tasks, ...
+```
+
+Start the API of the same release, for example with
+`scripts/deployment/dev.sh api --build`, so that it applies the migrations, then
+start the server again. The server makes the same check every time it starts,
+not only in the preflight.
 
 The wrapper also prints a `Note:` line in these cases, in stdio mode too. A
 setting that has a default is never reported; left out of `env/.env.mcp`, it
@@ -106,6 +119,9 @@ one with an `Origin` header from another site gets `403 Forbidden Origin`.
 To serve another name, such as a reverse proxy's, list it in
 `HARBORRAG_MCP_ALLOWED_HOSTS`, separated by commas. A name that is not
 loopback is accepted only with reader keys (`HARBORRAG_MCP_AUTH_MODE=api_key`).
+`mcp.sh` fixes the list to `127.0.0.1` and `localhost` and ignores a value in
+`env/.env.mcp`. Behind a proxy that forwards its own host name, run the installed
+`harborrag-mcp` instead.
 
 ### Request limits
 
@@ -118,9 +134,10 @@ with `429` and a `Retry-After` header. stdio, `/healthz` and the status page
 are not limited, and each server process, such as the Explorer server, keeps
 its own budgets.
 
-To raise a limit, set its variable in `env/.env.mcp` and restart the server;
-`0` turns that limit off, and any value that is not `0` or a positive integer
-stops the launcher.
+To raise a limit, set its variable in `env/.env.mcp` and run
+`scripts/deployment/mcp.sh --http` again, which recreates the container; `0`
+turns that limit off, and any value that is not `0` or a positive integer stops
+the launcher.
 
 ### Run tools from the browser
 
@@ -185,8 +202,8 @@ change the server.
 
 ### Issue, list and revoke reader keys
 
-1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
-   server.
+1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and run
+   `scripts/deployment/mcp.sh --http` again.
 2. Inside your repository checkout, create a key. `auth keys create` requires
    `--tenant`, `--owner` (`user-<name>`, `svc-<name>` or `team-<name>`),
    `--name` (the device or workload) and `--expires-in`. `--tenant` names the
@@ -233,15 +250,16 @@ uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reaso
   another `tenant_id` is refused. In the status UI a reader key can load and
   run its own tenant's tools; the configuration editor and API stay
   owner-only.
-- In `api_key` mode the owner token from `env/.env.mcp` keeps working beside
-  the keys for that owner-only part, but only when
-  `HARBORRAG_MCP_READER_TENANT_ID` names one tenant. The token never expires
-  and cannot be revoked, and a TLS proxy forwards remote callers to the
-  loopback listener, so it is not allowed to read every tenant. If the
-  variable is unset or `*`, the server starts with reader keys only and logs a
-  `WARNING`; set `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and restart to get
-  the configuration editor back. Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a
-  deployment that must have no owner over HTTP.
+- In `api_key` mode the owner token from `env/.env.mcp` keeps working beside the
+  keys for that owner-only part, but only when `HARBORRAG_MCP_READER_TENANT_ID`
+  names one tenant. The token never expires and cannot be revoked, and a TLS
+  proxy forwards remote callers to the loopback listener, so it is not allowed to
+  read every tenant. If the variable is unset or `*`, the server starts with
+  reader keys only and logs a `WARNING`; set
+  `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and run
+  `scripts/deployment/mcp.sh --http` again to get the configuration editor back.
+  Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a deployment that must have no
+  owner over HTTP.
 - Creating and revoking keys is recorded in the `activity` table. Rotation is
   create a new key, switch the client, revoke the old one; nothing rotates
   keys automatically.
@@ -336,12 +354,11 @@ harborrag-mcp --http --env-file /etc/harborrag/reader.env --config /etc/harborra
 | `HARBORRAG_MCP_IMAGE` | The image tag (default `harborrag-mcp-mcp`) |
 | `HARBORRAG_MCP_STARTUP_TIMEOUT` | Seconds `--http` waits for the health check (default `120`) |
 
-The database file supplies the Compose variables that build the backend
-addresses and the server's read-only credentials; the MCP file is required and
-the model file is optional. Compose reads the files as data, so no shell code
-in an env file runs. A model variable that no file sets is named before the
-server starts; see
-[Checks before the HTTP server starts](#checks-before-the-http-server-starts).
+The database file supplies the database name and the passwords of the server's
+read-only accounts; the MCP file is required and the model file is optional.
+Compose reads the files as data, so no shell code in an env file runs. A model
+variable that no file sets is named before the server starts; see [Checks before
+the HTTP server starts](#checks-before-the-http-server-starts).
 
 ## Container image
 
@@ -377,19 +394,28 @@ its own and never gets the Postgres owner or the MinIO root credentials.
 
 | Account | Store | What it may do | Password in `env/.env.database` |
 | --- | --- | --- | --- |
-| `harborrag_mcp` role | Postgres control database | `SELECT` on the corpus tables, `mcp_api_keys`, `setting_overrides` and `setting_revisions`, and on the tables later migrations add. No `INSERT`, `UPDATE`, `DELETE`, DDL or row locks, and every session is read-only | `POSTGRES_MCP_PASSWORD` |
+| `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, `mcp_api_keys`, `setting_overrides` and `setting_revisions`. No other table, no `INSERT`, `UPDATE`, `DELETE`, DDL or row locks, and every session is read-only | `POSTGRES_MCP_PASSWORD` |
 | `harborrag-mcp` user | MinIO | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `MINIO_MCP_PASSWORD` |
 
-The role cannot read the control-plane tables that hold secrets, connections,
-people, conversations or jobs; the server never reads them.
-`deploy/compose/postgres/mcp-reader-role.sql` lists them, and
+The role cannot read any other table: not the control-plane tables that hold
+secrets, connections, people, conversations or jobs, and not the ingestion
+task records, which hold source paths and document titles. The server never
+reads them. The control-plane migrations create both roles without a password
+and grant `harborrag_mcp_read` exactly the tables in `MCP_READER_TABLES`, in
+`packages/harborrag-adapters/src/harborrag_adapters/repositories/database/control_plane/reader_grants.py`.
+A table that a later migration adds stays closed to the role until a migration
+grants it. The migrations also remove any `SUPERUSER`, `CREATEDB`, `CREATEROLE`,
+`REPLICATION` or `BYPASSRLS` attribute from both roles, and revoke `CREATE` on
+schema `public` from `PUBLIC`. At start-up the server lists the tables its login
+can read and refuses to start when one is outside that list. Tables and views
+that an extension owns, such as `pg_stat_statements`, are not counted.
 `deploy/compose/minio/mcp-reader-policy.json` is the MinIO policy.
 
-### Create or refresh the accounts
+### Set the passwords
 
-`scripts/deployment/dev.sh up` and `scripts/deployment/dev.sh api` do this as
-their last step, once the API is healthy and has migrated the database. To run
-the step on its own, for example on a stack started another way, use:
+`scripts/deployment/dev.sh up` and `scripts/deployment/dev.sh api` do this once
+the API is healthy and has migrated the database; `up` then starts the worker. To
+run the step on its own, for example on a stack started another way, use:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
@@ -398,48 +424,71 @@ scripts/deployment/dev.sh mcp-access
 It prints:
 
 ```text
-Granting the MCP server read-only access to PostgreSQL and MinIO...
+Setting the MCP server's PostgreSQL password and MinIO user...
 The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO.
 Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http
 ```
 
 When `up` or `api` runs the step, it prints only the first two lines. If the step
-fails there, for example because MinIO is down, the start still succeeds and ends
-with a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
+fails there, for example because MinIO is down, the start still succeeds and prints
+a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
 
 A password that is still blank, as in an `env/.env.database` older than these
 accounts, is generated first, with a line such as
 `Generated POSTGRES_MCP_PASSWORD in env/.env.database.` The command runs
-the role script as the Postgres owner inside the `postgres` container and
-`mc` inside the `minio` container, with the passwords passed through the
+`ALTER ROLE harborrag_mcp LOGIN PASSWORD` with `psql` as the Postgres owner
+inside the `postgres` container, with that statement kept out of the server
+log, and `mc` inside the `minio` container. The passwords pass through the
 environment and pipes, never on a command line. Every step is safe to repeat.
 
-- **Why after every upgrade.** Tables that later migrations create are
-  readable by default, and a rerun applies the new release's list of tables
-  the role must not read. `dev.sh up` reruns it on every start.
-- **A fresh database volume** runs the role script on its first start, without
-  a password, so the role exists but cannot log in until the step runs, which
-  `dev.sh up` does after `dev.sh down --volumes`.
+- **Before the migrations.** On a new database volume the role exists only
+  once the API has started, and `mcp-access` stops with
+  `ERROR:  harborrag_mcp does not exist yet: start the API once so the migrations create it, then run mcp-access again`.
+  `dev.sh up` runs the step after the API is healthy, so this happens only when
+  you run `mcp-access` on its own.
+- **After an upgrade** the migrations keep the role's grants in step with the
+  release; the step only sets the passwords again.
 - **To change a password,** edit its value in `env/.env.database`, run
   `scripts/deployment/dev.sh mcp-access`, then restart the server with
   `scripts/deployment/mcp.sh down` and `scripts/deployment/mcp.sh --http`.
 
-Outside a checkout, create the same accounts yourself:
+Outside a checkout, apply the control-plane migrations first, then:
 
-1. Run the role script with `psql` 15 or later, as the role that runs the
-   migrations, with `POSTGRES_MCP_PASSWORD` set in its environment.
+1. As a role that may alter `harborrag_mcp`, run
+   `ALTER ROLE harborrag_mcp LOGIN PASSWORD '<password>'`, with logging of the
+   statement turned off.
 2. Create a MinIO user and attach a policy made from the policy file.
 3. Give the server a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp` and that
    user's object-store keys.
+
+The role that runs the migrations needs these privileges on the first upgrade:
+
+- `CREATEROLE`, while either role is missing or its setting, an attribute or
+  its membership has to change. Removing `SUPERUSER`, `REPLICATION` or
+  `BYPASSRLS` from either role needs a superuser.
+- Ownership, or membership in the owner, of each table in `public` on which
+  either role holds a grant. The Compose Postgres owner has it.
+- Ownership of schema `public`, to revoke `CREATE` from `PUBLIC`. Without it,
+  Postgres only warns and `PUBLIC` keeps `CREATE`; revoke it as the schema's
+  owner. Postgres 15 and later create `public` without that grant.
+
+A default privilege that grants future tables to either role, and that this
+role may not remove, stops the migration with the `ALTER DEFAULT PRIVILEGES`
+clause to run as a superuser.
 
 ## Security boundaries
 
 - **Read-only accounts.** The server reads Postgres as `harborrag_mcp` and
   MinIO as `harborrag-mcp`; see
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
-- **No secrets key.** The server is not given
+- **No secrets key or owner credentials.** The server does not get
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
-  credentials.
+  credentials, nor the Postgres owner and MinIO root credentials. The `mcp.sh`
+  container is never given them, and `--local-stack-root` and `--env-file`
+  leave them out when a file holds them. Two things still pass them on: a value
+  already exported in the shell that starts the server, and a
+  `HARBORRAG_CONTROL_DB_URL` line that contains or references the owner's
+  password. Avoid both.
 - **Loopback only, with one exception.** The server refuses to bind anything
   but `127.0.0.1`, `localhost` or `::1`, because beyond loopback its tokens
   travel over plain HTTP. The exception is a development container: with

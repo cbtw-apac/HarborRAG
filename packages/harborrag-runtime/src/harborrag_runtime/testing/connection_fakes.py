@@ -130,6 +130,14 @@ class Runs:
         """Return every stored task as one page."""
         return TaskPage(tuple(self.tasks.values()), has_more=False)
 
+    async def source_keys(self, *, tenant_id: str) -> frozenset[str]:
+        """Return the source key every stored task of the tenant names."""
+        return frozenset(
+            str(task.request.get("connection_id"))
+            for task in self.tasks.values()
+            if task.request.get("tenant_id") == tenant_id
+        )
+
     async def document_results_page(self, task_id: str, **_filters: Any) -> TaskDocumentPage:
         """Return an empty document page."""
         return TaskDocumentPage((), has_more=False)
@@ -164,6 +172,11 @@ class Submitter:
         if self.runs.active is not None and self.runs.active.task_id == task_id:
             self.runs.active = None
         return True
+
+    async def reconcile_task(self, task: IngestionTask) -> IngestionTask:
+        """Return the scripted run after checking whether its workflow ended."""
+        await self.settle_if_ended(task.task_id)
+        return self.runs.tasks.get(task.task_id, task)
 
 
 @dataclass

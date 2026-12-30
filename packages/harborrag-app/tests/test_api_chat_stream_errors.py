@@ -1,6 +1,9 @@
-"""A streamed completion that cannot be answered fails as JSON before the stream opens."""
+"""Admission failures precede the stream. Model failures follow admission."""
 
 from __future__ import annotations
+
+import json
+from collections.abc import Iterator
 
 import pytest
 from app_test_fixtures import MockAppService
@@ -16,13 +19,15 @@ PATH = "/v1/chat/completions"
 
 @pytest.fixture
 def service() -> MockAppService:
+    """Provide both indexed and empty project names."""
     double = MockAppService()
     double.known_projects = {"demo", "fresh"}
     return double
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService) -> TestClient:
+def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
+    """Exercise admission and streaming through FastAPI."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(create_fastapi_app(ApiSettings())) as test_client:
         yield test_client
@@ -32,6 +37,7 @@ def client(monkeypatch, service: MockAppService) -> TestClient:
 def test_an_unknown_project_is_refused_before_any_frame(
     client: TestClient, service: MockAppService, stream: bool
 ) -> None:
+    """Reject unknown project references before calling the model."""
     response = client.post(
         PATH, json={"message": "Hello", "project_ids": ["missing"], "stream": stream}
     )
@@ -46,6 +52,7 @@ def test_an_unknown_project_is_refused_before_any_frame(
 def test_an_empty_project_is_a_409_before_any_frame(
     client: TestClient, service: MockAppService, stream: bool
 ) -> None:
+    """Return a conflict for an empty project before opening a stream."""
     response = client.post(
         PATH, json={"message": "Hello", "project_ids": ["fresh"], "stream": stream}
     )
@@ -56,19 +63,30 @@ def test_an_empty_project_is_a_409_before_any_frame(
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_an_unreachable_model_is_a_503_before_any_frame(
+def test_unreachable_model_is_reported_in_the_active_transport(
     client: TestClient, service: MockAppService, stream: bool
 ) -> None:
+    """Keep JSON failures as HTTP errors and terminate active streams in band."""
     service.chat.failure = HarborChatConnectionError("provider unreachable")
 
     response = client.post(PATH, json={"message": "Hello", "stream": stream})
 
+    if stream:
+        assert response.status_code == 200
+        blocks = response.text.strip().split("\n\n")
+        assert "event: run.started" in blocks[0]
+        assert "event: error" in blocks[-1]
+        assert json.loads(blocks[-1].split("data: ")[1])["code"] == "llm_unavailable"
+        assert "provider unreachable" not in response.text
+        assert "run.completed" not in response.text
+        return
     assert response.status_code == 503
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["error"]["code"] == "llm_unavailable"
 
 
 def test_chat_completions_documents_both_response_media_types(client: TestClient) -> None:
+    """Publish both JSON and SSE response contracts."""
     schema = client.app.openapi()  # type: ignore[attr-defined]
     content = schema["paths"][PATH]["post"]["responses"]["200"]["content"]
 
@@ -79,6 +97,7 @@ def test_chat_completions_documents_both_response_media_types(client: TestClient
 
 
 def test_chat_stream_and_json_responses_are_both_uncacheable(client: TestClient) -> None:
+    """Prevent caching of either response format."""
     json_response = client.post(PATH, json={"message": "Hello"})
     stream_response = client.post(PATH, json={"message": "Hello", "stream": True})
 

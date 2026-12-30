@@ -110,7 +110,8 @@ What a turn may read:
     }
   ],
   "usage": {"mode": "classic", "reasoning": "off", "steps": 1, "prompt_tokens": 3120,
-            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041}
+            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041,
+            "citations_dropped": 0}
 }
 ```
 
@@ -123,12 +124,17 @@ What a turn may read:
   numbered from 1 in the order the answer first cites them, and every citation
   is cited. A bracket the model writes is rewritten only when every number in it
   names a retrieved passage: a list or range such as `[1, 3]` or `[2-3]` becomes
-  `[1][3]` or `[2][3]`. Every other bracket stays as written, such as a number
-  that names no passage (`[9]`, or a year such as `[2024]`), a list glued to a
-  word (`m[1, 2]`), and anything inside inline code or a code block.
+  `[1][3]` or `[2][3]`. A bracket that looks like a citation but names no
+  retrieved passage, such as `[9]` when fewer than nine were found, is removed
+  and counted in `usage.citations_dropped`. Every other bracket stays as
+  written: a year such as `[2024]`, anything with the number 0 (`[0, 1]`), a
+  list glued to a word (`m[1, 2]`), and anything inside inline code or a code
+  block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
-  or `page` when the source has one.
+  or `page` when the source has one. `document_kind`, `document_version_id`,
+  `source_item_id` and `section_path` say what kind of document it is, which
+  version was indexed, which source item it came from and under which headings.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See
@@ -201,14 +207,17 @@ naming are listed in
 
 ## Stream the answer
 
-`"stream": true` answers with `text/event-stream`. The stream is sent once the
-answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
-`response.output_text.delta` with the whole answer in `content`, then
-`response.completed` with the same body as JSON. A request that cannot be
-answered fails with an ordinary HTTP error before the stream opens.
-
-The `response.*` event names are the 2.0 names and will change when streaming
-moves to its new event contract; do not build on them beyond this release.
+`"stream": true` answers with `text/event-stream`: `run.started`
+(`session_id`, `mode`, `replayed`), `retrieval.results` with the passages
+found, numbered by retrieval rank (a preview, not the final citation list),
+one `message.delta` per piece of the answer as the model generates it, one
+`citation` per source in its final citation order, `usage`, then
+`run.completed` with the same body as JSON. Validation, session admission and retrieval
+failures return an HTTP error before the stream opens. After retrieval,
+the server sends heartbeat comments while waiting for model output, including
+the first token. A model failure or timeout after the stream opens ends it
+with a numbered `error` event. The stream deadline includes admission time.
+Use `stream: false` for deployments without model streaming support.
 
 ## Retrieval and models
 
@@ -292,13 +301,15 @@ A variable exported in your shell outranks the file. `*` shares every tenant, so
 tenant picked with `--tenant` also reads its whole corpus. Name one tenant instead
 of `*` to share only that tenant; any other then stays on `source_acl`, where a
 caller with no source permissions gets no sources. To return every tenant to
-`source_acl`, remove both lines from
-`env/.env.api` and restart the API. An `env/.env.api` created from an older
-template has neither line: add them, then restart the API. `harborrag doctor` shows
-the `corpus mode` the CLI will use for the tenant it acts in.
+`source_acl`, remove both lines from `env/.env.api` and run
+`scripts/deployment/dev.sh api`, which recreates the container; a restart keeps the
+old values. An `env/.env.api` created from an older template has neither line: add
+them, then run the same command. `harborrag doctor` shows the `corpus mode` the CLI
+will use for the tenant it acts in.
 
-`harborrag chat` calls `POST /v1/chat/completions` with
-`stream: false`, so it takes the same fields and answers the same body:
+`harborrag chat` runs the same operation as `POST /v1/chat/completions` with
+`stream: false`, in its own process, so it takes the same fields and answers the
+same body:
 
 ```bash
 uv run harborrag chat "Explain HarborRAG in one paragraph." -o json

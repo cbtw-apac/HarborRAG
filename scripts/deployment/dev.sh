@@ -18,6 +18,16 @@ TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-tem
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
 
+# Mount config/, which every checkout has, at a path nothing reads. /data/sources then does
+# not exist, so only the local-file connector fails. The name is not a path, because Git Bash
+# rewrites values that look like one.
+disable_local_source_mount() {
+    export HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/config"
+    export HARBORRAG_LOCAL_SOURCE_NAME=local-source-missing
+}
+# Only resolve_local_source_dir may turn the mount on; commands that skip it need no folder.
+disable_local_source_mount
+
 usage() {
     cat <<'EOF'
 Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
@@ -34,11 +44,13 @@ Commands:
                      Start only the ingestion worker; reuse its image by default
   api [--build]      Start only the API, then refresh the MCP server's read-only
                      accounts; reuse its image and never start a worker
-  mcp-access         Create or refresh the MCP server's read-only PostgreSQL role
-                     and MinIO user; 'up' and 'api' already run it
-  sharepoint-login [--logout] [--device cpu|gpu]
-                     Sign the worker in to SharePoint (auth_mode: device_code);
-                     the token stays in the harborrag-sharepoint-tokens volume
+  mcp-access         Set the password of the MCP server's read-only PostgreSQL role
+                     and create or refresh its MinIO user; 'up' and 'api' already run it
+  sharepoint-login [--tenant TENANT_ID] [--logout] [--device cpu|gpu]
+                     Sign the worker in to SharePoint (auth_mode: device_code) for
+                     the HarborRAG tenant that owns the connection (default: the
+                     worker's HARBORRAG_TENANT_ID); the token stays in the
+                     harborrag-sharepoint-tokens volume
 
 Environment file paths can be overridden with DATABASE_ENV_FILE,
 TEMPORAL_ENV_FILE, CONNECTOR_ENV_FILE, PARSER_ENV_FILE, MODEL_ENV_FILE,
@@ -76,12 +88,6 @@ require_control_plane_encryption_key() {
     fi
 }
 
-# GNU, BSD and BusyBox sed all accept an attached backup suffix; plain `sed -i` is GNU-only.
-replace_env_line() {
-    sed -i.bak "$1" "$2"
-    rm -f "$2.bak"
-}
-
 # A blank key with no database volume means nothing was stored with one, so generating loses nothing.
 generate_encryption_key() {
     local target_path="${ROOT_DIR}/${DATABASE_ENV_FILE}"
@@ -103,36 +109,6 @@ generate_encryption_key() {
     echo "Generated HARBORRAG_SECRETS_ENCRYPTION_KEY in ${DATABASE_ENV_FILE}; back it up: stored connection secrets cannot be read without it."
 }
 
-# The last NAME=value of an env file, read the way Compose reads it: without a carriage
-# return, a trailing comment or surrounding quotes. Empty when unset.
-env_file_value() {
-    local value
-    value="$(sed -n "s/^$2=//p" "${ROOT_DIR}/$1" | tail -n 1)"
-    value="${value%$'\r'}"
-    value="${value%%[[:space:]]#*}"
-    value="${value#[\"\']}"
-    value="${value%[\"\']}"
-    printf '%s\n' "${value}"
-}
-
-# Write a random value for NAME into an env file when it has none.
-ensure_generated_value() {
-    local file="$1" name="$2"
-    local target_path="${ROOT_DIR}/${file}"
-    local value
-
-    [[ -z "$(env_file_value "${file}" "${name}")" ]] || return 0
-    command -v openssl >/dev/null || fail "OpenSSL is required to generate ${name}."
-    value="$(openssl rand -hex 32)"
-    if grep -Eq "^${name}=" "${target_path}"; then
-        replace_env_line "s/^${name}=.*/${name}=${value}/" "${target_path}"
-    else
-        printf '\n%s=%s\n' "${name}" "${value}" >>"${target_path}"
-    fi
-    chmod 600 "${target_path}"
-    echo "Generated ${name} in ${file}."
-}
-
 # The monitoring stack reads the same value from env/.env.monitoring.
 ensure_metrics_scrape_token() {
     require_file "${API_ENV_FILE}" "API environment"
@@ -146,20 +122,35 @@ ensure_mcp_store_passwords() {
     ensure_generated_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD
 }
 
-# Create or refresh the MCP server's read-only PostgreSQL role and MinIO user with the
-# passwords in the database env file, generating blank ones first. The role is granted
-# the tables that exist now, so this runs after the migrations, as the Postgres owner.
+# Give the MCP server's read-only PostgreSQL role its login password and create or refresh
+# its MinIO user, with the passwords in the database env file, generating blank ones first.
+# The control-plane migrations create the role and its table grants, so this runs after
+# the API has started once. The password reaches psql through the environment and the
+# statement is kept out of the server log.
 grant_mcp_store_access() {
     require_file "${DATABASE_ENV_FILE}" "database environment"
     ensure_mcp_store_passwords
     require_data_network
 
-    echo "Granting the MCP server read-only access to PostgreSQL and MinIO..."
+    echo "Setting the MCP server's PostgreSQL password and MinIO user..."
     # shellcheck disable=SC2016  # expanded by the shell inside the container
     POSTGRES_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD)" \
         data_compose exec -T -e POSTGRES_MCP_PASSWORD postgres \
-        sh -c 'psql -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' \
-        <"${ROOT_DIR}/deploy/compose/postgres/mcp-reader-role.sql"
+        sh -c 'psql -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' <<'SQL'
+\getenv mcp_password POSTGRES_MCP_PASSWORD
+BEGIN;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = panic;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_mcp') THEN
+        RAISE EXCEPTION 'harborrag_mcp does not exist yet: start the API once so the migrations create it, then run mcp-access again';
+    END IF;
+END
+$$;
+ALTER ROLE harborrag_mcp LOGIN PASSWORD :'mcp_password';
+COMMIT;
+SQL
     MINIO_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD)" \
         data_compose exec -T -e MINIO_MCP_PASSWORD minio \
         bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
@@ -175,22 +166,6 @@ refresh_mcp_store_access() {
         echo "Warning: could not refresh the MCP server's read-only accounts; the API is up." >&2
         echo "Fix the error above, then run '$0 mcp-access' before starting the MCP server." >&2
     fi
-}
-
-ensure_environment_file() {
-    local target="$1"
-    local template="$2"
-
-    if [[ -f "${ROOT_DIR}/${target}" ]]; then
-        chmod 600 "${ROOT_DIR}/${target}"
-        return
-    fi
-    umask 077
-    mkdir -p "$(dirname "${ROOT_DIR}/${target}")"
-    cp "${ROOT_DIR}/${template}" "${ROOT_DIR}/${target}"
-    chmod 600 "${ROOT_DIR}/${target}"
-    echo "Created ${target} from ${template}."
-    created_environment=1
 }
 
 ensure_mcp_environment_file() {
@@ -274,22 +249,47 @@ api_compose() {
 }
 
 # The API and the workers mount the same folder, so connection tests see what runs read.
+#
+# A missing or wrong LOCAL_SOURCE_PATH only warns and leaves the mount disabled, so the other
+# connectors still run. An empty folder at /data/sources would be unsafe: an image built
+# before the empty-root check would scan zero files, and two such runs in a row retire the
+# documents ingested earlier.
 resolve_local_source_dir() {
+    disable_local_source_mount
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
-    local_source_path="$(
-        sed -n 's/^LOCAL_SOURCE_PATH=//p' \
-            "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" | tail -n 1
-    )"
-    local_source_path="${local_source_path:-docs}"
-    if [[ "${local_source_path}" == /* ]]; then
-        HARBORRAG_LOCAL_SOURCE_DIR="${local_source_path}"
-    else
-        HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/${local_source_path#./}"
+    local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
+
+    if [[ -z "${local_source_path}" ]]; then
+        echo "WARNING: LOCAL_SOURCE_PATH is not set in ${CONNECTOR_ENV_FILE}." \
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is set." >&2
+        return 0
     fi
-    [[ -d "${HARBORRAG_LOCAL_SOURCE_DIR}" ]] ||
-        fail "Local connector source directory does not exist: ${HARBORRAG_LOCAL_SOURCE_DIR}"
-    export HARBORRAG_LOCAL_SOURCE_DIR
+    local source_dir
+    if [[ "${local_source_path}" =~ ^[A-Za-z]:[\\/] ]]; then
+        # A Windows drive path is not a directory to WSL's bash; wslpath maps it to /mnt/<drive>/.
+        # Git Bash has no wslpath and reads the drive path as it is.
+        if command -v wslpath >/dev/null 2>&1; then
+            if ! source_dir="$(wslpath -u "${local_source_path}")"; then
+                echo "WARNING: Cannot convert LOCAL_SOURCE_PATH in ${CONNECTOR_ENV_FILE}." \
+                    "Nothing is mounted at /data/sources; check the Windows drive path." >&2
+                return 0
+            fi
+        else
+            source_dir="${local_source_path}"
+        fi
+    elif [[ "${local_source_path}" == /* ]]; then
+        source_dir="${local_source_path}"
+    else
+        source_dir="${ROOT_DIR}/${local_source_path#./}"
+    fi
+    if [[ ! -d "${source_dir}" ]]; then
+        echo "WARNING: Local connector source directory does not exist: ${source_dir}." \
+            "Nothing is mounted at /data/sources; the local-file connector fails until it is fixed." >&2
+        return 0
+    fi
+    export HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
+    export HARBORRAG_LOCAL_SOURCE_NAME=sources
 }
 
 prepare_worker_mount() {
@@ -565,6 +565,11 @@ case "${command}" in
         while [[ "$#" -gt 0 ]]; do
             case "$1" in
                 --logout) login_args+=(--logout) ;;
+                --tenant)
+                    [[ "$#" -ge 2 && -n "$2" ]] || fail "--tenant requires a HarborRAG tenant ID."
+                    login_args+=(--harborrag-tenant "$2")
+                    shift
+                    ;;
                 --device)
                     [[ "$#" -ge 2 ]] || fail "--device requires a value: cpu or gpu."
                     validate_device "$2"

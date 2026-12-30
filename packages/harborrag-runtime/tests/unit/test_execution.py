@@ -233,7 +233,7 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
     monkeypatch.setattr(
         direct_module,
         "build_ingestion_runtime",
-        lambda _settings: runtime,
+        lambda _settings, **_kwargs: runtime,
     )
     monkeypatch.setattr(
         direct_module, "resolve_request_connection", AsyncMock(return_value="connection")
@@ -241,7 +241,7 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
     monkeypatch.setattr(
         direct_module,
         "build_ingestion_input",
-        lambda _settings, _request, *, connection: source_input,
+        lambda _settings, _request, *, connection, **_kwargs: source_input,
     )
     monkeypatch.setattr(
         direct_module,
@@ -354,7 +354,7 @@ async def test_temporal_executor_submits_controls_and_reads_results(
     monkeypatch.setattr(
         temporal_module,
         "build_ingestion_input",
-        lambda _settings, _request, *, connection: source_input,
+        lambda _settings, _request, *, connection, **_kwargs: source_input,
     )
     executor = TemporalIngestionExecutor(RuntimeSettings())
     request = _request()
@@ -434,7 +434,7 @@ def test_submission_maps_public_request_without_losing_query_controls(
 
     connection = object()
 
-    def capture(_settings, source, *, connection: object):
+    def capture(_settings, source, *, connection: object, **_kwargs: object):
         nonlocal captured
         captured = (source, connection)
         return expected

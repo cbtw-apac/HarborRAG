@@ -1,7 +1,12 @@
+"""Workflows and activities that each Temporal task queue's worker runs.
+
+Every configured queue gets one registration, and no workflow or activity name is
+registered twice. ``validate_worker_registrations`` checks both before workers start.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from harborrag_runtime.document_stage_catalog import DOCUMENT_STAGE_CATALOG
 from harborrag_runtime.temporal_models import TaskQueueConfig
@@ -11,14 +16,15 @@ from .ingestion_activities import IngestionActivities
 from .maintenance_activities import MaintenanceActivities
 from .reindex_workflow import ReindexWorkflow
 from .retry_workflow import DocumentRetryWorkflow, RetryFailuresWorkflow
+from .scheduled_source_workflow import ScheduledSourceIngestionWorkflow
 from .source_batch_workflow import SourceBatchWorkflow
-from .source_workflow import ScheduledSourceIngestionWorkflow, SourceIngestionWorkflow
+from .source_workflow import SourceIngestionWorkflow
 
 
 def _stage_activities(
     activities: IngestionActivities,
     role: str,
-) -> tuple[Callable[..., Any], ...]:
+) -> tuple[Callable[..., object], ...]:
     return tuple(
         getattr(activities, stage.method_name)
         for stage in DOCUMENT_STAGE_CATALOG
@@ -31,9 +37,19 @@ def worker_registrations(
     maintenance: MaintenanceActivities,
     task_queues: TaskQueueConfig | None = None,
 ) -> tuple[
-    tuple[str, tuple[type[Any], ...], tuple[Callable[..., Any], ...]],
+    tuple[str, tuple[type[object], ...], tuple[Callable[..., object], ...]],
     ...,
 ]:
+    """Return the workflows and activities to register on each task queue.
+
+    Args:
+        activities: Activities of source, document and retry ingestion.
+        maintenance: Projection cleanup and reindex activities.
+        task_queues: Queue names to register on. Defaults to the standard names.
+
+    Returns:
+        One ``(task queue, workflow classes, activity functions)`` triple per queue.
+    """
     task_queues = task_queues or TaskQueueConfig()
     return (
         (
@@ -105,11 +121,22 @@ def worker_registrations(
 
 def validate_worker_registrations(
     registrations: tuple[
-        tuple[str, tuple[type[Any], ...], tuple[Callable[..., Any], ...]],
+        tuple[str, tuple[type[object], ...], tuple[Callable[..., object], ...]],
         ...,
     ],
     expected_task_queues: tuple[str, ...] | None = None,
 ) -> None:
+    """Check that the registrations serve the expected queues and name nothing twice.
+
+    Args:
+        registrations: Triples from ``worker_registrations``.
+        expected_task_queues: Queue names the worker must serve. Defaults to the
+            standard names.
+
+    Raises:
+        RuntimeError: A queue is missing or unexpected, or a workflow or activity
+            name is registered twice.
+    """
     if expected_task_queues is None:
         expected_task_queues = TaskQueueConfig().as_tuple()
     queue_names = tuple(task_queue for task_queue, _, _ in registrations)

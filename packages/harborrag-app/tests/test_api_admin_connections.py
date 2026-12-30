@@ -17,6 +17,7 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.domain.project import Project
+from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.config.connectors.models import to_connector_config, validate
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
@@ -224,6 +225,39 @@ def test_list_test_sync_and_delete(
     assert deleted.status_code == 202 and deleted.json()["job_id"].startswith("job_")
 
 
+def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
+    client: TestClient, app_service: _ConnectionApp
+) -> None:
+    client.put(_PATH, json=_BODY)
+    client.put("/v1/admin/projects/demo/connections/demo-wiki", json=_BODY)
+    connections = app_service.world.control_plane.connections
+    assert isinstance(connections, FakeConnectionRepository)
+    connections.active_schedules = {("acme", "demo", "demo-wiki")}
+    leaving = next(c for c in connections.connections.values() if c.connection_id == "demo-tickets")
+    leaving.status = "deleting"
+
+    def refs(**params: str) -> list[str]:
+        response = client.get("/v1/admin/connections", params=params)
+        assert response.status_code == 200
+        return [item["connection_ref"] for item in response.json()["items"]]
+
+    assert refs(status="deleting") == ["demo/demo-tickets"]
+    assert refs(status="active") == ["demo/demo-wiki"]
+    assert refs(scheduled="true") == ["demo/demo-wiki"]
+    assert refs(scheduled="false") == ["demo/demo-tickets"]
+    assert refs() == ["demo/demo-tickets", "demo/demo-wiki"]
+
+
+def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> None:
+    created = client.put(_PATH, json=_BODY)
+
+    listed = client.get("/v1/admin/connections").json()["items"]
+
+    assert created.json()["next_run_at"] is None
+    assert client.get(_PATH).json()["next_run_at"] is None
+    assert [item["next_run_at"] for item in listed] == [None]
+
+
 def test_projects_and_reader_chips(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp
 ) -> None:
@@ -390,13 +424,18 @@ def test_a_project_named_by_its_display_name_points_at_its_id(client: TestClient
 def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> None:
     created = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 20}})
     kept = client.put(_PATH, json=_BODY)
+    read_kept = client.get(_PATH)
+    listed_kept = client.get("/v1/admin/connections", params={"project_id": "demo"})
     replaced = client.put(_PATH, json={**_BODY, "advanced": {"page_size": None, "max_retries": 5}})
     reset = client.put(_PATH, json={**_BODY, "advanced": {}})
     refused = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 0}})
     too_large = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 101}})
 
+    assert created.status_code == 201
     assert created.json()["advanced"] == {"page_size": 20}
     assert kept.json()["advanced"] == {"page_size": 20}
+    assert read_kept.json()["advanced"] == {"page_size": 20}
+    assert listed_kept.json()["items"][0]["advanced"] == {"page_size": 20}
     assert kept.headers["ETag"] == 'W/"rev-1"'
     assert replaced.json()["advanced"] == {"max_retries": 5}
     assert replaced.headers["ETag"] == 'W/"rev-2"'
@@ -405,6 +444,23 @@ def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> No
     assert refused.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert too_large.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert client.get(_PATH).json()["advanced"] == {}
+
+
+@pytest.mark.parametrize("advanced", [None, {}], ids=["null", "empty"])
+def test_connection_created_without_advanced_settings_stores_no_overrides(
+    client: TestClient, advanced: dict[str, Any] | None
+) -> None:
+    created = client.put(_PATH, json={**_BODY, "advanced": advanced})
+    read = client.get(_PATH)
+    omitted = client.put(_PATH, json=_BODY)
+    echoed = client.put(_PATH, json={**_BODY, "advanced": read.json()["advanced"]})
+
+    assert created.status_code == 201
+    assert created.json()["advanced"] == {}
+    assert read.json()["advanced"] == {}
+    assert omitted.json()["advanced"] == {}
+    assert omitted.headers["ETag"] == created.headers["ETag"]
+    assert echoed.headers["ETag"] == created.headers["ETag"]
 
 
 def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:

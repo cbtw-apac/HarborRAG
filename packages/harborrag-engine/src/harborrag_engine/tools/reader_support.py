@@ -40,6 +40,7 @@ def evidence_item(item: EvidenceReadItem) -> dict[str, object]:
         "ordinal": item.ordinal,
         "section_path": list(item.section_path),
         "citation_locator": item.citation_locator,
+        "document": item.document.to_dict() if item.document is not None else None,
     }
 
 
@@ -136,11 +137,6 @@ def success(
         **data,
         "completion": {"complete": complete, "reasons": reasons},
     }
-
-
-def failure(message: str) -> dict[str, object]:
-    """Build the failure envelope a reader tool returns."""
-    return {"ok": False, "error": message}
 
 
 def _time(value: datetime | None) -> str | None:

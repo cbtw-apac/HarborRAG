@@ -53,12 +53,12 @@ from harborrag_runtime.composition.resources import (
     resource_hints,
     resource_targets,
 )
-from harborrag_runtime.config import load_parser_catalog
 from harborrag_runtime.config.chunking import RefinerConfig, chunking_settings_from
 from harborrag_runtime.config.graph_build import GraphBuildConfig
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
 from harborrag_runtime.connections import default_secret_resolver
+from harborrag_runtime.observability.parse_timing import TimedDocumentParser
 from harborrag_runtime.rate_limiting import build_connector_rate_limiter
 
 from .chunking_profile import build_refiner, default_chunking_config
@@ -71,7 +71,7 @@ from .field_indexes import declared_field_indexes
 from .maintenance.relation_repair import GraphRelationRepairService
 from .maintenance.retention import RetiredVersionPurgeService
 from .observability import IngestionTelemetry, build_model_telemetry
-from .profiles import build_processing_profile
+from .profiles import build_processing_profile, expected_processing_for
 from .source.plan import SourcePlanRepository
 from .source.service import SourceIngestionService
 
@@ -96,6 +96,7 @@ class IngestionRuntimeBuilder:
         chunking_config: ChunkingConfig | None = None,
         chunking_strategies: tuple[ChunkStrategy, ...] = (),
     ) -> None:
+        """Retain the deployment configuration and optional processing implementations."""
         self._settings = settings
         self._normalizer_builder = (
             normalizer_builder or default_source_document_normalizer_builder()
@@ -110,8 +111,7 @@ class IngestionRuntimeBuilder:
             metrics_port=settings.metrics_port,
             metrics_bind_address=settings.metrics_bind_address,
         )
-        parser_catalog = load_parser_catalog(settings.parser_config_path)
-        parser = parser_catalog.build_harbor_parser()
+        parser = settings.parser_catalog.build_harbor_parser()
         chunking = chunking_settings_from(settings)
         boot_chunking = replace(chunking, config=self._chunking_config or chunking.config)
         boot_chunker = build_default_chunker(
@@ -155,7 +155,6 @@ class IngestionRuntimeBuilder:
             parser=parser,
             chunker=boot_chunker,
             chunking=boot_chunking,
-            parsers=parser_catalog,
             build_chunker=lambda config: build_default_chunker(
                 config=config,
                 additional_strategies=self._chunking_strategies,
@@ -176,7 +175,7 @@ class IngestionRuntimeBuilder:
             ),
         )
         dependencies = DocumentReleaseDependencies(
-            parser=parser,
+            parser=TimedDocumentParser(parser, telemetry),
             normalizer=self.build_document_normalizer(),
             chunker=boot_chunker,
             representations=boot_representations,
@@ -200,7 +199,7 @@ class IngestionRuntimeBuilder:
             vector_store=vector_store,
             graph_store=graph,
             failures=ingestion_failure_classifier(),
-            parser_for=run_tools.parser_for,
+            parser_for=lambda run: TimedDocumentParser(run_tools.parser_for(run), telemetry),
             chunker_for=run_tools.chunker_for,
             representations_for=run_tools.representations_for,
         )
@@ -220,7 +219,10 @@ class IngestionRuntimeBuilder:
                 revisions=stores.revisions,
                 secrets=default_secret_resolver(stores.secrets),
                 parser=parser,
-                destination_policy=DestinationPolicy.from_environ(),
+                destination_policy=replace(
+                    DestinationPolicy.from_environ(),
+                    on_response=telemetry.record_connector_response,
+                ),
                 rate_limiter=rate_limiter,
             ),
             connection_health=ConnectionHealth(stores.connections),
@@ -229,6 +231,8 @@ class IngestionRuntimeBuilder:
             ),
             connection_stores=stores,
             config=config,
+            chunking_config=self._chunking_config,
+            chunking_strategies=self._chunking_strategies,
             processing=build_processing_profile(
                 settings,
                 chunking_config=self._chunking_config,
@@ -241,6 +245,11 @@ class IngestionRuntimeBuilder:
                 control=control,
                 documents=documents,
                 relations=relations,
+                expected_processing=expected_processing_for(
+                    settings,
+                    chunking_settings=boot_chunking,
+                    chunking_strategies=self._chunking_strategies,
+                ),
             ),
             relations=relations,
             cleanup=ProjectionCleanupService(

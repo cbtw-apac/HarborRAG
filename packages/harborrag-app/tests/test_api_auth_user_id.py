@@ -194,8 +194,8 @@ def test_stream_names_the_session_before_the_completion(
     assert response.status_code == 200
     frames = _sse_frames(response.text)
     assert frames[0] == (
-        "response.started",
+        "run.started",
         {"session_id": session_id, "mode": "classic", "replayed": False},
     )
-    assert frames[-1][0] == "response.completed"
+    assert frames[-1][0] == "run.completed"
     assert frames[-1][1]["session_id"] == session_id

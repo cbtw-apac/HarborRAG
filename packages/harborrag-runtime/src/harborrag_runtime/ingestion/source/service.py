@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -17,7 +17,15 @@ from harborrag_adapters.repositories.database import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
-from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion import (
+    SUBMISSION_STATE_KEY,
+    IngestionTaskState,
+    ProcessingProfile,
+    SubmissionState,
+)
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
+from harborrag_core.ingestion.run_contracts import RunSettings
+from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import (
     DISCOVERY_SKIPS_KEY,
@@ -32,6 +40,7 @@ from harborrag_engine.ingestion.source.models import (
 from harborrag_engine.ingestion.source.tasks import pending_source_task, source_scan_id
 
 from ...errors import VectorIndexSchemaError
+from ..failure_classification import ingestion_failure_classifier
 from ..maintenance.relation_repair import GraphRelationRepairService
 from .discovery import SourceDiscoveryPlanner
 from .documents import SourceDocumentService
@@ -43,6 +52,39 @@ from .skips import carried_discovery_skips, carried_progress_state, run_skip_sum
 logger = logging.getLogger("harborrag.runtime.ingestion.source")
 
 
+class ProcessingProfileMismatchError(ValueError):
+    """A submitted processing profile differs from the one this worker builds."""
+
+
+_PROCESSING_FIELDS = tuple(ProcessingProfile.model_fields)
+
+
+def check_processing_profile(
+    submitted: object,
+    expected: ProcessingProfile,
+) -> None:
+    """Fail when a submitted processing identity differs from the worker's own build.
+
+    A worker that accepts a foreign identity stamps it on the documents it builds, and a
+    later scan then skips them as unchanged. Compare every field, so a missing or extra
+    field cannot pass.
+
+    Raises:
+        ProcessingProfileMismatchError: One or more fields differ.
+    """
+    differing = [
+        name
+        for name in _PROCESSING_FIELDS
+        if getattr(submitted, name, None) != getattr(expected, name)
+    ]
+    if differing:
+        raise ProcessingProfileMismatchError(
+            "submitted processing profile does not match this worker's build; "
+            f"differing fields: {', '.join(differing)}. Drain workers built before the "
+            "submission, then submit again."
+        )
+
+
 class SourceIngestionService(SourceDocumentOperations):
     """Coordinate authoritative discovery and bounded document dispatch.
 
@@ -50,6 +92,8 @@ class SourceIngestionService(SourceDocumentOperations):
         control: Control-plane database that holds tasks, scans and results.
         documents: Release service that ingests one document.
         relations: Graph relation repair. Without it, finalization skips repair.
+        expected_processing: Builds this worker's processing profile for a run's
+            run settings. Submitted runs are checked against it. ``None`` skips the check.
     """
 
     def __init__(
@@ -58,9 +102,13 @@ class SourceIngestionService(SourceDocumentOperations):
         control: IngestionControlPlaneDatabase,
         documents: DocumentReleaseService,
         relations: GraphRelationRepairService | None = None,
+        expected_processing: Callable[[RunSettings | None], ProcessingProfile] | None = None,
     ) -> None:
+        """Share one control plane across discovery, dispatch, retries and finalization."""
         self._control = control
         self._documents = documents
+        self._expected_processing = expected_processing
+        self._failures = ingestion_failure_classifier()
         self._discovery = SourceDiscoveryPlanner(control)
         self._document_results = SourceDocumentService(
             control=control,
@@ -76,6 +124,20 @@ class SourceIngestionService(SourceDocumentOperations):
             relations=relations,
         )
 
+    def require_expected_processing(
+        self,
+        processing: object,
+        run_settings: RunSettings | None,
+    ) -> None:
+        """Check a submitted processing identity against this worker's build, when enabled.
+
+        Raises:
+            ProcessingProfileMismatchError: The submitted identity differs from this worker's.
+        """
+        if self._expected_processing is None:
+            return
+        check_processing_profile(processing, self._expected_processing(run_settings))
+
     async def ingest(
         self,
         request: SourceIngestionRequest,
@@ -88,21 +150,31 @@ class SourceIngestionService(SourceDocumentOperations):
         the scope, and a PENDING task would look like an unsubmitted durable run.
         Any other error marks the task failed. A failure to record either outcome
         is logged and never hides the run's own error.
+
+        Args:
+            request: The source run to execute.
+            connector: Connector that reads the source.
+
+        Returns:
+            The run's final outcome.
         """
-        logger.info(
-            "Source ingestion started task_id=%s connector_type=%s concurrency=%d",
-            request.task_id,
-            request.connector_type.value,
-            request.document_concurrency,
+        self.require_expected_processing(request.processing, request.run_settings)
+        log_event(
+            logger,
+            "ingestion.source_started",
+            task_id=request.task_id,
+            connector_type=request.connector_type.value,
+            concurrency_count=request.document_concurrency,
         )
         stage = "discovery"
         try:
             discovery = await self.discover(request, connector)
-            logger.info(
-                "Source discovery completed task_id=%s scan_id=%s documents=%d",
-                request.task_id,
-                discovery.scan_id,
-                len(discovery.planned),
+            log_event(
+                logger,
+                "ingestion.discovery_completed",
+                task_id=request.task_id,
+                scan_id=discovery.scan_id,
+                documents_count=len(discovery.planned),
             )
             stage = "dispatch"
             results = await self._dispatch(
@@ -118,47 +190,67 @@ class SourceIngestionService(SourceDocumentOperations):
                 summary=SourceDispatchSummary.from_results(results),
             )
         except asyncio.CancelledError:
-            logger.warning(
-                "Source ingestion interrupted task_id=%s stage=%s", request.task_id, stage
+            log_event(
+                logger,
+                "ingestion.source_interrupted",
+                level=logging.WARNING,
+                task_id=request.task_id,
+                stage=stage,
             )
             try:
                 await self.cancel(request.task_id)
-            except Exception:  # noqa: BLE001 - never mask the cancellation itself
-                logger.exception(
-                    "Source cancellation could not be persisted task_id=%s", request.task_id
+            except Exception as persist_error:  # noqa: BLE001 - never mask the cancellation itself
+                log_failure(
+                    logger,
+                    "ingestion.source_cancel_record_failed",
+                    persist_error,
+                    task_id=request.task_id,
                 )
             raise
         except Exception as error:
             stage = _failure_stage(error, stage)
-            logger.error(
-                "Source %s failed task_id=%s connector_type=%s error_type=%s",
-                stage,
-                request.task_id,
-                request.connector_type.value,
-                type(error).__name__,
+            log_failure(
+                logger,
+                "ingestion.source_failed",
+                error,
+                FailureKind.CLASSIFIED,
+                task_id=request.task_id,
+                connector_type=request.connector_type.value,
+                stage=stage,
             )
             try:
+                failure = self._failures.classify(stage, error)
+                # Preserve the established inline codes for all other failures.
+                code = (
+                    failure.code
+                    if failure.code == DESTINATION_BLOCKED
+                    else f"{stage}_{type(error).__name__.lower()}"
+                )
                 await self.fail(
                     request.task_id,
-                    error_code=f"{stage}_{type(error).__name__.lower()}",
+                    error_code=code,
                     stage=stage,
+                    detail=failure.detail,
                 )
-            except Exception:  # noqa: BLE001 - never mask the run's own error
-                logger.exception(
-                    "Source failure could not be persisted task_id=%s", request.task_id
+            except Exception as persist_error:  # noqa: BLE001 - never mask the run's own error
+                log_failure(
+                    logger,
+                    "ingestion.source_failure_record_failed",
+                    persist_error,
+                    task_id=request.task_id,
                 )
-            raise error
-        logger.info(
-            "Source ingestion completed task_id=%s scan_id=%s status=%s "
-            "discovered=%d published=%d unchanged=%d failed=%d removals=%d",
-            outcome.task_id,
-            outcome.scan_id,
-            outcome.status.value,
-            outcome.discovered,
-            outcome.published,
-            outcome.unchanged,
-            outcome.failed,
-            len(outcome.removal_candidates),
+            raise
+        log_event(
+            logger,
+            "ingestion.source_completed",
+            task_id=outcome.task_id,
+            scan_id=outcome.scan_id,
+            status=outcome.status.value,
+            discovered_count=outcome.discovered,
+            published_count=outcome.published,
+            unchanged_count=outcome.unchanged,
+            failed_count=outcome.failed,
+            removals_count=len(outcome.removal_candidates),
         )
         return outcome
 
@@ -170,11 +262,15 @@ class SourceIngestionService(SourceDocumentOperations):
         skips counted so far at discovery and per document.
         """
         if await self._control.source_scans.cancel_if_started(source_scan_id(task_id)):
-            logger.info("Open source scan cancelled task_id=%s", task_id)
+            log_event(logger, "ingestion.source_scan_cancelled", task_id=task_id)
         task = await self._control.tasks.get(task_id)
         if task is None or task.status == IngestionTaskState.CANCELLED:
-            logger.debug(
-                "Source cancellation skipped task_id=%s reason=missing_or_cancelled", task_id
+            log_event(
+                logger,
+                "ingestion.source_cancel_skipped",
+                level=logging.DEBUG,
+                task_id=task_id,
+                reason="missing_or_cancelled",
             )
             return
         if task.status in {
@@ -182,10 +278,13 @@ class SourceIngestionService(SourceDocumentOperations):
             IngestionTaskState.PARTIAL,
             IngestionTaskState.FAILED,
         }:
-            logger.debug(
-                "Source cancellation skipped task_id=%s reason=terminal status=%s",
-                task_id,
-                task.status.value,
+            log_event(
+                logger,
+                "ingestion.source_cancel_skipped",
+                level=logging.DEBUG,
+                task_id=task_id,
+                reason="terminal",
+                status=task.status.value,
             )
             return
         await self._control.tasks.transition(
@@ -197,10 +296,10 @@ class SourceIngestionService(SourceDocumentOperations):
                 "cancelled_at_safe_boundary": True,
             },
         )
-        logger.info("Source ingestion cancelled task_id=%s", task_id)
+        log_event(logger, "ingestion.source_cancelled", task_id=task_id)
 
     async def is_cancelled(self, task_id: str) -> bool:
-        """Whether the run is recorded as cancelled, as a Temporal cancel records it."""
+        """Return whether the task is recorded cancelled, as a Temporal cancel records it."""
         task = await self._control.tasks.get(task_id)
         return task is not None and task.status is IngestionTaskState.CANCELLED
 
@@ -220,13 +319,26 @@ class SourceIngestionService(SourceDocumentOperations):
         if task.status == IngestionTaskState.PAUSED:
             await self._control.tasks.transition(task_id, IngestionTaskState.RUNNING)
 
-    async def fail(self, task_id: str, *, error_code: str, stage: str = "discovery") -> None:
-        """Persist one terminal source-workflow failure without runtime details.
+    async def fail(
+        self,
+        task_id: str,
+        *,
+        error_code: str,
+        stage: str = "discovery",
+        detail: str | None = None,
+    ) -> None:
+        """Persist a terminal source failure and any approved destination guidance.
 
         The failed task keeps the counts of what discovery skipped, so status
         views still show them, and the progress bridge's state. When finalization
         recorded the stage it failed in, the task keeps that summary instead and
         ``stage`` is ignored. A task that already ended is left as it is.
+
+        Args:
+            task_id: Source task whose scan should close.
+            error_code: Durable failure category for the run.
+            stage: Stage that failed when finalization did not record one.
+            detail: Candidate policy guidance from the executor or a replayed activity.
         """
         await self._control.source_scans.fail_if_started(
             source_scan_id(task_id),
@@ -239,30 +351,41 @@ class SourceIngestionService(SourceDocumentOperations):
             IngestionTaskState.FAILED,
             IngestionTaskState.CANCELLED,
         }:
-            logger.debug(
-                "Source failure persistence skipped task_id=%s error_code=%s reason=terminal",
-                task_id,
-                error_code,
+            log_event(
+                logger,
+                "ingestion.source_fail_skipped",
+                level=logging.DEBUG,
+                task_id=task_id,
+                error_code=error_code,
+                reason="terminal",
             )
             return
+        detail = public_failure_detail(error_code, detail)
+        summary = (
+            dict(task.summary)
+            if _finalization_failed(task.summary)
+            else {
+                "failed_stage": stage,
+                **carried_discovery_skips(task.summary),
+                **carried_progress_state(task.summary),
+            }
+        )
+        summary["error_code"] = error_code
+        if detail is None:
+            summary.pop("error_detail", None)
+        else:
+            summary["error_detail"] = detail
         await self._control.tasks.transition(
             task_id,
             IngestionTaskState.FAILED,
-            summary=(
-                {**task.summary, "error_code": error_code}
-                if _finalization_failed(task.summary)
-                else {
-                    "failed_stage": stage,
-                    "error_code": error_code,
-                    **carried_discovery_skips(task.summary),
-                    **carried_progress_state(task.summary),
-                }
-            ),
+            summary=summary,
         )
-        logger.warning(
-            "Source ingestion marked failed task_id=%s error_code=%s",
-            task_id,
-            error_code,
+        log_event(
+            logger,
+            "ingestion.source_marked_failed",
+            level=logging.WARNING,
+            task_id=task_id,
+            error_code=error_code,
         )
 
     async def discover(
@@ -287,11 +410,13 @@ class SourceIngestionService(SourceDocumentOperations):
             connector,
             scan_id=scan_id,
         )
-        logger.debug(
-            "Source discovery plan persisted task_id=%s scan_id=%s documents=%d",
-            request.task_id,
-            scan_id,
-            len(planned),
+        log_event(
+            logger,
+            "ingestion.discovery_plan_persisted",
+            level=logging.DEBUG,
+            task_id=request.task_id,
+            scan_id=scan_id,
+            documents_count=len(planned),
         )
         return SourceDiscoveryRun(scan_id=scan_id, planned=planned)
 
@@ -344,7 +469,9 @@ class SourceIngestionService(SourceDocumentOperations):
     async def complete_discovery(self, scan_id: str) -> None:
         """Make a scan authoritative after its dispatch plan is durable."""
         await self._control.source_scans.complete(scan_id)
-        logger.debug("Source discovery scan completed scan_id=%s", scan_id)
+        log_event(
+            logger, "ingestion.discovery_scan_completed", level=logging.DEBUG, scan_id=scan_id
+        )
 
     async def discovery_skip_counts(self, task_id: str) -> dict[str, int]:
         """Return the discovery-time skip counts recorded on the task so far."""
@@ -406,7 +533,7 @@ class SourceIngestionService(SourceDocumentOperations):
         )
         await self._control.tasks.create(
             pending_source_task(request).model_copy(
-                update={"summary": {"submission_state": "executor"}}
+                update={"summary": {SUBMISSION_STATE_KEY: SubmissionState.EXECUTOR.value}}
             )
         )
         await self._control.tasks.transition(
@@ -423,7 +550,7 @@ class SourceIngestionService(SourceDocumentOperations):
 
 
 def _finalization_failed(summary: Mapping[str, object]) -> bool:
-    """Whether a finalization attempt recorded its failed stage and counts on the task."""
+    """Return whether a finalization attempt recorded its failed stage on the task."""
     failed_stage = summary.get("failed_stage")
     return isinstance(failed_stage, str) and bool(failed_stage)
 
@@ -438,7 +565,7 @@ def _failure_stage(error: Exception, stage: str) -> str:
 
 
 def _schema_mismatch_dimensions(error: HarborStorageValidationError) -> tuple[int, int] | None:
-    """Both dimensions when ``error`` is the existing-index schema mismatch, else None.
+    """Return both dimensions when ``error`` is the index schema mismatch, else None.
 
     Only that mismatch is a configuration verdict the operator can act on; other
     validation failures (an invalid tenant or index name, say) keep their type.
@@ -455,7 +582,7 @@ def _schema_mismatch_dimensions(error: HarborStorageValidationError) -> tuple[in
 def _schema_mismatch_message(
     error: HarborStorageValidationError, existing: int, configured: int
 ) -> str:
-    """Authored text plus the safe values the adapter attached, never its message."""
+    """Build the error text from authored words and the adapter's safe values only."""
     index = error.context.resource_name
     subject = f"Vector index {index!r}" if isinstance(index, str) and index else "The vector index"
     detail = (

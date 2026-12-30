@@ -1,15 +1,15 @@
 [project]
 name = "harborrag-app"
-version = "2.0.0"
+version = "2.0.1"
 description = "CLI and API package boundary for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0",
-    "harborrag-runtime==2.0.0",
-    "harborrag-engine==2.0.0",
+    "harborrag-core==2.0.1",
+    "harborrag-runtime==2.0.1",
+    "harborrag-engine==2.0.1",
     "click>=8.4.0,<9",
     "pydantic>=2.13,<3",
     "python-dotenv>=1,<2",
@@ -37,11 +37,11 @@ api = [
     "sse-starlette>=2.1",
     "websockets>=12",
 ]
-durable = ["harborrag-runtime[temporal]==2.0.0"]
+durable = ["harborrag-runtime[temporal]==2.0.1"]
 production = [
     # chunking-code: `harborrag ingestions start --inline` chunks inline and requires the code grammars.
-    "harborrag-adapters[chunking-code,control-plane,falkordb,llm,postgres,qdrant,s3]==2.0.0",
-    "harborrag-runtime[temporal]==2.0.0",
+    "harborrag-adapters[chunking-code,control-plane,falkordb,llm,opentelemetry,postgres,qdrant,s3]==2.0.1",
+    "harborrag-runtime[temporal]==2.0.1",
 ]
 
 [build-system]

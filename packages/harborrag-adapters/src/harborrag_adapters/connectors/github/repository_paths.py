@@ -280,14 +280,17 @@ def github_blob_url(
         web_url: GitHub web URL from the connector config.
         owner: Repository owner from the connector config.
         repo: Repository name from the connector config.
-        ref: Ref the run resolved, spliced as given.
+        ref: Ref the run resolved. It is percent-encoded with ``/`` kept, so a
+            branch such as ``fix#12`` stays in the path instead of becoming a
+            fragment.
         path: Repository-relative file path.
 
     Returns:
         The ``blob`` page URL of the file.
     """
     encoded_path = quote(normalize_repo_path(path), safe="/")
-    return f"{web_url.rstrip('/')}/{owner}/{repo}/blob/{ref}/{encoded_path}"
+    encoded_ref = quote(ref, safe="/")
+    return f"{web_url.rstrip('/')}/{owner}/{repo}/blob/{encoded_ref}/{encoded_path}"
 
 
 def _has_parent_segment(value: str) -> bool:

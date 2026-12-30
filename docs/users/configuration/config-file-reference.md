@@ -24,12 +24,14 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_MODEL_CONFIG_PATH` | `config/models/models.yaml` | Model catalog, shared by HTTP and CLI chat, ingestion and retrieval ([Model Configuration](model-config.md)) |
 | `HARBORRAG_GRAPH_BUILD_CONFIG_PATH` | `config/graph/build.yaml` | Graph build file ([Graph Build Configuration](graph-build-config.md)) |
 | `HARBORRAG_SETTINGS_SEED_PATH` | `config/settings.yaml` | Runtime settings seed file ([Runtime Settings](runtime-settings.md#seed-file-and-drift)) |
-| `HARBORRAG_SCHEDULE_CONFIG_PATH` | `config/sources/schedules.yaml` | Declarative schedules the API syncs at startup; the API image sets `/app/config/sources/schedules.yaml` ([Scheduled Ingestion](../scheduled-ingestion.md)) |
+| `HARBORRAG_SCHEDULE_CONFIG_PATH` | `config/sources/schedules.yaml` | Declarative schedules the API syncs at startup; the API image sets `/app/config/sources/schedules.yaml` ([Scheduled Ingestion](../scheduled-ingestion.md#declare-schedules-in-a-file)) |
+| `HARBORRAG_SCHEDULE_TASK_QUEUE` | `harborrag-schedules` | Temporal task queue that every API replica polls to run the slots of `/v1/admin/schedules`. It does not keep two deployments in one Temporal namespace apart; give each its own `HARBORRAG_TEMPORAL_NAMESPACE`. Existing schedules keep their queue until each is written again with `PUT` ([Scheduled Ingestion](../scheduled-ingestion.md#how-a-schedule-runs)) |
 | `HARBORRAG_CONTROL_DB_URL` | `sqlite+aiosqlite:///./harborrag_control.db` | Control database, where connections, runs and settings live; must not be SQLite unless `HARBORRAG_ENV=dev` |
 | `HARBORRAG_CONTROL_DB_POOL_SIZE` | `40` | Connections each Postgres control-database pool keeps, 1 to 100 |
 | `HARBORRAG_CONTROL_DB_MAX_OVERFLOW` | `32` | Extra connections each pool opens under load, 0 to 200 |
 | `HARBORRAG_SECRETS_ENCRYPTION_KEY` | None | Encrypts stored connector credentials; with a control database that is not SQLite, every process that opens them (API, worker, checkout CLI) needs it, with the same value |
 | `HARBORRAG_TEMPORAL_TARGET` | `localhost:7233` | Temporal frontend |
+| `HARBORRAG_TEMPORAL_NAMESPACE` | `connection.namespace` in `config/temporal.yaml`, `harborrag` as shipped | Temporal namespace; give each deployment its own, because Temporal Schedule and workflow IDs are unique only within a namespace |
 | `HARBORRAG_TEMPORAL_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for Temporal without TLS that is not on loopback; ignored outside `dev`, like `connection.allow_insecure_remote` in `config/temporal.yaml` |
 | `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` | `http://localhost:9000` | S3-compatible object store |
 | `HARBORRAG_OBJECT_STORE_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for plaintext object storage that is not on loopback; ignored outside `dev` |
@@ -39,7 +41,7 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_QDRANT_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for plain-HTTP Qdrant that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_FALKORDB_HOST` | `localhost` | FalkorDB, the graph store |
 | `HARBORRAG_FALKORDB_PORT` | `6379` | FalkorDB port |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; each tenant's graph is named `{HARBORRAG_STORAGE_NAMESPACE_PREFIX}_{tenant_id}` |
 | `HARBORRAG_FALKORDB_MAX_CONNECTIONS` | `32` | FalkorDB connection pool size |
 | `HARBORRAG_FALKORDB_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for FalkorDB without SSL that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_GRAPH_RELATION_REPAIR_CONCURRENCY` | `8` | Concurrent graph relation repairs |
@@ -67,7 +69,7 @@ refuse to start until you set `HARBORRAG_QDRANT_GRPC_PORT` or
 `HARBORRAG_QDRANT_PREFER_GRPC=false`. Without that check, a mapped port such as `16333`
 would still send vectors to port `6334`, which can belong to another Qdrant. The first
 time a process opens the vector store, it logs where vectors go, such as
-`Vector store target=Qdrant gRPC localhost:16334`.
+`composition.vector_store_selected backend=qdrant transport_kind=grpc server_address=localhost server_port=16334`.
 
 **Database pools.** Pool size and overflow apply to each pool, and one process can open
 several pools on the same database. Size Postgres `max_connections` for every pool of
@@ -120,7 +122,7 @@ The MCP server keeps transport and tool policy separate from model policy.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `HARBORRAG_MCP_CONFIG_PATH` | `config/mcp/server.yaml` | Versioned tool defaults, limits, enablement and tenant overrides |
-| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
+| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory, or under the checkout with `--local-stack-root`. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
 | `HARBORRAG_MCP_BEARER_TOKEN` | None | Local HTTP owner token; at least 32 bytes |
 | `HARBORRAG_MCP_HOST` | `127.0.0.1` | HTTP bind address. One that is not loopback is refused outside a development container; see `HARBORRAG_MCP_ALLOW_INSECURE_BIND` |
 | `HARBORRAG_MCP_ALLOWED_HOSTS` | None | Comma-separated host names the HTTP server answers besides `127.0.0.1`, `localhost` and `::1`, such as a reverse proxy's |
@@ -152,7 +154,6 @@ environment variables:
 | `EngineConfig` (`harborrag_engine.config`) | `tenant` | `default` | Label in diagnostics |
 | | `environment` | `local` | Label in diagnostics |
 | `EnginePolicy` (`harborrag_engine.policy`) | `max_concurrency` | `4` | At least one |
-| | `retrieval_top_k` | `10` | Default retrieval result count |
+| | `retrieval_top_k` | `10` | Not used in this release |
 
-`CompositionRoot.diagnostics()` reports these settings, and
-`CompositionRoot.production()` assembles them with the control-plane repositories.
+`CompositionRoot.diagnostics()` reports the other three settings.

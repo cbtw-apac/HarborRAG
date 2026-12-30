@@ -51,6 +51,15 @@ jobs:
       #   when loading a sharded checkpoint from an untrusted source; HarborRAG loads
       #   models from pinned Hugging Face releases.
       #   REMOVE when accelerate ships a fixed release and uv.lock picks it up.
+      #
+      # CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9 - pillow ImageMath integer divide or
+      #   modulo of INT32_MIN by -1 raises a hardware exception and crashes the
+      #   process. Affects `<= 13.0.0`; 13.0.0 is the newest release on PyPI and the
+      #   fix (python-pillow/Pillow#10641) is not released yet. Pillow is required by
+      #   python-pptx, pytesseract, rapidocr and the Docling, MinerU and Paddle PDF
+      #   parsers. Reached only through ImageMath with a -1 operand; neither HarborRAG
+      #   nor its installed dependencies call ImageMath.
+      #   REMOVE when Pillow ships a fixed release and uv.lock picks it up.
       - name: Audit locked Python dependencies
         run: |
           uv export --frozen --all-packages --all-extras --no-dev \
@@ -60,7 +69,9 @@ jobs:
             --requirement /tmp/harborrag-audit-requirements.txt \
             --disable-pip --no-deps \
             --ignore-vuln CVE-2026-69112 \
-            --ignore-vuln GHSA-4j2p-28q2-5m79
+            --ignore-vuln GHSA-4j2p-28q2-5m79 \
+            --ignore-vuln CVE-2026-137940 \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: Validate pre-commit config
         run: uv run pre-commit validate-config .pre-commit-config.yaml

@@ -24,6 +24,10 @@ class IngestionListQuery(ApiModel):
     project_id: str | None = None
     connection_ref: str | None = None
     status: Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"] | None = None
+    trigger: Literal["user", "api_key", "schedule"] | None = Field(
+        default=None, description="Who or what started the run"
+    )
+    schedule_id: str | None = Field(default=None, description="Only runs this schedule started")
     created_after: AwareDatetime | None = None
     cursor: str | None = None
     limit: int = Field(default=20, ge=1, le=100)
@@ -33,6 +37,7 @@ class IngestionDocumentItem(ApiModel):
     """One document of an ingestion and its outcome."""
 
     document_ref: VerbatimText
+    title: str | None = None
     document_id: str
     status: Literal["succeeded", "skipped", "failed"]
     stage: Literal["capture", "interpret", "commit", "derive", "publish"]
@@ -65,6 +70,7 @@ class FailureOut(ApiModel):
     ingestion_id: str
     connection_ref: str
     document_ref: VerbatimText
+    title: str | None = None
     stage: FailureStage
     error_category: str
     message: str

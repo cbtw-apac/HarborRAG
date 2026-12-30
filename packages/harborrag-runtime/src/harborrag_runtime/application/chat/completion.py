@@ -27,6 +27,7 @@ class CompletionUsage:
     completion_tokens: int
     reasoning_tokens: int
     cost_usd: float | None
+    citations_dropped: int = 0
     reasoning: str = "off"
 
 
@@ -60,6 +61,7 @@ class Completion:
                 "completion_tokens": usage.completion_tokens,
                 "reasoning_tokens": usage.reasoning_tokens,
                 "cost_usd": usage.cost_usd,
+                "citations_dropped": usage.citations_dropped,
             },
         }
 

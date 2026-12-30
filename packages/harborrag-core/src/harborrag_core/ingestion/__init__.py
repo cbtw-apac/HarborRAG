@@ -42,6 +42,7 @@ from .identity import (
     reject_runtime_fields,
 )
 from .lifecycle_contracts import (
+    DEFAULT_ACTOR_TYPE,
     TASK_PROVENANCE_KEYS,
     ActiveDocumentVersion,
     DocumentFailure,
@@ -99,6 +100,7 @@ from .source_contracts import (
     StoredSourceItem,
 )
 from .states import (
+    SUBMISSION_STATE_KEY,
     BindingKind,
     CleanupJobState,
     DocumentIngestionOutcome,
@@ -111,6 +113,7 @@ from .states import (
     ReindexJobState,
     SourceAdmissionDecision,
     SourceScanState,
+    SubmissionState,
     is_explicitly_retryable_failure_code,
     is_retryable_failure_code,
 )
@@ -121,6 +124,7 @@ from .task_query_contracts import (
     TaskDocumentPage,
     TaskPage,
     TaskRegistration,
+    TaskTrigger,
 )
 
 __all__ = [
@@ -168,6 +172,8 @@ __all__ = [
     "IndexVerificationResult",
     "IngestionTask",
     "IngestionTaskState",
+    "SUBMISSION_STATE_KEY",
+    "SubmissionState",
     "KnowledgeNodeKind",
     "KnowledgeGraphTraversal",
     "ChunkValidationError",
@@ -213,10 +219,12 @@ __all__ = [
     "SparseEncoderProfile",
     "SparseEncoding",
     "TASK_PROVENANCE_KEYS",
+    "DEFAULT_ACTOR_TYPE",
     "TaskDocumentResult",
     "TaskDocumentPage",
     "TaskPage",
     "TaskRegistration",
+    "TaskTrigger",
     "VectorProjectionVerification",
     "canonical_document_bytes",
     "identity_for_source",

@@ -31,12 +31,12 @@ The ranges below are the effective values of the shipped
 | --- | --- | --- | --- |
 | `vector_search` | `query`, `tenant_id` | `top_k` (1–20, default 5), `lane` (`dense`/`sparse`/`hybrid`, default `hybrid`), `mode` (`flat`/`local_semantic`, default `flat`), `filters`, `observe_graph` (default false; see [below](#observe_graph-returns-an-empty-observation)), `include_content` (default true), `score_threshold` (0.0–1.0) | Matching chunks, retrieval diagnostics and cost availability |
 | `fetch_evidence` | `tenant_id`, `items[].chunk_id` (1–10 items) | Expected document and version IDs per item | Canonical text, a citation locator, and `available`/`unavailable`/`output_limit` per item |
-| `get_document_context` | `tenant_id`, `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered chunks, and a cursor bound to the tenant, principal and version |
+| `get_document_context` | `tenant_id`, `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered evidence chunks, and a cursor bound to the tenant, principal and version |
 | `list_sources` | `tenant_id` | Source IDs, connector types, `cursor`, `limit` (1–20) | Only the source scopes the caller may read, with freshness metadata; never connection configuration |
 | `describe_graph` | None | None | `ok`, `versions`, `layers` and `properties` of the graph model |
 | `graph_triplet_search` | `tenant_id`, plus at least one of `subject`, `predicate`, `object` | `limit` (1–20, default 10) | Active canonical subject–predicate–object records |
 | `graph_subgraph_search` | `tenant_id`, `start_node` | Relation types, depth (1–4), nodes (1–20), direction | The permitted neighbourhood, at most 40 edges, with completion reasons |
-| `graph_path_search` | `tenant_id`, `start_node`, `end_node` | Relation types, depth (1–4), paths (1–5), direction | Permitted bounded paths with stable relation provenance |
+| `graph_path_search` | `tenant_id`, `start_node`, `end_node` | Relation types, depth (1–4), paths (1–5), direction | Permitted bounded paths with stable relation provenance, or an `outcome` that says which node does not exist |
 | `resolve_graph_nodes` | `tenant_id`, `selector` | Source IDs, entity types, `limit` (1–10) | Unique, ambiguous or no-match candidates |
 | `list_documents` | `tenant_id` | `cursor`, `limit` (1–20) | Active readable documents with title, version, source and chunk count |
 | `find_entities` | `tenant_id`, `query` | `facets`, `source_ids`, `limit` (1–20, default 10) | Ranked entities with summary, facets, and evidence chunk IDs for `fetch_evidence` |
@@ -55,14 +55,67 @@ What the catalog leaves out:
 The server also sends clients that show server-level `instructions` a short
 guide to which tool fits which question.
 
+## Document references
+
+Use the `document` object on each `vector_search` result, available
+`fetch_evidence` item and `get_document_context` chunk to group and cite passages.
+Search includes it even with `include_content: false`. Pass its `document_id`
+and `document_version_id` as `expected_document_id` and
+`expected_document_version_id` when fetching a chunk to pin the citation.
+
+| Fields | Meaning |
+| --- | --- |
+| `document_id`, `document_version_id` | Stable document ID and the indexed version that supplied this passage |
+| `document_kind`, `title`, `updated_at` | Document type, display title and source modification time |
+| `source_type`, `source_key`, `connection_id` | Connector type, native item key and ingestion connection |
+| `project_id` | HarborRAG source scope ID, which can differ from a provider's project ID |
+| `url`, `page`, `section_path` | HTTP(S) source link, first page and ordered headings |
+| `parent_document_id` | Attachment parent ID when the caller may see it. A retired parent's ID can remain visible while its content is unavailable. |
+
+Each reference includes all fields. Missing values are `null`, and absent
+headings are `[]`. Older indexes may lack details such as the title or kind.
+Search fills missing source identities when possible. Fetch and context read
+the reference from the canonical chunk. The source link and the citation
+locator's `uri` omit fragments and retain only page identifiers in the query
+(`pageId`, `sourcedoc` and `file`). A rejected link leaves `url` null and
+removes `uri` from the locator.
+
+Clients with strict output schemas should accept the new nullable `document`
+field. Search requires the key in each result. Unavailable and over-budget
+fetch items return `document: null`.
+
+## When a tool call fails
+
+A failed call carries an error code that says whose problem it is. Over MCP the
+call returns an error result whose text starts with the code, such as
+`no_indexed_content: No content has been ingested yet, so there is nothing to search`.
+Called from Python, a tool returns `ok: false`, an `error` message and the same
+code as `error_code`.
+
+| `error_code` | Meaning | What to do |
+| --- | --- | --- |
+| `invalid_request` | An argument is wrong; the message says which. | Fix the argument and call again. |
+| `query_too_broad` | A graph query outlived the store's deadline, and the tool's arguments can narrow it. | Narrow it as the message suggests. |
+| `not_enabled` | The deployment has not turned this feature on, such as entity search. | Use another tool, or ask the operator. |
+| `no_indexed_content` | Nothing has been ingested for this tenant yet. | Ingest a source, then search again. |
+| `not_configured` | The server has no backend for this tool. | Ask the operator; retrying does not help. |
+| `backend_unavailable` | A store or model the tool needs failed or timed out. | Retry later; the operator sees the cause in the server logs. |
+
+The message never contains stored content, store names or provider details. A
+call refused before the tool runs, for example because an argument breaks the
+tool's schema or the token does not grant the tenant, carries no code; its
+message says what to fix. Only `not_configured` and `backend_unavailable` count
+toward the server's error rate.
+
 ## Defaults and limits
 
 Each deployment sets tool defaults and limits in
 [`config/mcp/server.yaml`](../../../../config/mcp/server.yaml); see
 [Tool configuration](tool-configuration.md#tool-configuration). The shipped
 file sets `vector_search` `top_k` to 5 and leaves `observe_graph` off. To see
-the values a tenant actually gets, read `GET /api/tools?tenant_id=<tenant>` on
-the server's HTTP transport.
+the values this file gives a tenant, read `GET /api/tools?tenant_id=<tenant>` on
+the server's HTTP transport. A tenant's `retrieval.top_k` runtime setting
+replaces the `top_k` default and is not shown there.
 
 - For compact discovery, call `vector_search` with `include_content: false`,
   then fetch the chunks you choose with `fetch_evidence`.
@@ -74,8 +127,7 @@ the server's HTTP transport.
   explicitly instead of being shown as complete. Every metadata and content
   read checks publication and permissions again after reading.
 - Cursors are scoped to the tenant and principal and live in process memory,
-  so a server restart invalidates them. An agent's cursors stay valid for the
-  lifetime of its tool provider, normally one run.
+  so a server restart invalidates them. They expire after 24 hours.
 
 Over HTTP, tool calls accept `reader` and `owner` tokens that hold the tenant.
 Changing the server's configuration needs the `owner` token; see
@@ -148,22 +200,24 @@ the graph tools.
 
 `McpServer` records every call attempt and its outcome, validates each declared
 JSON schema, and enforces argument, result-count and output-size budgets.
-Every call passes these steps in order:
+Every call passes these checks:
 
-1. **Capability check**: all eleven tools declare `read`; nothing else is
-   registered. The separate Explorer server calls the reader tools through
-   this same pipeline.
-2. **Schema validation**: the declared JSON schema, with
-   `additionalProperties: false`.
-3. **Argument budget**: a ceiling on the size of the serialized arguments.
-4. **Tenant scope**: every tool except `describe_graph` requires `tenant_id`,
-   and `filters` cannot carry a `tenant_id` to reach another tenant.
-5. **Execution**: retrieval runs as the caller's principal, so source and
-   document permissions apply.
-6. **Result budgets**: ceilings on the result count and the serialized output.
-7. **Audit**: an owner-only JSONL record of the principal, a *digest* of the
-   arguments, and the outcome. Raw query text and bearer tokens are never
-   written.
+- **Tenant scope**: every tool except `describe_graph` requires `tenant_id`,
+  which must match the caller's tenant, and `filters` cannot carry a
+  `tenant_id` to reach another tenant.
+- **Capability check**: all eleven tools declare `read`; nothing else is
+  registered. The separate Explorer server calls the reader tools through
+  this same pipeline.
+- **Argument budget**: a ceiling on the size of the serialized arguments.
+- **Schema validation**: the declared JSON schema, with
+  `additionalProperties: false`.
+- **Execution**: retrieval runs as the caller's principal, so source and
+  document permissions apply.
+- **Result budgets**: ceilings on the result count and the serialized output.
+- **Audit**: an owner-only JSONL record of the principal, the tenant, a
+  *digest* of the arguments, and the outcome. A call refused because the token
+  does not hold its tenant is recorded too, from an MCP client or from the Tool
+  Playground. Raw query text and bearer tokens are never written.
 
 Network transports must use an authentication provider. The only exception is
 local stdio, which opens no network listener and which the caller selects

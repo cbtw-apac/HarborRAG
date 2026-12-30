@@ -32,11 +32,18 @@ from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 
 from .mapping import connection_to_domain, utc_now
 from .schemas import ConnectionRevisionRow, SourceRow
+from .schemas_schedules import ScheduleRow
 from .session import SessionFactory
 
 logger = logging.getLogger("harborrag.adapters.control_plane.connections")
 
 _ATTENTION_RANK = sa.case((SourceRow.status.in_(sorted(ATTENTION_STATUSES)), 0), else_=1)
+_ACTIVE_SCHEDULE = sa.exists().where(
+    ScheduleRow.tenant_id == SourceRow.tenant_id,
+    ScheduleRow.project_id == SourceRow.project_id,
+    ScheduleRow.connection_id == SourceRow.connection_id,
+    ScheduleRow.paused_at.is_(None),
+)
 
 
 @dataclass(slots=True)
@@ -80,19 +87,25 @@ class SqlConnectionRepository:
         status: ConnectionStatus | None = None,
         limit: int | None = None,
         cursor: str | None = None,
+        scheduled: bool | None = None,
     ) -> tuple[list[Connection], str | None]:
-        """Connections needing attention first, then by project and ``connection_id``."""
-        statement = sa.select(SourceRow).order_by(
-            _ATTENTION_RANK, SourceRow.project_id, SourceRow.connection_id
+        """Connections needing attention first, then by project and ``connection_id``.
+
+        ``scheduled`` is checked inside the query, before the page is cut.
+        """
+        statement = (
+            sa.select(SourceRow)
+            .where(
+                *_matching(
+                    tenant_ids=tenant_ids,
+                    project_id=project_id,
+                    source_type=source_type,
+                    status=status,
+                    scheduled=scheduled,
+                )
+            )
+            .order_by(_ATTENTION_RANK, SourceRow.project_id, SourceRow.connection_id)
         )
-        if tenant_ids is not None:
-            statement = statement.where(SourceRow.tenant_id.in_(tenant_ids))
-        if project_id is not None:
-            statement = statement.where(SourceRow.project_id == project_id)
-        if source_type is not None:
-            statement = statement.where(SourceRow.source_type == source_type)
-        if status is not None:
-            statement = statement.where(SourceRow.status == status)
         if cursor is not None:
             statement = statement.where(_after(*decode_connection_cursor(cursor)))
         if limit is not None:
@@ -113,6 +126,7 @@ class SqlConnectionRepository:
         connection: Connection,
         *,
         expected_version: int | None = None,
+        expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create or overwrite a connection under the port's precondition rules."""
@@ -126,7 +140,7 @@ class SqlConnectionRepository:
                     )
                 )
                 if row is None:
-                    if expected_version is not None:
+                    if expected_version is not None or expected_status is not None:
                         raise HarborPreconditionFailedError("connection does not exist")
                     row = _new_row(connection)
                     session.add(row)
@@ -136,7 +150,7 @@ class SqlConnectionRepository:
                     raise HarborPreconditionFailedError("connection already exists")
                 if expected_version is not None and expected_version != row.version:
                     raise HarborPreconditionFailedError("connection version does not match")
-                updated = await _swap(session, row, connection)
+                updated = await _swap(session, row, connection, expected_status)
                 return updated, "overwritten"
         except IntegrityError as error:
             raise _integrity_conflict(create_only) from error
@@ -240,6 +254,29 @@ def _listed(row: SourceRow) -> Connection | None:
         return None
 
 
+def _matching(
+    *,
+    tenant_ids: frozenset[str] | None,
+    project_id: str | None,
+    source_type: str | None,
+    status: ConnectionStatus | None,
+    scheduled: bool | None,
+) -> list[sa.ColumnElement[bool]]:
+    """Return one condition per set list filter."""
+    conditions: list[sa.ColumnElement[bool]] = []
+    if tenant_ids is not None:
+        conditions.append(SourceRow.tenant_id.in_(tenant_ids))
+    if project_id is not None:
+        conditions.append(SourceRow.project_id == project_id)
+    if source_type is not None:
+        conditions.append(SourceRow.source_type == source_type)
+    if status is not None:
+        conditions.append(SourceRow.status == status)
+    if scheduled is not None:
+        conditions.append(_ACTIVE_SCHEDULE if scheduled else ~_ACTIVE_SCHEDULE)
+    return conditions
+
+
 def _after(rank: int, project_id: str, connection_id: str) -> sa.ColumnElement[bool]:
     """Keyset predicate for rows strictly after ``(rank, project_id, connection_id)``."""
     return sa.or_(
@@ -278,15 +315,27 @@ def _new_row(connection: Connection) -> SourceRow:
     )
 
 
-async def _swap(session: AsyncSession, row: SourceRow, connection: Connection) -> Connection:
+async def _swap(
+    session: AsyncSession,
+    row: SourceRow,
+    connection: Connection,
+    expected_status: ConnectionStatus | None,
+) -> Connection:
     """Overwrite mutable columns only if ``row.version`` is still current."""
     read_version = row.version
+    statement = sa.update(SourceRow).where(
+        SourceRow.id == row.id, SourceRow.version == read_version
+    )
+    if expected_status is not None:
+        # Worker health and deletion transitions do not advance the version.
+        statement = statement.where(
+            SourceRow.status == expected_status, SourceRow.id == connection.id
+        )
+
     result = cast(
         CursorResult[Any],
         await session.execute(
-            sa.update(SourceRow)
-            .where(SourceRow.id == row.id, SourceRow.version == read_version)
-            .values(
+            statement.values(
                 source_type=connection.source_type,
                 name=connection.name,
                 credentials=dict(connection.credentials),
@@ -295,12 +344,13 @@ async def _swap(session: AsyncSession, row: SourceRow, connection: Connection) -
                 secret_refs=list(connection.secret_refs),
                 schedule=connection.schedule,
                 status=connection.status,
-                status_detail=connection.status_detail,
+                status_detail=SourceRow.status_detail
+                if expected_status == connection.status
+                else connection.status_detail,
                 version=read_version + 1,
                 updated_by=connection.updated_by,
                 updated_at=connection.updated_at,
-            )
-            .execution_options(synchronize_session=False)
+            ).execution_options(synchronize_session=False)
         ),
     )
     if result.rowcount != 1:

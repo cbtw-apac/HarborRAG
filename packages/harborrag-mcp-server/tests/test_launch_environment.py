@@ -12,6 +12,15 @@ import pytest
 
 from harborrag_mcp_server.configuration.launch import load_launch_environment
 
+_OWNER_ONLY = (
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "MINIO_ROOT_USER",
+    "MINIO_ROOT_PASSWORD",
+    "HARBORRAG_SECRETS_ENCRYPTION_KEY",
+    "HARBORRAG_SECRETS_ENCRYPTION_KEY_FILE",
+)
+
 
 def _checkout(root: Path) -> None:
     (root / "env").mkdir()
@@ -77,6 +86,63 @@ def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None
     assert environment["HARBORRAG_CONTROL_DB_URL"] == (
         "postgresql+asyncpg://owner@127.0.0.1:5432/process-db"
     )
+
+
+@pytest.mark.parametrize("from_checkout", [True, False])
+def test_owner_credentials_and_the_secrets_key_never_reach_the_server(
+    tmp_path: Path, from_checkout: bool
+) -> None:
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text()
+        + "HARBORRAG_SECRETS_ENCRYPTION_KEY=stack-key\n"
+        + "HARBORRAG_SECRETS_ENCRYPTION_KEY_FILE=/run/secrets/stack-key\n",
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(
+        checkout_root=tmp_path if from_checkout else None,
+        env_files=[] if from_checkout else [database],
+        environ=environment,
+    )
+
+    assert environment["POSTGRES_DB"] == "harbor"
+    assert [name for name in _OWNER_ONLY if name in environment] == []
+    assert [
+        name
+        for name, value in environment.items()
+        if any(secret in value for secret in ("owner-secret", "object-root", "stack-key"))
+    ] == []
+
+
+def test_owner_password_still_fills_in_a_control_db_line(tmp_path: Path) -> None:
+    _checkout(tmp_path)
+    mcp = tmp_path / "env/.env.mcp"
+    mcp.write_text(
+        mcp.read_text()
+        + 'HARBORRAG_CONTROL_DB_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}'
+        '@127.0.0.1:5432/${POSTGRES_DB}"\n',
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_CONTROL_DB_URL"] == (
+        "postgresql+asyncpg://owner:owner-secret@127.0.0.1:5432/harbor"
+    )
+    assert "POSTGRES_PASSWORD" not in environment
+
+
+def test_launch_leaves_the_callers_own_environment_alone(tmp_path: Path) -> None:
+    _checkout(tmp_path)
+    environment = {"HARBORRAG_SECRETS_ENCRYPTION_KEY": "process-key"}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_SECRETS_ENCRYPTION_KEY"] == "process-key"
 
 
 def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Path) -> None:

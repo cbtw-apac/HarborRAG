@@ -46,6 +46,7 @@
 
 - [Troubleshooting](users/troubleshooting/README.md)
 - [Upgrading](users/upgrading/README.md)
+  - [Upgrade to 2.0.1](users/upgrading/2.0.1.md)
   - [Upgrade to 2.0.0](users/upgrading/2.0.0.md)
   - [2.0.0 Upgrade Reference](users/upgrading/2.0.0-reference.md)
   - [Upgrade to 2.0.0a2](users/upgrading/2.0.0a2.md)
@@ -62,6 +63,7 @@
 - [Extending HarborRAG](developers/extending/README.md)
 - [Testing](developers/testing/README.md)
 - [Deployment](developers/deployment/README.md)
+  - [Observability runbooks](developers/deployment/observability-runbooks.md)
 - [Release Process](developers/release-process.md)
 - [Open-Source Publication Guidelines](developers/publication-guidelines.md)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -16,7 +17,9 @@ from harborrag_core.contracts.reader import (
     EntityFindRequest,
     EntityFindResponse,
 )
+from harborrag_core.domain.document_ref import draft_from_payload
 from harborrag_core.indexing import VectorFilter, VectorSearchResult
+from harborrag_core.ports.document_identity import DocumentIdentityLookup
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.search import RetrievalMode
@@ -38,9 +41,11 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalOptions,
     RetrievalPolicy,
     RetrievalResources,
+    RetrievalStep,
     RetrievalTelemetry,
     RuntimeRetrievalReport,
 )
+from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
 from harborrag_engine.retrieval.service.entity_summary import split_facet_filters
 from harborrag_engine.retrieval.service.errors import no_entity_index, no_indexed_content
 from harborrag_engine.retrieval.service.evidence import (
@@ -82,8 +87,16 @@ if TYPE_CHECKING:
 
 
 class _NullRetrievalTelemetry:
+    """Retrieval telemetry that records nothing."""
+
     def record_stale_candidate_rejections(self, count: int) -> None:
+        """Drop the count."""
         del count
+
+    def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
+        """Return a context that traces nothing."""
+        del step
+        return nullcontext()
 
 
 class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrievalMixin):
@@ -104,6 +117,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         close_resources: tuple[CloseOperation, ...] = (),
         telemetry: RetrievalTelemetry | None = None,
     ) -> None:
+        """Wire search and canonical readers to the same publication and permission authorities."""
         self._sparse = resources.sparse_encoder
         self._graph = resources.graph_repository
         self._summaries = resources.summary_repository
@@ -118,6 +132,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         self._permissions = RetrievalPermissions(resources.topology_repository)
         self._candidate_validator = ActiveVersionCandidateValidator(resources.active_versions)
         self._vector_repository = resources.vector_repository
+        self._document_refs = DocumentRefResolver(
+            resources.document_snapshots
+            if isinstance(resources.document_snapshots, DocumentIdentityLookup)
+            else None,
+            self._permissions,
+        )
         self._reader = ReaderRetrieval(
             ReaderResources(
                 vectors=resources.vector_repository,
@@ -129,6 +149,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 sources=resources.source_catalog,
                 graph=resources.graph_repository,
                 summaries=resources.summary_repository,
+                document_refs=self._document_refs,
             )
         )
         self._topology = TopologyRetrieval(
@@ -242,16 +263,19 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         )
         reranker = self._requested_reranker(selected, request_id)
         pool = rerank_pool(top_k) if reranker is not None else top_k
-        sparse_vector = (
-            self._sparse.encode_query(query).vector
-            if selected.lane in {RetrievalLane.SPARSE, RetrievalLane.HYBRID}
-            else None
-        )
-        dense_vector = (
-            await self._result_loader.dense_vector(query)
-            if selected.lane in {RetrievalLane.DENSE, RetrievalLane.HYBRID}
-            else None
-        )
+        step = self._telemetry.retrieval_step
+        with step(RetrievalStep.SPARSE_ENCODE):
+            sparse_vector = (
+                self._sparse.encode_query(query).vector
+                if selected.lane in {RetrievalLane.SPARSE, RetrievalLane.HYBRID}
+                else None
+            )
+        with step(RetrievalStep.DENSE_EMBED):
+            dense_vector = (
+                await self._result_loader.dense_vector(query)
+                if selected.lane in {RetrievalLane.DENSE, RetrievalLane.HYBRID}
+                else None
+            )
         facet_filter, chunk_filter = (
             split_facet_filters(selected.filters)
             if self._entities is not None
@@ -261,86 +285,102 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             selected = replace(selected, filters=chunk_filter)
         field_filter, chunk_filter = split_field_filters(chunk_filter)
         traced: tuple[str, ...] | None = None
-        try:
-            if field_filter is not None:
-                traced = await self._traced_items(field_filter, context)
-                chunk_filter = SourceFieldTrace.scope(traced, chunk_filter)
-                selected = replace(selected, filters=chunk_filter)
-            search = (
-                await self._readable_search(
-                    AuthoritativeSearchRequest(
-                        lane=selected.lane,
-                        top_k=pool,
-                        dense_vector=dense_vector,
-                        sparse_vector=sparse_vector,
-                        filters=chunk_filter,
-                        dense_weight=self._policy.dense_weight,
-                    ),
-                    context,
+        missing_index: StorageNotFoundError | None = None
+        with step(RetrievalStep.VECTOR_QUERY):
+            try:
+                if field_filter is not None:
+                    traced = await self._traced_items(field_filter, context)
+                    chunk_filter = SourceFieldTrace.scope(traced, chunk_filter)
+                    selected = replace(selected, filters=chunk_filter)
+                search = (
+                    await self._readable_search(
+                        AuthoritativeSearchRequest(
+                            lane=selected.lane,
+                            top_k=pool,
+                            dense_vector=dense_vector,
+                            sparse_vector=sparse_vector,
+                            filters=chunk_filter,
+                            dense_weight=self._policy.dense_weight,
+                        ),
+                        context,
+                    )
+                    if traced != ()
+                    else AuthoritativeSearchResult((), _NO_CANDIDATES)
                 )
-                if traced != ()
-                else AuthoritativeSearchResult((), _NO_CANDIDATES)
-            )
-        except StorageNotFoundError as exc:
+            except StorageNotFoundError as exc:
+                missing_index = exc
+        if missing_index is not None:
             logger.info(
                 "Retrieval found no index for the tenant",
                 extra={"request_id": request_id, "tenant_id": tenant_id},
             )
-            raise no_indexed_content() from exc
+            raise no_indexed_content() from missing_index
         candidates = search.candidates
-        if self._entities is not None and traced != ():
-            candidates = await self._entities.expand(
-                candidates,
-                dense_vector,
+        with step(RetrievalStep.GRAPH_EXPAND):
+            if self._entities is not None and traced != ():
+                candidates = await self._entities.expand(
+                    candidates,
+                    dense_vector,
+                    context=context,
+                    facet_filter=facet_filter,
+                    chunk_filter=chunk_filter,
+                )
+            topology = await self._topology.prepare(
+                query,
+                await self._permissions.validate(candidates, context),
+                options=selected,
                 context=context,
-                facet_filter=facet_filter,
-                chunk_filter=chunk_filter,
+                dense_vector=dense_vector,
             )
-        topology = await self._topology.prepare(
-            query,
-            await self._permissions.validate(candidates, context),
-            options=selected,
-            context=context,
-            dense_vector=dense_vector,
-        )
-        loaded, load_failures = await self._result_loader.load_candidates(
-            topology.candidates,
-            request_id=request_id,
-        )
-        observation = (
-            await self._observer.observe(
-                await self._permissions.validate(search.candidates, context),
-                context=context,
+        with step(RetrievalStep.EVIDENCE_LOAD):
+            loaded, load_failures = await self._result_loader.load_candidates(
+                topology.candidates,
                 request_id=request_id,
-                memory_seeds=selected.graph_seeds,
             )
-            if selected.observe_graph and self._observer is not None
-            else GraphObservation()
-        )
-        loaded, topology_diagnostics = await self._topology.finalize(
-            topology, loaded, context=context
-        )
-        final_validation = await self._candidate_validator.validate(
-            tuple(candidate for candidate, _ in loaded)
-        )
-        permitted = await self._permissions.validate(final_validation.accepted, context)
-        active_candidate_ids = {str(candidate.id) for candidate in permitted}
-        distinct, late_duplicates = collapse_duplicates(
-            [result for candidate, result in loaded if str(candidate.id) in active_candidate_ids],
-            lambda result: duplicate_identity(result.metadata),
-            limit=pool,
-        )
-        results = list(distinct)
-        direct = topology.flat
-        if reranker is not None:
-            results = await reranker.rerank(query, results)
-            direct = in_result_order(direct, results)
-        if selected.mode != RetrievalMode.FLAT:
-            results, tokens, excluded = select_evidence(
-                results, direct, top_k=top_k, policy=self._policy.topology
+        with step(RetrievalStep.GRAPH_EXPAND):
+            observation = (
+                await self._observer.observe(
+                    await self._permissions.validate(search.candidates, context),
+                    context=context,
+                    request_id=request_id,
+                    memory_seeds=selected.graph_seeds,
+                )
+                if selected.observe_graph and self._observer is not None
+                else GraphObservation()
             )
-            topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
-        results = results[:top_k]
+        with step(RetrievalStep.ASSEMBLY):
+            # Resolve before the final build, publication and ACL checks. A slow
+            # identity lookup can overlap a revocation or a new publication.
+            loaded = await self._attach_documents(context, loaded)
+            loaded, topology_diagnostics = await self._topology.finalize(
+                topology, loaded, context=context
+            )
+            final_validation = await self._candidate_validator.validate(
+                tuple(candidate for candidate, _ in loaded)
+            )
+            permitted = await self._permissions.validate(final_validation.accepted, context)
+            active_candidate_ids = {str(candidate.id) for candidate in permitted}
+            distinct, late_duplicates = collapse_duplicates(
+                [
+                    result
+                    for candidate, result in loaded
+                    if str(candidate.id) in active_candidate_ids
+                ],
+                lambda result: duplicate_identity(result.metadata),
+                limit=pool,
+            )
+            results = list(distinct)
+            direct = topology.flat
+            if reranker is not None:
+                results = await reranker.rerank(query, results)
+                direct = in_result_order(direct, results)
+            if selected.mode == RetrievalMode.FLAT:
+                results = results[:top_k]
+            else:
+                results, tokens, excluded = select_evidence(
+                    results, direct, top_k=top_k, policy=self._policy.topology
+                )
+                topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
         if final_validation.rejected_count:
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
@@ -384,6 +424,19 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 duplicates_collapsed=diagnostics.collapsed_count + late_duplicates,
             ),
         )
+
+    async def _attach_documents(
+        self,
+        context: StorageOperationContext,
+        loaded: Sequence[tuple[VectorSearchResult, RetrievalResult]],
+    ) -> list[tuple[VectorSearchResult, RetrievalResult]]:
+        """Keep each hit paired with its own payload through enrichment and validation."""
+        drafts = [draft_from_payload(candidate.payload) for candidate, _ in loaded]
+        documents = await self._document_refs.resolve(context, drafts)
+        return [
+            (candidate, replace(result, document=document))
+            for (candidate, result), document in zip(loaded, documents, strict=True)
+        ]
 
     def _requested_reranker(
         self, options: RetrievalOptions, request_id: str
@@ -480,7 +533,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         for close in reversed(self._close_resources):
             try:
                 await close()
-            except BaseException as error:
+            except BaseException as error:  # noqa: BLE001 - every close runs; failures are re-raised as a group
                 results.append(error)
         errors = [result for result in results if isinstance(result, Exception)]
         fatal = [

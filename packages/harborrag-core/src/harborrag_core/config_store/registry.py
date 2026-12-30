@@ -21,8 +21,19 @@ from harborrag_core.contracts.errors import HarborValidationError
 
 MIN_ACTIVITY_TIMEOUT_SECONDS = 30
 MAX_ACTIVITY_TIMEOUT_SECONDS = 3_600
+MIN_SCHEDULE_INTERVAL_SECONDS = 60
+MAX_SCHEDULE_INTERVAL_SECONDS = 86_400
 
 Applies = Literal["live", "next_ingestion", "reindex"]
+
+RETIRED_PARSER_SETTINGS = frozenset(
+    {
+        "capture.max_pdf_pages",
+        "parsing.pdf_parser",
+        "parsing.ocr.enabled",
+        "parsing.ocr.languages",
+    }
+)
 
 BOOT_ONLY_PREFIXES: tuple[str, ...] = (
     "database.",
@@ -39,11 +50,11 @@ BOOT_ONLY_PREFIXES: tuple[str, ...] = (
 GROUP_TITLES: Mapping[str, str] = {
     "retrieval": "Retrieval",
     "capture": "Capture",
-    "parsing": "Parsing",
     "chunking": "Chunking",
     "embedding": "Embedding",
     "ingestion": "Ingestion",
     "models": "Models",
+    "schedules": "Schedules",
 }
 
 _SCHEMA_KEYS = ("type", "minimum", "maximum", "enum", "pattern")
@@ -109,13 +120,6 @@ class CaptureGroup(StrictModel):
         description="File extensions a capture will fetch, from the shared capture types",
         json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
     )
-    max_pdf_pages: int = Field(
-        200,
-        ge=1,
-        le=2000,
-        description="Largest page count a PDF may have before it is rejected",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
 
     @field_validator("file_types")
     @classmethod
@@ -131,32 +135,6 @@ def _dotted_extension(value: str) -> str:
     """Return ``value`` lowercased with exactly one leading dot, so ``PDF`` becomes ``.pdf``."""
     stripped = value.strip().lower()
     return stripped if stripped.startswith(".") else f".{stripped}"
-
-
-class OcrSettings(StrictModel):
-    """OCR settings nested under ``parsing.ocr``."""
-
-    enabled: bool = Field(
-        default=True,
-        description="Run OCR on scanned PDFs and image documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-    languages: list[str] = Field(
-        ["en"],
-        description="Languages the OCR engine recognizes",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-
-
-class ParsingGroup(StrictModel):
-    """Parsing settings."""
-
-    pdf_parser: Literal["liteparse", "docling"] = Field(
-        "liteparse",
-        description="Engine that parses PDF documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-    ocr: OcrSettings = Field(default_factory=lambda: OcrSettings(enabled=True, languages=["en"]))
 
 
 class ChunkingGroup(StrictModel):
@@ -255,14 +233,51 @@ class ModelsGroup(StrictModel):
     )
 
 
+class SchedulesGroup(StrictModel):
+    """Schedule settings."""
+
+    enabled: bool = Field(
+        True,
+        description="Run schedule slots; false skips every slot, for maintenance",
+        json_schema_extra=_extra(["tenant"], "live"),
+    )
+    min_interval: str = Field(
+        "PT15M",
+        description=(
+            "ISO 8601 duration from PT1M to P1D; the shortest interval, or gap between "
+            "cron runs, a schedule may have"
+        ),
+        json_schema_extra=_extra(["tenant"], "live"),
+    )
+    max_per_connection: int = Field(
+        5,
+        ge=1,
+        le=50,
+        description="Most schedules one connection may have",
+        json_schema_extra=_extra(["tenant"], "live"),
+    )
+
+    @field_validator("min_interval")
+    @classmethod
+    def _validate_min_interval(cls, value: str) -> str:
+        """Refuse a duration that is malformed or outside PT1M to P1D."""
+        seconds = parse_iso8601_duration_seconds(value)
+        if not MIN_SCHEDULE_INTERVAL_SECONDS <= seconds <= MAX_SCHEDULE_INTERVAL_SECONDS:
+            raise ValueError(
+                "min_interval must be between PT1M and P1D "
+                f"({MIN_SCHEDULE_INTERVAL_SECONDS}-{MAX_SCHEDULE_INTERVAL_SECONDS} seconds)"
+            )
+        return value
+
+
 SETTINGS_GROUPS: Mapping[str, type[StrictModel]] = {
     "retrieval": RetrievalGroup,
     "capture": CaptureGroup,
-    "parsing": ParsingGroup,
     "chunking": ChunkingGroup,
     "embedding": EmbeddingGroup,
     "ingestion": IngestionGroup,
     "models": ModelsGroup,
+    "schedules": SchedulesGroup,
 }
 
 

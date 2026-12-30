@@ -50,6 +50,10 @@ class CitationRecord:
     snippet: str
     url: str | None = None
     page: int | None = None
+    document_version_id: str | None = None
+    document_kind: str | None = None
+    section_path: list[str] = field(default_factory=list)
+    source_item_id: str | None = None
 
     def __post_init__(self) -> None:
         """Reject a citation number below 1."""

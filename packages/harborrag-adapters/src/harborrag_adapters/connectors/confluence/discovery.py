@@ -161,6 +161,7 @@ class ConfluenceDescriptorBuilder:
                     for descriptor in attachment_descriptors
                 ),
                 relations=relations,
+                owner_account_id=self._owner_account_id(content),
             ),
             bound_records=bound_records,
         )
@@ -172,6 +173,20 @@ class ConfluenceDescriptorBuilder:
         if value is None or not str(value).strip():
             raise ValueError("Confluence descriptor has no source version")
         return str(value)
+
+    @staticmethod
+    def _owner_account_id(content: dict[str, Any]) -> str | None:
+        """Return the account ID of a page's current owner, or None when none is named.
+
+        Transferring a page does not change its version. The display name is not used,
+        because a failed lookup leaves it out. A blog post never has an owner here: the
+        v2 API names none, so one named by search alone would make the change key differ
+        between a run by search and a run by content ID.
+        """
+        if content.get("type") != "page":
+            return None
+        owner = (content.get("history") or {}).get("ownedBy") or {}
+        return str(owner.get("accountId") or "").strip() or None
 
     @staticmethod
     def _comment_version(comment: dict[str, Any]) -> str:

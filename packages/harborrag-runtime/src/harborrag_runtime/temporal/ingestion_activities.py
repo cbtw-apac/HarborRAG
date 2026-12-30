@@ -20,7 +20,6 @@ from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.execution.gateway import prepare_configured_source_submission
 from harborrag_runtime.ingestion.composition import IngestionRuntime
 from harborrag_runtime.ingestion.connections import require_fingerprint
-from harborrag_runtime.ingestion.document.run_tools import ParserUnavailableError
 from harborrag_runtime.ingestion.observability import IngestionTelemetry
 
 from .activity_observability import ActivityObservability
@@ -121,6 +120,8 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
                     force_reprocess=request.force_reprocess,
                 ),
                 connection=connection,
+                chunking_config=self._runtime.chunking_config,
+                chunking_strategies=self._runtime.chunking_strategies,
             )
         except (ValueError, HarborValidationError, HarborConflictError) as error:
             raise ApplicationError(
@@ -238,17 +239,12 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
                 "resumed": prior is not None,
                 "prior_attempt_count": prior_attempt_count,
             }
-            try:
-                prepared_stage = await self._run_stage(
-                    request.document,
-                    self._runtime.stages.preparation.parse_and_normalize,
-                    to_capture_stage(request),
-                    detail=heartbeat_detail,
-                )
-            except ParserUnavailableError as error:
-                raise ApplicationError(
-                    str(error), type="parser_unavailable", non_retryable=True
-                ) from error
+            prepared_stage = await self._run_stage(
+                request.document,
+                self._runtime.stages.preparation.parse_and_normalize,
+                to_capture_stage(request),
+                detail=heartbeat_detail,
+            )
             self._observability.record_prepared(prepared_stage)
             return to_prepared_document(request.document, prepared_stage)
 

@@ -222,9 +222,9 @@ uv run python website/check_publication.py
 ```
 
 The `docs` extra matters: without `markdown`, `pygments` and `pymdown-extensions` the builder
-falls back to a degraded renderer, in which tables render as raw `|` pipes and heading anchors
-are lost, while still reporting success. It prints a warning, so read the build output rather
-than only its exit code.
+falls back to a degraded renderer, in which tables render as raw `|` pipes and code loses its
+syntax highlighting, while still reporting success. It prints a warning, so read the build
+output rather than only its exit code.
 
 Collapsible sections need `<details markdown="1">`, not a bare `<details>`, or the site
 builder does not process the Markdown inside them.

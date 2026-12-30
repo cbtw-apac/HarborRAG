@@ -484,7 +484,9 @@ async def test_graph_facade_delegates_paths_and_subgraphs() -> None:
     diagnostics = _Diagnostics()
     service = SimpleNamespace(
         search_graph_paths=AsyncMock(
-            return_value=SimpleNamespace(paths=("path",), diagnostics=diagnostics)
+            return_value=SimpleNamespace(
+                paths=("path",), diagnostics=diagnostics, unresolved_endpoints=()
+            )
         ),
         search_graph_subgraph=AsyncMock(
             return_value=SimpleNamespace(

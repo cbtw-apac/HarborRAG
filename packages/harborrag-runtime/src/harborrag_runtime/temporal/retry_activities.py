@@ -15,6 +15,7 @@ from .activity_observability import ActivityObservability
 from .conversion import to_workflow_artifact
 from .heartbeats import heartbeat_while
 from .plan_resolver import PlanDocumentResolver
+from .processing_gate import require_processing_for_activity
 from .schemas import (
     RetryDocumentFailureInput,
     RetryDocumentInput,
@@ -90,6 +91,9 @@ class RetryActivitiesMixin:
     async def _retry_one(self, request: RetryDocumentInput) -> DocumentIngestionOutcome:
         """Resolve the planned release, then release it again."""
         planned = await self._documents.get(request)
+        require_processing_for_activity(
+            self._runtime.sources, planned.request.processing, planned.request.run_settings
+        )
         return await self._runtime.sources.retry_one(
             retry_task_id=request.retry_task_id,
             original_task_id=request.original_task_id,

@@ -38,6 +38,16 @@ class TopologySearchPort(Protocol):
         self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext
     ) -> set[str]: ...
 
+    async def readable_document_ids(
+        self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext
+    ) -> set[str]:
+        """Return the documents whose ACL admits ``access``, published or retired.
+
+        Only for deciding whether a document's id may be shown. Releasing content
+        takes ``authorized_document_ids``, which also requires an active version.
+        """
+        ...
+
     async def authorized_source_scope_ids(
         self,
         tenant_id: str,

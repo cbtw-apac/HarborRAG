@@ -46,6 +46,7 @@ from harborrag_core.chunking import PROJECTED_RELATION_TYPES
 from harborrag_core.ingestion import KnowledgeNodeKind
 from harborrag_core.summary_cards import SummaryView
 
+from .document_ref_schema import NULLABLE_DOCUMENT_REF_SCHEMA
 from .evidence_output_schema import (
     ASSERTION_SCHEMA,
     EVIDENCE_PATH_SCHEMA,
@@ -217,12 +218,13 @@ RETRIEVAL_DIAGNOSTICS_SCHEMA: dict[str, object] = {
 
 RETRIEVAL_RESULT_SCHEMA: dict[str, object] = {
     "type": "object",
-    "required": ["id", "score", "metadata"],
+    "required": ["id", "score", "metadata", "document"],
     "properties": {
         "id": {"type": "string", "minLength": 1},
         "text": {"type": "string"},
         "score": {"type": "number"},
         "relevance": {"type": ["number", "null"]},
+        "document": NULLABLE_DOCUMENT_REF_SCHEMA,
         "metadata": {
             "type": "object",
             "required": [
@@ -237,6 +239,7 @@ RETRIEVAL_RESULT_SCHEMA: dict[str, object] = {
             "properties": {
                 "document_id": {"type": "string"},
                 "document_version_id": {"type": "string"},
+                "document_kind": {"type": ["string", "null"]},
                 "record_kind": {"type": "string"},
                 "chunk_kind": {
                     "type": "array",

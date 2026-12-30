@@ -22,7 +22,7 @@ async def bounded_sse_frames(
     *,
     timeout_seconds: float,
     error_message: str,
-    error_event: str = "error",
+    number_timeout_event: bool = False,
     terminal_events: tuple[str, ...] = (),
 ) -> AsyncIterator[bytes]:
     """Relay ``frames`` until they end or ``timeout_seconds`` of wall-clock elapse.
@@ -39,9 +39,14 @@ async def bounded_sse_frames(
     A declared terminal event ends iteration immediately after its frame is
     delivered. Backpressure while sending that final frame must not turn an
     already completed response into a second timeout error.
+
+    Enable ``number_timeout_event`` only for streams numbered by delivery order
+    from 1. A timeout must never advance a durable replay cursor such as
+    ingestion's ``Last-Event-ID``.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
+    next_id = 1 if number_timeout_event else None
     terminal_prefixes = tuple(f"event: {name}\n".encode() for name in terminal_events)
     try:
         while True:
@@ -53,17 +58,30 @@ async def bounded_sse_frames(
                     frame = await anext(frames)
             except StopAsyncIteration:
                 return
+            if next_id is not None:
+                next_id += 1
             yield frame
-            if frame.startswith(terminal_prefixes):
+            if _names_a_terminal_event(frame, terminal_prefixes):
                 return
     except TimeoutError:
         logger.warning("SSE stream exceeded its %.0fs server deadline", timeout_seconds)
         yield sse_frame(
-            error_event,
+            "error",
             {"code": STREAM_DEADLINE_ERROR_CODE, "message": error_message},
+            event_id=next_id,
         )
     finally:
         await frames.aclose()
+
+
+def _names_a_terminal_event(frame: bytes, terminal_prefixes: tuple[bytes, ...]) -> bool:
+    """Whether ``frame``'s event name is one of ``terminal_prefixes``, past an ``id:`` line."""
+    body = frame
+    if body.startswith(b"id: "):
+        newline = body.find(b"\n")
+        if newline != -1:
+            body = body[newline + 1 :]
+    return body.startswith(terminal_prefixes)
 
 
 async def with_heartbeat(

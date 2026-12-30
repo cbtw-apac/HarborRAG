@@ -13,9 +13,10 @@ such as `list_sources`, `vector_search`, and `fetch_evidence`.
 - On Windows, run the HarborRAG shell commands in your WSL 2 distribution. Your
   assistant or IDE can run in Windows or inside WSL.
 - The MCP server reads with its own read-only Postgres and MinIO accounts.
-  `scripts/deployment/dev.sh up` creates or refreshes them as its last step, so
-  there is nothing to run after the Quick Start. If you started the stack
-  another way, grant them from the checkout root:
+  The API's migrations create the Postgres role and its grants, and
+  `scripts/deployment/dev.sh up` sets the passwords as its last step, so there
+  is nothing to run after the Quick Start. If you started the stack another
+  way, set them from the checkout root once the API has migrated the database:
 
   ```bash
   scripts/deployment/dev.sh mcp-access
@@ -62,9 +63,12 @@ The wrapper prints the browser status page at `http://127.0.0.1:8010/` when
 it is healthy. An MCP client uses `http://127.0.0.1:8010/mcp` with
 `Authorization: Bearer <token>`. For a personal local connection, get the
 owner token from `HARBORRAG_MCP_BEARER_TOKEN` in the ignored `env/.env.mcp`
-file. Use a client prompt or environment-backed setting to supply it.
+file. [Get the bearer token](clients.md#get-the-bearer-token) shows how to
+generate and check it. Where the client allows it, supply the token through a
+prompt or an environment variable.
 
-See [HTTP client examples](clients.md#connect-an-http-client) for setup,
+See [HTTP client examples](clients.md#connect-an-http-client) for setup in Claude
+Desktop, Claude Code, Cursor, VS Code, Codex, Zed and Gemini CLI,
 [reader keys](server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)
 for other readers, or [run a tool from the browser](server-operations.md#run-tools-from-the-browser).
 To stop the HTTP server, run `scripts/deployment/mcp.sh down`.
@@ -116,7 +120,7 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 - <a name="shared-corpus-access" id="shared-corpus-access"></a>[Shared corpus access](server-operations.md#shared-corpus-access)
 - <a name="container-image" id="container-image"></a>[Container image](server-operations.md#container-image)
 - <a name="read-only-database-and-object-store-accounts" id="read-only-database-and-object-store-accounts"></a>[Read-only database and object-store accounts](server-operations.md#read-only-database-and-object-store-accounts)
-- <a name="create-or-refresh-the-accounts" id="create-or-refresh-the-accounts"></a>[Create or refresh the accounts](server-operations.md#create-or-refresh-the-accounts)
+- <a name="set-the-passwords" id="set-the-passwords"></a><a name="create-or-refresh-the-accounts" id="create-or-refresh-the-accounts"></a>[Set the passwords](server-operations.md#set-the-passwords)
 - <a name="security-boundaries" id="security-boundaries"></a>[Security boundaries](server-operations.md#security-boundaries)
 
 ### Search and Explorer

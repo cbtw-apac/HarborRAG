@@ -117,6 +117,8 @@ in `env/.env.models`, and uncomments the `HARBORRAG_CONTROL_DB_URL` line in
 
 - Back up `HARBORRAG_SECRETS_ENCRYPTION_KEY` from `env/.env.database`. The API and the worker
   encrypt stored connection secrets with it, and cannot read them without it.
+- For step 8, keep `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. Add it if your
+  existing file relied on the old fallback. Relative paths start at the repository root.
 - For this Compose stack, use a URL-safe PostgreSQL password. The stack inserts the same
   password into the database and its connection URLs. The CLI reads the control database URL
   and `HARBORRAG_SECRETS_ENCRYPTION_KEY` from the same environment file.
@@ -181,10 +183,26 @@ uv run harborrag doctor
 every required check passes, 6 when only service checks fail, and 1 when a configuration
 check fails; `-o json` prints the same report as JSON. In a fresh checkout,
 `connector credentials` warns until `env/.env.connector` holds the credentials of the
-enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE_ROOT`
-names a container path such as `/data/sources`. Warnings do not change the exit code, and
-the stack does not need those values for `harborrag-workspace`: `dev.sh` mounts `docs/`
-into the worker when `LOCAL_SOURCE_PATH` is unset.
+enabled remote connections, and `source path` warns because `HARBORRAG_LOCAL_SOURCE_ROOT`
+is unset on the host, which is fine: Compose sets it for the API and the worker. Warnings
+do not change the exit code.
+
+If `LOCAL_SOURCE_PATH` is blank, missing or points to a folder that does not exist,
+`dev.sh` warns and mounts nothing at `/data/sources`. The other connectors can still run.
+Fix the setting or the folder, then run `scripts/deployment/dev.sh up` again before step 8.
+
+If the mounted folder is empty, the local connector refuses to scan it so it cannot retire
+earlier documents by mistake. Put the files back in the same folder and start the ingestion
+again. To remove every document on purpose, leave one file the connector skips, such as
+`.keep`, and run the ingestion twice.
+
+Run `scripts/deployment/dev.sh down`, then `scripts/deployment/dev.sh up`, in these cases:
+
+- The folder was deleted and created again. The running containers still point to the
+  deleted one, and `up` alone does not replace them.
+- The folder was missing when Docker restarted, for example because a network drive was
+  mounted late after a reboot. The API and the worker cannot start without it, so chat,
+  search and the other connectors stop too.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.
@@ -225,10 +243,9 @@ Ctrl-C stops following and leaves the run going.
 
 `--inline` runs the pipeline in the CLI's own process, without Temporal or a worker, which
 helps when you debug the pipeline. It reads the files on this machine, so it needs a
-connection whose `source_path` is a directory here, inside the CLI's
-`HARBORRAG_LOCAL_SOURCE_ROOT` (`/data/sources` in the `env/.env.database` template). The
-stack's `default/harborrag-workspace` names `/data/sources` as the containers see it, so
-on a machine without that directory `--inline` refuses it with `422 validation_error`.
+connection whose `source_path` is a directory here. The stack's
+`default/harborrag-workspace` names `/data/sources` as the containers see it, so on a
+machine without that directory `--inline` refuses it with `422 validation_error`.
 See [Run an ingestion in this process](../users/cli-reference/README.md#run-an-ingestion-in-this-process).
 
 Re-running the same ingestion counts the unchanged documents as `skipped`. That is the
@@ -263,16 +280,20 @@ That performs a real MCP handshake and prints the eleven advertised retrieval to
 opening provider connections.
 
 The MCP server reads Postgres and MinIO with read-only accounts of its own, not the owner
-credentials in `env/.env.database`. `dev.sh up` and `dev.sh api` create or refresh them once
-the API is healthy, including after an upgrade or `dev.sh down --volumes`. When you start the
-data services some other way, run the step yourself after the migrations:
+credentials in `env/.env.database`. The migrations create the Postgres role and its grants, and
+`dev.sh up` and `dev.sh api` give both accounts their passwords once the API is healthy, including
+after `dev.sh down --volumes`. When you start the data services some other way, run the step
+yourself after the migrations:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
 ```
 
-For normal use, point your MCP client at `scripts/deployment/mcp.sh`; for a browser
-playground, run `scripts/deployment/mcp.sh --http` and open <http://127.0.0.1:8010/>. See
+For normal use, point your MCP client at `scripts/deployment/mcp.sh`. A client that runs on
+Windows itself starts it through `wsl.exe` instead;
+[Connect an MCP client](../users/detailed-guides/mcp-server/clients.md) has the settings for
+each client. For a browser playground, run `scripts/deployment/mcp.sh --http` and open
+<http://127.0.0.1:8010/>. See
 [MCP Tools](../users/detailed-guides/mcp-server/README.md) and
 [Read-only database and object-store accounts](../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 

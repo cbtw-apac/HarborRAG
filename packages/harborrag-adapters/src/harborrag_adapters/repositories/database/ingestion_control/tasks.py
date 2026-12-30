@@ -1,23 +1,28 @@
+"""Persist ingestion tasks and compare durable requests across worker restarts."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, and_, insert, or_, select
+from sqlalchemy import ColumnElement, Select, and_, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_core.base import utc_now
 from harborrag_core.contracts import HarborConflictError
 from harborrag_core.ingestion import (
+    DEFAULT_ACTOR_TYPE,
     TASK_PROVENANCE_KEYS,
     IngestionTask,
     IngestionTaskState,
     TaskPage,
     TaskRegistration,
+    TaskTrigger,
     reject_runtime_fields,
 )
+from harborrag_core.ingestion.run_contracts import RETIRED_PARSER_FIELDS
 from harborrag_core.invariants import HarborInvariantError
 
 from .row_values import DatabaseRow, optional_datetime, required_mapping, required_text
@@ -43,9 +48,11 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
     """Persist API task lifecycle and bounded per-document outcomes."""
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
+        """Use the shared control database client for task transactions."""
         self._client = client
 
     async def create(self, task: IngestionTask) -> None:
+        """Create a pending task or verify that the existing task matches."""
         await self.register(task)
 
     async def register(
@@ -56,7 +63,6 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
         request_hash: str | None = None,
     ) -> TaskRegistration:
         """Create a task or return the task reserved by the same public request."""
-
         if task.status != IngestionTaskState.PENDING:
             raise ValueError("new ingestion tasks must begin in PENDING")
         reject_runtime_fields(task.request)
@@ -157,7 +163,6 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
 
     async def get(self, task_id: str) -> IngestionTask | None:
         """Load one durable task without exposing workflow runtime fields."""
-
         if not task_id.strip():
             raise ValueError("task_id must be non-empty")
         async with self._client.sessions() as session:
@@ -178,7 +183,6 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
         claimer is presumed dead. The predicates are the ones the claim's
         compare-and-set UPDATE uses, so both agree on what is claimable.
         """
-
         if not 1 <= limit <= 1_000:
             raise ValueError("pending submission limit must be between 1 and 1000")
         stale_before = utc_now() - SUBMISSION_CLAIM_STALE_AFTER
@@ -203,6 +207,7 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
         before_task_id: str | None = None,
         scope_connection_ids: frozenset[str] | None = None,
         created_after: datetime | None = None,
+        trigger: TaskTrigger | None = None,
         limit: int = 50,
     ) -> TaskPage:
         """Newest-first keyset page of durable tasks for the public list API.
@@ -214,9 +219,9 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
         scope; None means unrestricted and is reserved for wildcard
         principals and trusted system callers. ``scope_connection_ids`` keeps the
         runs of those connections (source keys); an empty set matches nothing.
-        ``created_after`` keeps runs submitted at or after it.
+        ``created_after`` keeps runs submitted at or after it, and ``trigger`` the
+        runs its actor type and actor started.
         """
-
         if not 1 <= limit <= 200:
             raise ValueError("ingestion task limit must be between 1 and 200")
         if (before_submitted_at is None) != (before_task_id is None):
@@ -229,6 +234,8 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
             return TaskPage((), has_more=False)
         statement = select(INGESTION_TASKS)
         statement = _narrowed(statement, tenant_ids, scope_connection_ids, created_after)
+        if trigger is not None:
+            statement = statement.where(_started_by(trigger))
         if tenant_ids is not None:
             statement = statement.where(INGESTION_TASKS.c.tenant_id.in_(sorted(tenant_ids)))
         if statuses is not None:
@@ -271,7 +278,6 @@ class IngestionTaskRepository(TaskLifecycleMixin, TaskDocumentResultsMixin):
         row of the previous page until a short page signals the end -- a
         single bounded call would silently strand tasks past the limit.
         """
-
         if not 1 <= limit <= 1_000:
             raise ValueError("active task limit must be between 1 and 1000")
         if (after_submitted_at is None) != (after_task_id is None):
@@ -325,9 +331,31 @@ def _narrowed(
     return statement
 
 
+def _started_by(trigger: TaskTrigger) -> ColumnElement[bool]:
+    """SQL: the task's request records ``trigger``; no actor type counts as the default one."""
+    actor_key, actor_type_key = TASK_PROVENANCE_KEYS
+    actor_type: ColumnElement[str] = INGESTION_TASKS.c.request[actor_type_key].as_string()
+    started: ColumnElement[bool] = actor_type == trigger.actor_type
+    if trigger.actor_type == DEFAULT_ACTOR_TYPE:
+        started = or_(started, actor_type.is_(None))
+    if trigger.actor is None:
+        return started
+    actor: ColumnElement[str] = INGESTION_TASKS.c.request[actor_key].as_string()
+    return and_(started, actor == trigger.actor)
+
+
 def _identity(request: Mapping[str, object]) -> dict[str, object]:
-    """Return ``request`` without who started the run, which a re-registration may omit."""
-    return {key: value for key, value in request.items() if key not in TASK_PROVENANCE_KEYS}
+    """Ignore actor metadata and unpinned legacy fields omitted by newer workers."""
+    identity = {key: value for key, value in request.items() if key not in TASK_PROVENANCE_KEYS}
+    settings = identity.get("run_settings")
+    if isinstance(settings, Mapping):
+        # A non-null override must still collide, including an explicit OCR false.
+        identity["run_settings"] = {
+            key: value
+            for key, value in settings.items()
+            if key not in RETIRED_PARSER_FIELDS or value is not None
+        }
+    return identity
 
 
 def _task_from_row(row: DatabaseRow) -> IngestionTask:

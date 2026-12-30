@@ -64,12 +64,9 @@ HARBORRAG_MCP_DISABLED_TOOLS
 ```
 
 `HARBORRAG_MCP_CONFIG_PATH` is different: it selects *which file* is loaded
-rather than overriding a value inside one. The server takes the first that
-exists:
-
-```text
-HARBORRAG_MCP_CONFIG_PATH  →  config/mcp/server.yaml  →  packaged defaults/mcp.yaml
-```
+rather than overriding a value inside one. When it is set, that file must exist,
+or the server does not start. When it is unset, the server takes
+`config/mcp/server.yaml` if that exists, else the packaged `defaults/mcp.yaml`.
 
 ### When changes take effect
 
@@ -105,7 +102,8 @@ authenticated principal.
 
 Effective defaults come from `config/mcp/server.yaml` and can differ from the
 advertised schema defaults. Read `GET /api/tools?tenant_id=<tenant>` rather
-than assuming.
+than assuming. It does not show a tenant's `retrieval.top_k` runtime setting,
+which applies only when `vector_search` runs.
 
 ## Management API
 

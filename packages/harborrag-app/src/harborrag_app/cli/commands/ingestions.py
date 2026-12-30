@@ -72,7 +72,7 @@ def start_ingestion(  # noqa: PLR0913 - the run options plus the global options
     item_refs: Annotated[
         str | None,
         typer.Option(
-            "--item-refs", metavar="A,B", help="Only these items, e.g. DEMO-1 (not in v2.0.0)."
+            "--item-refs", metavar="A,B", help="Only these items, e.g. DEMO-1 (not in v2.0.1)."
         ),
     ] = None,
     wait: Annotated[
@@ -136,6 +136,17 @@ def list_ingestions(  # noqa: PLR0913 - the list filters plus the global options
     status: Annotated[
         str | None, typer.Option("--status", help=f"Only runs that are {_STATUSES}.")
     ] = None,
+    trigger: Annotated[
+        str | None,
+        typer.Option(
+            "--trigger",
+            help="Only runs a user, an api_key or a schedule started. "
+            "Runs from schedules.yaml count as user.",
+        ),
+    ] = None,
+    schedule_id: Annotated[
+        str | None, typer.Option("--schedule-id", help="Only runs this schedule started.")
+    ] = None,
     created_after: Annotated[
         str | None,
         typer.Option(
@@ -162,6 +173,8 @@ def list_ingestions(  # noqa: PLR0913 - the list filters plus the global options
             "project_id": project_id,
             "connection_ref": connection_ref,
             "status": status,
+            "trigger": trigger,
+            "schedule_id": schedule_id,
             "created_after": created_after,
             "limit": limit,
         },
@@ -234,7 +247,7 @@ def resume_ingestion(  # noqa: PLR0913 - the run plus the global options
     config: ConfigOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Resume a paused run, or a running one with a pending pause; else 409 invalid_state."""
+    """Resume a paused run, or an active one with a pending pause; else 409 invalid_state."""
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )

@@ -11,6 +11,7 @@ from harborrag_adapters.repositories.database import IngestionControlPlaneDataba
 from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.ingestion import (
+    DEFAULT_ACTOR_TYPE,
     TASK_PROVENANCE_KEYS,
     ActiveDocumentVersion,
     FailurePage,
@@ -21,8 +22,12 @@ from harborrag_core.ingestion import (
     TaskDocumentResult,
     TaskPage,
     TaskRegistration,
+    TaskTrigger,
 )
-from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
+from harborrag_core.ingestion.run_contracts import (
+    PreparedSourceSubmission,
+    require_supported_parser_settings,
+)
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
 from harborrag_engine.ingestion.source.tasks import pending_source_task, source_scan_id
@@ -38,6 +43,7 @@ class IngestionTaskRegistry:
     """Persist the PENDING task before its execution provider is called."""
 
     def __init__(self, control: IngestionControlPlaneDatabase) -> None:
+        """Use the supplied control plane for task registration and lookup."""
         self._control = control
 
     @classmethod
@@ -89,8 +95,14 @@ class IngestionTaskRegistry:
         actor: str | None = None,
         actor_type: str | None = None,
     ) -> TaskRegistration:
-        """Register a retry task for documents of an earlier task."""
+        """Register a retry task for documents of an earlier task.
+
+        Raises:
+            RetiredParserSettingsError: The original parser settings cannot be replayed.
+            HarborInvariantError: The original task lacks a tenant identity.
+        """
         request = original.request
+        require_supported_parser_settings(request.get("run_settings"))
         tenant_id = request.get("tenant_id")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise HarborInvariantError("stored ingestion task is missing tenant identity")
@@ -143,6 +155,10 @@ class IngestionTaskRegistry:
             tenant_id=tenant_id, connection_ids=connection_ids
         )
 
+    async def source_keys(self, *, tenant_id: str) -> frozenset[str]:
+        """Every connection the tenant's runs were registered under, deleted ones included."""
+        return await self._control.connection_records.source_keys(tenant_id=tenant_id)
+
     async def allowed_source_scope_ids(
         self, tenant_id: str, *, access: AccessContext, limit: int = 10000
     ) -> tuple[str, ...]:
@@ -188,6 +204,7 @@ class IngestionTaskRegistry:
         before_task_id: str | None = None,
         scope_connection_ids: frozenset[str] | None = None,
         created_after: datetime | None = None,
+        trigger: TaskTrigger | None = None,
         limit: int = 50,
     ) -> TaskPage:
         """List tasks by filter, newest first."""
@@ -198,6 +215,7 @@ class IngestionTaskRegistry:
             before_task_id=before_task_id,
             scope_connection_ids=scope_connection_ids,
             created_after=created_after,
+            trigger=trigger,
             limit=limit,
         )
 
@@ -251,6 +269,15 @@ class IngestionTaskRegistry:
     ) -> IngestionTaskState | None:
         """Fail the task when it was never submitted; return its new state."""
         return await self._control.tasks.fail_if_unsubmitted(task_id, summary=summary)
+
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Cancel the task when its start is unconfirmed, then close any scan it opened."""
+        state = await self._control.tasks.cancel_if_unsubmitted(task_id, reason=reason)
+        if state is IngestionTaskState.CANCELLED:
+            await self._control.source_scans.cancel_if_started(source_scan_id(task_id))
+        return state
 
     async def close_abandoned(
         self, task_id: str, state: IngestionTaskState, *, reason: str
@@ -384,4 +411,4 @@ def _with_actor(
     if actor is None:
         return request
     actor_key, actor_type_key = TASK_PROVENANCE_KEYS
-    return {**request, actor_key: actor, actor_type_key: actor_type or "user"}
+    return {**request, actor_key: actor, actor_type_key: actor_type or DEFAULT_ACTOR_TYPE}
