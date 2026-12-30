@@ -18,7 +18,10 @@ from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.errors import public_error_message, validation_error_detail
 from harborrag_runtime.config import ConnectorCatalog, describe_model_catalog
-from harborrag_runtime.config.checkout import read_compose_env_file
+from harborrag_runtime.config.checkout import (
+    RENAMED_OBJECT_STORE_VARIABLES,
+    read_compose_env_file,
+)
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
     local_source_root,
@@ -169,6 +172,43 @@ def removed_settings_check() -> Check | None:
         "warn",
         "; ".join(problems),
         hint="Delete each line named above, in any spelling, before you start the stack.",
+        required=False,
+    )
+
+
+def renamed_settings_check() -> Check | None:
+    """Warn about object-store variables the database env file sets under their 2.0 names.
+
+    Nothing reads those names any more, so a port or login set there has no effect. The
+    check names the file and the variables, never a value. A file that cannot be read is
+    named, because it may hold such a line.
+
+    Returns:
+        A warning, or ``None`` when the file is missing or holds no such line.
+    """
+    path = checkout_env_file(Path.cwd(), "DATABASE_ENV_FILE", "env/.env.database")
+    if path is None:
+        return None
+    try:
+        if not _is_regular_file(path):
+            return None
+        found = variables_with_a_value(RENAMED_OBJECT_STORE_VARIABLES, read_compose_env_file(path))
+    except (ValueError, OSError):
+        logger.debug("Stack environment file %s could not be read", path)
+        detail = f"{path} could not be read"
+    else:
+        if not found:
+            return None
+        renames = ", ".join(
+            f"{name} (now {RENAMED_OBJECT_STORE_VARIABLES[name]})" for name in found
+        )
+        detail = f"{path} still sets {renames}, renamed in 2.1.0; see the 2.1.0 upgrade guide"
+    return Check(
+        "renamed settings",
+        "config",
+        "warn",
+        detail,
+        hint="Rename each line named above, or delete it if the new name is already set.",
         required=False,
     )
 

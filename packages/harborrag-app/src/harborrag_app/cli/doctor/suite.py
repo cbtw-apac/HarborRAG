@@ -38,6 +38,7 @@ from .environment import (
     models_check,
     packages_check,
     removed_settings_check,
+    renamed_settings_check,
     settings_error_detail,
     source_root_check,
 )
@@ -76,9 +77,8 @@ async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> Doctor
         store, tenants.
     """
     checks: list[Check] = [_project_check(), packages_check()]
-    removed = removed_settings_check()
-    if removed is not None:
-        checks.append(removed)
+    leftovers = (removed_settings_check(), renamed_settings_check())
+    checks.extend(check for check in leftovers if check is not None)
     settings = _settings(checks)
     if settings is None:
         return DoctorReport(tuple(checks))
@@ -290,7 +290,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
                     ),
                     hint=(
                         "Set HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID/SECRET_ACCESS_KEY "
-                        "(checkout: MINIO_ROOT_* in env/.env.database)"
+                        "(checkout: RUSTFS_ROOT_* in env/.env.database)"
                     ),
                 )
             )

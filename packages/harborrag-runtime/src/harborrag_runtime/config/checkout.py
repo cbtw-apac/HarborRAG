@@ -28,6 +28,14 @@ TENANT_ID = "HARBORRAG_TENANT_ID"
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"
 LOCAL_SOURCE_PATH = "LOCAL_SOURCE_PATH"
+RENAMED_OBJECT_STORE_VARIABLES: Mapping[str, str] = {
+    "MINIO_ROOT_USER": "RUSTFS_ROOT_USER",
+    "MINIO_ROOT_PASSWORD": "RUSTFS_ROOT_PASSWORD",
+    "MINIO_MCP_PASSWORD": "RUSTFS_MCP_PASSWORD",
+    "MINIO_API_PORT": "RUSTFS_API_PORT",
+    "MINIO_CONSOLE_PORT": "RUSTFS_CONSOLE_PORT",
+}
+"""Each object-store variable a 2.0 database env file may still set, and its 2.1.0 name."""
 
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 """The ``${NAME}`` and ``${NAME:-default}`` references the env-example files use."""
@@ -60,7 +68,7 @@ def read_compose_env_file(path: Path) -> dict[str, str]:
 
 
 def checkout_object_store_credentials(path: Path) -> dict[str, str]:
-    """Map the MinIO root pair of ``path`` to the object-store settings a host CLI reads.
+    """Map the RustFS root pair of ``path`` to the object-store settings a host CLI reads.
 
     Nothing else in ``env/.env.database`` is mapped, Postgres passwords above all. The
     control database comes from that file only through an explicit
@@ -70,7 +78,7 @@ def checkout_object_store_credentials(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     values = read_compose_env_file(path)
-    user, password = values.get("MINIO_ROOT_USER"), values.get("MINIO_ROOT_PASSWORD")
+    user, password = values.get("RUSTFS_ROOT_USER"), values.get("RUSTFS_ROOT_PASSWORD")
     if not user or not password:
         return {}
     return {

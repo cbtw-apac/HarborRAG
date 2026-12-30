@@ -12,8 +12,8 @@ DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 DEV_CHECKS = ROOT / "scripts/deployment/common/dev-checks.sh"
 # Files dev.sh reads when 'up' or 'api' refreshes the MCP server's read-only accounts.
 MCP_ACCESS_INPUTS = (
-    "deploy/compose/minio/mcp-reader-policy.json",
-    "scripts/deployment/common/mcp-minio-user.sh",
+    "deploy/compose/rustfs/mcp-reader-policy.json",
+    "scripts/deployment/common/mcp-rustfs-user.sh",
 )
 
 

@@ -1,8 +1,9 @@
-"""doctor names what an upgrade to 2.1.0 left behind: removed settings and wildcard rows.
+"""doctor names what an upgrade to 2.1.0 left behind: old settings and wildcard rows.
 
-A removed setting in one of the stack's env files stops that service at its next start, and
-a row in tenant ``*`` belongs to no tenant any more. Neither fails a check of its own, so
-doctor warns about both. Every value here is synthetic, and no warning may show one.
+A removed setting in one of the stack's env files stops that service at its next start, a
+renamed one is not read any more, and a row in tenant ``*`` belongs to no tenant. None fails
+a check of its own, so doctor warns about each. Every value here is synthetic, and no
+warning may show one.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from harborrag_app.cli import invoke as cli_runner
 from harborrag_app.cli import main as cli
 from harborrag_app.cli.exit_codes import USAGE
 from harborrag_core.domain.hidden_rows import HiddenRows
+from harborrag_runtime.config.checkout import RENAMED_OBJECT_STORE_VARIABLES
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -38,7 +40,7 @@ def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "harborrag.yaml").unlink()
     (tmp_path / "env").mkdir()
     (tmp_path / ".env").rename(tmp_path / "env/.env.models")
-    for name in (*STACK_FILES, "HARBORRAG_CONTROL_DB_URL"):
+    for name in (*STACK_FILES, "DATABASE_ENV_FILE", "HARBORRAG_CONTROL_DB_URL"):
         monkeypatch.delenv(name, raising=False)
     reachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -194,6 +196,53 @@ def test_doctor_has_no_removed_settings_row_for_clean_env_files(
     _, checks, _ = _doctor(capsys)
 
     assert "removed settings" not in checks
+
+
+@pytest.mark.parametrize(("old", "new"), RENAMED_OBJECT_STORE_VARIABLES.items())
+def test_doctor_names_a_renamed_object_store_variable_and_its_replacement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old: str, new: str
+) -> None:
+    """The warning names the file, the old variable and the new one, and never the value.
+
+    Kills: a doctor that stays quiet about a line nothing reads, so a port or login the
+    operator set is ignored without a word; a warning that prints the line.
+    """
+    (tmp_path / "env/.env.database").write_text(f"{old}={LEAKED_VALUE}\n", encoding="utf-8")
+
+    code, checks, output = _doctor(capsys)
+
+    leftover = checks["renamed settings"]
+    assert code == 0
+    assert leftover["status"] == "warn"
+    assert leftover["required"] is False
+    assert "env/.env.database" in leftover["detail"]
+    assert f"{old} (now {new})" in leftover["detail"]
+    assert GUIDE in leftover["detail"]
+    assert LEAKED_VALUE not in output
+
+
+def test_doctor_says_when_it_cannot_parse_the_database_env_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Kills: a file that may hold an old name passed over because it does not parse."""
+    (tmp_path / "env/.env.database").write_text("not an assignment 'x\n", encoding="utf-8")
+
+    _, checks, _ = _doctor(capsys)
+
+    assert "env/.env.database could not be read" in checks["renamed settings"]["detail"]
+
+
+@pytest.mark.parametrize("database", [None, "MINIO_MCP_PASSWORD=\nRUSTFS_ROOT_USER=harborrag\n"])
+def test_doctor_has_no_renamed_settings_row_without_an_old_value(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], database: str | None
+) -> None:
+    """Kills: a missing file, a blank old line or a current name counted as a leftover."""
+    if database is not None:
+        (tmp_path / "env/.env.database").write_text(database, encoding="utf-8")
+
+    _, checks, _ = _doctor(capsys)
+
+    assert "renamed settings" not in checks
 
 
 def test_doctor_warns_about_rows_in_the_wildcard_tenant(

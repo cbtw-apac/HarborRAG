@@ -28,6 +28,20 @@ disable_local_source_mount() {
 # Only resolve_local_source_dir may turn the mount on; commands that skip it need no folder.
 disable_local_source_mount
 
+# RustFS replaced MinIO in 2.1.0 and these variables changed their prefix. Compose never reads
+# the old names, so a port set under one falls back to its default without an error.
+# harborrag_runtime.config.checkout holds the same names for 'harborrag doctor'.
+RENAMED_STORE_SETTINGS=(ROOT_USER ROOT_PASSWORD MCP_PASSWORD API_PORT CONSOLE_PORT)
+
+warn_about_renamed_store_settings() {
+    local setting
+    [[ -f "${ROOT_DIR}/${DATABASE_ENV_FILE}" ]] || return 0
+    for setting in "${RENAMED_STORE_SETTINGS[@]}"; do
+        [[ -z "$(env_file_value "${DATABASE_ENV_FILE}" "MINIO_${setting}")" ]] ||
+            echo "WARNING: ${DATABASE_ENV_FILE} still sets MINIO_${setting}, which is no longer read. Its replacement is RUSTFS_${setting}." >&2
+    done
+}
+
 usage() {
     cat <<'EOF'
 Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
@@ -38,14 +52,14 @@ Commands:
                      Start data, Temporal, worker (default), and API, then
                      refresh the MCP server's read-only accounts
   down [--volumes]   Stop API, Temporal/worker, and data services
-  data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and MinIO
+  data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and RustFS
   temporal           Start only Temporal server services; never starts a worker
   worker [--build] [--device cpu|gpu]
                      Start only the ingestion worker; reuse its image by default
   api [--build]      Start only the API, then refresh the MCP server's read-only
                      accounts; reuse its image and never start a worker
   mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
-                     and create or refresh its MinIO user; 'up' and 'api' already run it
+                     and create or refresh its RustFS user; 'up' and 'api' already run it
   sharepoint-login [--tenant TENANT_ID] [--logout] [--device cpu|gpu]
                      Sign the worker in to SharePoint (auth_mode: device_code) for
                      the HarborRAG tenant that owns the connection (default: the
@@ -143,11 +157,11 @@ ensure_mcp_store_passwords() {
     require_known_search_password
     ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD
     ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD
-    ensure_generated_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD
+    ensure_generated_value "${DATABASE_ENV_FILE}" RUSTFS_MCP_PASSWORD
 }
 
 # Give the MCP server's read-only PostgreSQL role and the harborrag_search login that
-# permission lookups use their login passwords, and create or refresh its MinIO user, with
+# permission lookups use their login passwords, and create or refresh its RustFS user, with
 # the passwords in the database env file, generating blank ones first. The control-plane
 # migrations create both roles and their table grants, so this runs after the API has
 # started once, and changes neither password while either role is missing. The passwords
@@ -157,7 +171,7 @@ grant_mcp_store_access() {
     ensure_mcp_store_passwords
     require_data_network
 
-    echo "Setting the MCP server's PostgreSQL passwords and MinIO user..."
+    echo "Setting the MCP server's PostgreSQL passwords and RustFS user..."
     # shellcheck disable=SC2016  # expanded by the shell inside the container
     POSTGRES_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD)" \
     POSTGRES_SEARCH_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD)" \
@@ -182,11 +196,11 @@ ALTER ROLE harborrag_mcp LOGIN PASSWORD :'mcp_password';
 ALTER ROLE harborrag_search LOGIN PASSWORD :'search_password';
 COMMIT;
 SQL
-    MINIO_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD)" \
-        data_compose exec -T -e MINIO_MCP_PASSWORD minio \
-        bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
-        <"${ROOT_DIR}/deploy/compose/minio/mcp-reader-policy.json"
-    echo "The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in MinIO."
+    RUSTFS_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" RUSTFS_MCP_PASSWORD)" \
+        data_compose run --rm -T --no-deps -e RUSTFS_MCP_PASSWORD rustfs-cli \
+        "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-rustfs-user.sh")" \
+        <"${ROOT_DIR}/deploy/compose/rustfs/mcp-reader-policy.json"
+    echo "The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in RustFS."
 }
 
 # Best effort after the API is healthy: a failure here must not fail a start whose API is
@@ -506,6 +520,9 @@ shift
 if ((global_rebuild)) && [[ ! "${command}" =~ ^(up|worker|api)$ ]]; then
     fail "--build is supported only with up, worker, or api."
 fi
+
+# The 'mcp-access' child of a start would repeat the warnings its parent printed.
+[[ -n "${HARBORRAG_MCP_ACCESS_FROM_START:-}" ]] || warn_about_renamed_store_settings
 
 case "${command}" in
     bootstrap)

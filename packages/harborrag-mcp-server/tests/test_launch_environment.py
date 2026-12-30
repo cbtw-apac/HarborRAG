@@ -25,8 +25,8 @@ pytestmark = pytest.mark.unit
 _OWNER_ONLY = (
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
-    "MINIO_ROOT_USER",
-    "MINIO_ROOT_PASSWORD",
+    "RUSTFS_ROOT_USER",
+    "RUSTFS_ROOT_PASSWORD",
     "HARBORRAG_SECRETS_ENCRYPTION_KEY",
     "HARBORRAG_SECRETS_ENCRYPTION_KEY_FILE",
 )
@@ -38,8 +38,8 @@ def _checkout(root: Path) -> None:
     (root / "env/.env.database").write_text(
         "POSTGRES_USER=owner\nPOSTGRES_PASSWORD=owner-secret\nPOSTGRES_DB=harbor\n"
         "POSTGRES_MCP_PASSWORD=p@ss:/word\nPOSTGRES_SEARCH_PASSWORD=search@pass\n"
-        "MINIO_ROOT_USER=object-root\nMINIO_ROOT_PASSWORD=object-root-secret\n"
-        "MINIO_MCP_PASSWORD=object-secret\n"
+        "RUSTFS_ROOT_USER=object-root\nRUSTFS_ROOT_PASSWORD=object-root-secret\n"
+        "RUSTFS_MCP_PASSWORD=object-secret\n"
         "QDRANT_HTTP_PORT=7333\n",
         encoding="utf-8",
     )

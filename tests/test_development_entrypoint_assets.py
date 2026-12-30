@@ -820,7 +820,7 @@ printf '%s\\n' "$*" >> "$DEV_DOCKER_LOG"
 case " $* " in
   *" config --services "*) printf 'api\\n' ;;
   *" exec "*" postgres "*) cat >/dev/null; [ -z "$GRANT_FAILS" ] || exit 1 ;;
-  *" exec "*" minio "*) cat >/dev/null ;;
+  *" run "*" rustfs-cli "*) cat >/dev/null ;;
 esac
 """,
         encoding="utf-8",
@@ -848,12 +848,12 @@ esac
     # The MCP restart hint belongs to an explicit mcp-access, not to every API start.
     assert "mcp.sh --http" not in result.stdout
     if grant_fails:
-        # errexit stops the child at the failed step, so MinIO is never touched.
-        assert "MINIO_MCP_PASSWORD minio" not in calls
+        # errexit stops the child at the failed step, so RustFS is never touched.
+        assert "RUSTFS_MCP_PASSWORD rustfs-cli" not in calls
         assert "could not refresh the MCP server's read-only accounts" in result.stderr
         assert "mcp-access" in result.stderr
     else:
-        assert "MINIO_MCP_PASSWORD minio" in calls
+        assert "RUSTFS_MCP_PASSWORD rustfs-cli" in calls
         assert "could not refresh" not in result.stderr
 
 

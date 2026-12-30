@@ -72,10 +72,10 @@ def test_checkout_helpers_return_none_without_the_files(tmp_path: Path) -> None:
     assert checkout_environment_name(tmp_path) == "prod"
 
 
-def test_object_store_credentials_take_only_the_minio_pair(tmp_path: Path) -> None:
-    """Only the MinIO pair is mapped, and the PostgreSQL password is left alone."""
+def test_object_store_credentials_take_only_the_rustfs_pair(tmp_path: Path) -> None:
+    """Only the RustFS pair is mapped, and the PostgreSQL password is left alone."""
     path = tmp_path / ".env.database"
-    path.write_text("MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD='p w'\nPOSTGRES_PASSWORD=x\n")
+    path.write_text("RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD='p w'\nPOSTGRES_PASSWORD=x\n")
 
     assert checkout_object_store_credentials(path) == {
         "HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID": "u",
@@ -84,12 +84,15 @@ def test_object_store_credentials_take_only_the_minio_pair(tmp_path: Path) -> No
 
 
 def test_object_store_credentials_are_empty_when_missing_or_partial(tmp_path: Path) -> None:
-    """A missing file, or one with half the pair, maps nothing."""
+    """A missing file, one with half the pair, or one with only 2.0's names maps nothing."""
     partial = tmp_path / "partial.env"
-    partial.write_text("MINIO_ROOT_USER=u\n")
+    partial.write_text("RUSTFS_ROOT_USER=u\n")
+    old_names = tmp_path / "old.env"
+    old_names.write_text("MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\n")
 
     assert checkout_object_store_credentials(tmp_path / "absent.env") == {}
     assert checkout_object_store_credentials(partial) == {}
+    assert checkout_object_store_credentials(old_names) == {}
 
 
 _URL_LINE = (
