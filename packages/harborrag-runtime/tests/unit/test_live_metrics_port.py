@@ -1,3 +1,5 @@
+"""Retrieval composition connects without its metrics exporter when the port is taken."""
+
 from __future__ import annotations
 
 import logging
@@ -19,14 +21,28 @@ _LOGGER = "harborrag.runtime.retrieval.composition"
 
 
 class _Resource:
+    """A provider that connects, closes and validates its buckets."""
+
     def __init__(self) -> None:
         self.connect = AsyncMock()
         self.close = AsyncMock()
         self.validate_buckets = AsyncMock()
 
 
+class _Control(_Resource):
+    """The control database, whose repositories are markers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.document_versions = object()
+        self.topology = object()
+        self.summaries = object()
+        self.source_scans = object()
+
+
 @pytest.fixture
 def busy_port() -> Iterator[int]:
+    """Yield a loopback port another socket holds for the test."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -34,10 +50,8 @@ def busy_port() -> Iterator[int]:
 
 
 def _providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    control = _Resource()
-    control.document_versions = object()
-    control.topology = object()
-    control.summaries = object()
+    """Make composition build a stand-in for each provider and for the service."""
+    control = _Control()
     monkeypatch.setattr(
         retrieval_factory.HarborEmbedClientConfig,
         "from_file",
@@ -76,6 +90,7 @@ def _providers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _settings(tmp_path: Path, port: int) -> RuntimeSettings:
+    """Return settings with summarization off and metrics exported on ``port``."""
     graph_build = tmp_path / "build.yaml"
     graph_build.write_text("summarization:\n  enabled: false\n", encoding="utf-8")
     return RuntimeSettings(
@@ -94,6 +109,7 @@ async def test_retrieval_composition_with_a_busy_metrics_port_warns_once_and_con
     caplog: pytest.LogCaptureFixture,
     busy_port: int,
 ) -> None:
+    """A taken metrics port warns once, without naming the port, and retrieval connects."""
     _providers(monkeypatch)
     monkeypatch.setattr(retrieval_factory, "_UNBOUND_METRICS_PORTS", set())
     settings = _settings(tmp_path, busy_port)

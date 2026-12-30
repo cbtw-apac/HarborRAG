@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from uuid import uuid4
 
@@ -34,7 +35,13 @@ from harborrag_app.operations.errors import ErrorBody, error_body
 from harborrag_app.operations.local import LocalOperations
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.scope import Scope
-from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborConfigurationError,
+    HarborUnavailableError,
+    HarborValidationError,
+)
+from harborrag_core.domain.validation import require_tenant_id
+from harborrag_core.models.errors import HarborModelError
 from harborrag_core.observability.process_logging import (
     LEVEL_ENV_VAR,
     ROOT_LOGGER_NAME,
@@ -46,6 +53,7 @@ from harborrag_runtime.application.errors import validation_error_detail
 
 if TYPE_CHECKING:
     from harborrag_runtime.application.composition.service import AppService
+    from harborrag_runtime.config.settings import RuntimeSettings
 
 type OperationCall = Callable[[LocalOperations, Scope], Awaitable[object]]
 
@@ -58,14 +66,16 @@ CONTROL_PLANE_NOT_READY = (
 RESULT_NOT_PRINTED = "The operation succeeded, but its result could not be printed"
 DEBUG_HINT = " (set HARBORRAG_LOG_LEVEL=DEBUG for details)"
 _CLICK_OUTCOMES = (click.ClickException, click.exceptions.Exit, click.exceptions.Abort)
+_OPERATOR_ERRORS = (HarborConfigurationError, HarborModelError)
+"""Errors HTTP hides whose own text tells the CLI's operator which setting or key to fix."""
 
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
     """A command's result whose exit code depends on it, such as a followed run that failed.
 
-    Args:
-        body: Printed as the operation's body; ``None`` when the command has shown it already.
+    Attributes:
+        body: Printed as the operation's body, or ``None`` when the command has shown it.
         exit_code: Code to exit with once ``body`` is printed.
     """
 
@@ -74,7 +84,7 @@ class Outcome:
 
 
 def current_trace_id() -> str:
-    """The trace id of the invocation running, as its error report prints it.
+    """Return the trace id of the running invocation, as its error report prints it.
 
     Returns:
         The id ``run_operation`` minted, for an operation that records one with its result.
@@ -100,7 +110,8 @@ def release_held_logs() -> None:
 class ReportedError(Exception):
     """A failure the command has worded itself, such as one after its write was committed.
 
-    ``run_operation`` prints ``error`` as it is, with its status's exit code.
+    ``run_operation`` prints ``error`` as it is, with its status's exit code. The exception's
+    own message is only the public error code.
 
     Args:
         error: The failure as the command reports it.
@@ -113,6 +124,9 @@ class ReportedError(Exception):
 
 class LocalSetupError(Exception):
     """The local application service could not be built or is not ready to use.
+
+    The exception's message names only the cause's type; the cause itself is kept for
+    classification.
 
     Args:
         cause: What failed: settings validation, composition or the readiness check.
@@ -148,7 +162,7 @@ def run_operation(
 
 
 def run_standalone(
-    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals
+    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals, tenant_scoped: bool = True
 ) -> NoReturn:
     """Run a CLI-only command that needs no application service, and report it like an operation.
 
@@ -158,11 +172,12 @@ def run_standalone(
     Args:
         call: Does the work and returns the body, or raises ``ReportedError``.
         globals: The invocation's resolved global options.
+        tenant_scoped: Whether the command uses the resolved tenant.
 
     Raises:
         typer.Exit: Always: ``0`` after the body, else the failure's exit code; ``130`` on Ctrl-C.
     """
-    _execute(None, call, globals=globals, write=False)
+    _execute(None, call, globals=globals, write=False, tenant_scoped=tenant_scoped)
 
 
 def _execute(
@@ -171,6 +186,7 @@ def _execute(
     *,
     globals: Globals,
     write: bool,
+    tenant_scoped: bool = True,
 ) -> NoReturn:
     """Run ``work`` on an event loop, print its body or its error, and exit."""
     trace_id = uuid4().hex
@@ -179,6 +195,8 @@ def _execute(
         refuse_checkout_write()
     with _held_logs():
         try:
+            if tenant_scoped:
+                _check_tenant(globals.tenant)
             result = asyncio.run(work())
         except KeyboardInterrupt:
             raise typer.Exit(INTERRUPTED) from None
@@ -194,13 +212,40 @@ def _execute(
     raise typer.Exit(result.exit_code if isinstance(result, Outcome) else 0)
 
 
+def _check_tenant(tenant: str) -> None:
+    """Refuse a tenant that fails the core tenant ID rule, before any work runs.
+
+    The tenant may come from ``--tenant``, the environment, a profile or the stack's env
+    file. A NUL from a profile is then the caller's error, reported as a validation error,
+    never a store that reads as down.
+
+    Args:
+        tenant: The invocation's resolved tenant.
+
+    Raises:
+        HarborValidationError: ``tenant`` is empty, holds whitespace or an invisible or
+            control character, is ``*`` or is longer than 128 characters;
+            ``details["field"]`` is ``tenant_id``.
+    """
+    try:
+        require_tenant_id(tenant)
+    except ValueError as error:
+        raise HarborValidationError(str(error), {"field": "tenant_id"}) from None
+
+
 def _print_result(
     operation_id: str | None, result: object, *, globals: Globals, trace_id: str
 ) -> None:
-    """Print a successful result; a failure here is reported as the print failing.
+    """Print a successful result, reporting a failure here as the print failing.
 
     The operation has already run, and a write is committed, so the error says so instead of
     reporting the operation as failed.
+
+    Args:
+        operation_id: Key of ``OPERATIONS`` that picks the response model, or ``None``.
+        result: What the operation returned.
+        globals: The invocation's resolved global options.
+        trace_id: The invocation's trace id, printed with an error.
 
     Raises:
         typer.Exit: ``1`` when the result could not be printed.
@@ -215,20 +260,29 @@ def _print_result(
 
 
 @asynccontextmanager
-async def local_operations() -> AsyncIterator[LocalOperations]:
+async def local_operations(
+    *, settings: RuntimeSettings | None = None
+) -> AsyncIterator[LocalOperations]:
     """Build the application service, and close it once the caller is done.
 
-    runtime composition builds one.
+    Args:
+        settings: Validated settings to share with other parts of the command.
+            By default runtime composition reads the environment.
 
     Yields:
-        The operations, run in this process over that service.
+        LocalOperations: The operations, run in this process over that service.
 
     Raises:
         LocalSetupError: Settings, composition or the control-plane readiness check failed;
             its ``cause`` is a ``HarborUnavailableError`` when the control plane is not ready.
     """
     try:
-        service = await build_service(runtime_app_service)
+        factory = (
+            runtime_app_service
+            if settings is None
+            else partial(runtime_app_service, settings=settings)
+        )
+        service = await build_service(factory)
     except Exception as exc:
         raise LocalSetupError(exc) from exc
     try:
@@ -243,12 +297,14 @@ def setup_error(cause: Exception) -> ErrorBody:
     """Map a failed local setup to ``error_body``'s status and code, with an actionable message.
 
     The setup reads only the operator's own configuration, so its message can say what to
-    fix: a settings ``ValidationError`` as ``loc: msg`` pairs without input values, a
-    ``HarborConfigurationError`` as its message, anything else as the usual message plus a
-    hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``.
+    fix. A settings ``ValidationError`` prints as ``loc: msg`` pairs without input values,
+    and one of ``_OPERATOR_ERRORS`` as its message. Anything else prints the usual message
+    plus a hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``. The CLI also reports one of
+    ``_OPERATOR_ERRORS`` raised later, such as the access database setting the first chat
+    reads, through this function.
 
     Args:
-        cause: The exception that stopped the setup.
+        cause: The exception that stopped the setup or the operation.
 
     Returns:
         The error to print.
@@ -256,7 +312,7 @@ def setup_error(cause: Exception) -> ErrorBody:
     body = error_body(cause)
     if isinstance(cause, ValidationError):
         return replace(body, message=validation_error_detail(cause))
-    if isinstance(cause, HarborConfigurationError):
+    if isinstance(cause, _OPERATOR_ERRORS):
         return replace(body, message=str(cause) or type(cause).__name__)
     return replace(body, message=f"{body.message}{DEBUG_HINT}")
 
@@ -285,27 +341,24 @@ def control_plane_failure(service: BaseAppService) -> AppResponse | None:
     """
     try:
         health = service.health()
-    except Exception:
+    except Exception:  # noqa: BLE001 - a health report that fails is not a broken control plane
         logger.debug("Control-plane readiness check unavailable", exc_info=True)
         return None
     if health.ok:
         return None
     logger.error("Control-plane readiness check failed: %s", _control_db_error(health))
     return AppResponse(
-        False, data={"error_type": "ControlPlaneUnavailable"}, error=CONTROL_PLANE_NOT_READY
+        ok=False, data={"error_type": "ControlPlaneUnavailable"}, error=CONTROL_PLANE_NOT_READY
     )
 
 
 async def close(service: BaseAppService) -> None:
     """Close the service; a failure is logged, never raised over the printed result."""
-    aclose = getattr(service, "aclose", None)
-    if aclose is None:
-        return
     try:
-        result = aclose()
+        result = service.aclose()
         if inspect.isawaitable(result):
             await result
-    except Exception:
+    except Exception:  # noqa: BLE001 - a failed close never hides the printed result
         logger.warning(
             "Closing the application service failed", exc_info=logger.isEnabledFor(logging.DEBUG)
         )
@@ -322,16 +375,26 @@ async def _run(call: OperationCall, *, globals: Globals, write: bool) -> object:
 
 
 def _reported(exc: Exception) -> ErrorBody:
-    """The error to print for a failed invocation."""
+    """Return the error to print for a failed invocation.
+
+    One of ``_OPERATOR_ERRORS`` prints its message, as a failed setup does, instead of the
+    opaque internal error. The access database setting that the first chat reads is one such
+    error.
+    """
     if isinstance(exc, ReportedError):
         return exc.error
     if isinstance(exc, LocalSetupError):
         return setup_error(exc.cause)
+    if isinstance(exc, _OPERATOR_ERRORS):
+        return setup_error(exc)
     return error_body(exc)
 
 
 def _unwrapped(result: object) -> object:
-    """The body of a ``Tagged``, ``Saved``, ``Accepted`` or ``Outcome``; any other result as is."""
+    """Return the body of a ``Tagged``, ``Saved``, ``Accepted`` or ``Outcome`` result.
+
+    Any other result is returned as it is.
+    """
     if isinstance(result, Tagged | Saved | Accepted | Outcome):
         return result.body
     return result
@@ -407,7 +470,7 @@ def _replay(held: _Held) -> None:
 
 
 def _cli_log_handlers() -> list[logging.Handler]:
-    """The stream handler the CLI's logging configuration installed, if any."""
+    """Return the stream handler the CLI's logging configuration installed, if any."""
     return [
         handler
         for handler in logging.getLogger(ROOT_LOGGER_NAME).handlers

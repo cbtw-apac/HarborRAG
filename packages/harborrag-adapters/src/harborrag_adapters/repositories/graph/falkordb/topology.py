@@ -1,7 +1,12 @@
-"""Build-scoped semantic projection, invisible to structural graph query contracts."""
+"""Build-scoped semantic projection, invisible to structural graph query contracts.
+
+Labels of another tenant than the storage context are refused before any read or write.
+"""
 
 from __future__ import annotations
 
+from harborrag_core.ingestion.label_rules import require_tenant_labels
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS, SourceLabels
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.derived import ParentDescription
 from harborrag_core.topology.extraction import digest
@@ -17,8 +22,24 @@ from .topology_mapping import projection_rows
 from .typed_topology import TypedTopologyProjection
 from .unified_topology import UnifiedTopologyProjection
 
+_UNIFIED_REVISIONS = frozenset({"semantic-v3", "semantic-v4", "semantic-v5", "semantic-v6"})
+"""Projection revisions written over the structural knowledge graph."""
+
+_LINK_LABEL_ASSIGNMENTS = ", ".join(f"r.{key} = row.{key}" for key in LABEL_PAYLOAD_KEYS)
+"""Cypher that sets each label property of a semantic-v1 link from its row."""
+
 
 class FalkorTopologyRepository:
+    """TopologyProjectionPort backed by FalkorDB, one writer per projection revision.
+
+    Every revision's records and links carry the labels of the build's document.
+
+    Args:
+        config: Connection settings and the graph key layout.
+        client: A connected client to use for every tenant, mostly in tests.
+        client_factory: Builds one client per tenant graph when tenants are isolated.
+    """
+
     def __init__(
         self,
         config: FalkorDBGraphConfig,
@@ -34,14 +55,17 @@ class FalkorTopologyRepository:
         )
 
     async def connect(self, *, provision: bool = True) -> None:
+        """Connect, and create the entity indexes and constraint unless told not to."""
         await self._pool.connect(provision=provision)
 
     @staticmethod
     async def _provision(database: FalkorDBClient) -> None:
+        """Index entity views and make them unique per tenant, build and ID."""
         await FalkorTopologyRepository._provision_label(database, "Entity", "id")
 
     @staticmethod
     async def _provision_label(database: FalkorDBClient, label: str, identity: str) -> None:
+        """Index ``label`` nodes by tenant, build and identity, and make that triple unique."""
         for name in ("tenant_id", "build_id", identity):
             try:
                 await database.write(f"CREATE INDEX FOR (n:{label}) ON (n.{name})", {})
@@ -57,34 +81,43 @@ class FalkorTopologyRepository:
                 raise
 
     async def close(self) -> None:
+        """Close every tenant client."""
         await self._pool.close()
 
     async def database_for(
         self, context: StorageOperationContext, *, write: bool = False
     ) -> FalkorDBClient:
+        """Return the client of the context's tenant graph, a writable one if asked."""
         return await self._pool.database_for(context, write=write)
 
     async def write(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> None:
-        if build.projection_revision in {
-            "semantic-v3",
-            "semantic-v4",
-            "semantic-v5",
-            "semantic-v6",
-        }:
+        """Write the build with the writer of its projection revision.
+
+        Args:
+            build: The accepted build.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+        """
+        require_tenant_labels(labels, str(context.tenant_id))
+        if build.projection_revision in _UNIFIED_REVISIONS:
             unified_projection = UnifiedTopologyProjection(
                 await self.database_for(context, write=True)
             )
-            await unified_projection.write(build, context=context)
+            await unified_projection.write(build, labels=labels, context=context)
             return
         if build.projection_revision == "semantic-v2":
             typed_projection = TypedTopologyProjection(await self.database_for(context, write=True))
-            await typed_projection.write(build, context=context)
+            await typed_projection.write(build, labels=labels, context=context)
             return
         if build.projection_revision != "semantic-v1":
             raise ValueError("unsupported semantic projection revision")
-        nodes, edges = projection_rows(build, str(context.tenant_id))
+        nodes, edges = projection_rows(build, str(context.tenant_id), labels=labels)
         database = await self.database_for(context, write=True)
         for start in range(0, len(nodes), 250):
             await database.write(
@@ -102,27 +135,37 @@ class FalkorTopologyRepository:
                 "build_id: row.build_id, record_key: row.target}) "
                 "MERGE (s)-[r:TOPOLOGY_LINK {tenant_id: row.tenant_id, "
                 "build_id: row.build_id, relation_key: row.relation_key}]->(t) "
-                "SET r.role = row.role",
+                f"SET r.role = row.role, {_LINK_LABEL_ASSIGNMENTS}",
                 {"rows": edges[start : start + 250]},
             )
 
     async def verify(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> bool:
-        if build.projection_revision in {
-            "semantic-v3",
-            "semantic-v4",
-            "semantic-v5",
-            "semantic-v6",
-        }:
+        """Verify the build with the verifier of its projection revision.
+
+        Args:
+            build: The build that was written.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+
+        Returns:
+            ``True`` when the store holds exactly the build's records.
+        """
+        require_tenant_labels(labels, str(context.tenant_id))
+        if build.projection_revision in _UNIFIED_REVISIONS:
             unified_projection = UnifiedTopologyProjection(await self.database_for(context))
-            return await unified_projection.verify(build, context=context)
+            return await unified_projection.verify(build, labels=labels, context=context)
         if build.projection_revision == "semantic-v2":
             typed_projection = TypedTopologyProjection(await self.database_for(context))
-            return await typed_projection.verify(build, context=context)
+            return await typed_projection.verify(build, labels=labels, context=context)
         if build.projection_revision != "semantic-v1":
             raise ValueError("unsupported semantic projection revision")
-        nodes, edges = projection_rows(build, str(context.tenant_id))
+        nodes, edges = projection_rows(build, str(context.tenant_id), labels=labels)
         params = {"tenant_id": str(context.tenant_id), "build_id": build.build_id}
         database = await self.database_for(context)
         actual_nodes = await read_rows(
@@ -168,6 +211,7 @@ class FalkorTopologyRepository:
             return False
 
     async def delete_build(self, build_id: str, *, context: StorageOperationContext) -> None:
+        """Delete the build's records and the descriptions it wrote on structural nodes."""
         if not build_id.strip():
             raise ValueError("build deletion requires a non-empty build ID")
         database = await self.database_for(context, write=True)
@@ -203,6 +247,7 @@ class FalkorTopologyRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Copy parent summaries onto the build's existing structural nodes."""
         projection = ParentViewProjection(await self.database_for(context, write=True))
         await projection.write(build, parents, context=context)
 
@@ -213,5 +258,6 @@ class FalkorTopologyRepository:
         *,
         context: StorageOperationContext,
     ) -> bool:
+        """Report whether every parent summary sits on exactly one structural node."""
         projection = ParentViewProjection(await self.database_for(context))
         return await projection.verify(build, parents, context=context)

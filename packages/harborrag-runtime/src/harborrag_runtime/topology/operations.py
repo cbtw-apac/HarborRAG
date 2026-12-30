@@ -15,6 +15,7 @@ from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import ExtractionProfile, TopologyPolicy, digest
 from harborrag_core.topology.records import TopologyBuildContent
 from harborrag_core.topology.resolution import ResolutionRequest
+from harborrag_engine.ingestion.release.models import stored_document_labels
 from harborrag_engine.topology.assembly import build_identity
 from harborrag_engine.topology.inspection import TopologyInspectionBuilder
 from harborrag_runtime.config.graph_build import GraphBuildConfig, graph_build_runtime_view
@@ -141,8 +142,9 @@ async def rebuild(settings: RuntimeSettings, tenant_id: str, build_id: str) -> d
         canonical = TopologyBuildContent.model_validate(build.model_dump(exclude={"artifact"}))
         if _topology_content_digest(frozen) != _topology_content_digest(canonical):
             raise ValueError("canonical topology records do not match frozen artifact")
-        await runtime.projection.write(build, context=context)
-        valid = await runtime.projection.verify(build, context=context)
+        labels = await stored_document_labels(runtime.control.document_versions, build.document_id)
+        await runtime.projection.write(build, labels=labels, context=context)
+        valid = await runtime.projection.verify(build, labels=labels, context=context)
         eligible = await repo.get_build_lineage(tenant_id, build_id) is not None
         return {"build_id": build_id, "verified": valid, "eligible": eligible}
 

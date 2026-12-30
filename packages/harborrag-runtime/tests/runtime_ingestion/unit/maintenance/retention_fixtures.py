@@ -112,6 +112,7 @@ async def cleaned_retired_version(
     retired = str(first.document_version_id)
     job = await control.reliability.cleanup_for_version(retired)
     assert job is not None
-    assert await control.reliability.claim_cleanup(job.cleanup_job_id)
-    await control.reliability.complete_cleanup(job.cleanup_job_id)
+    claim = await control.reliability.claim_cleanup(job.cleanup_job_id)
+    assert claim is not None
+    assert await control.reliability.complete_cleanup(claim)
     return str(first.document_id), retired

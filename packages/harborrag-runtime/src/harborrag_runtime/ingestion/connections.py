@@ -1,7 +1,9 @@
-"""Build connectors from stored connections, per ingestion run.
+"""Build connectors from stored connections, per ingestion run, and resolve their labels.
 
 ``build_connector`` is the one place a connector is constructed, shared by the workers and
-the connection test. Secrets are resolved inside the activity, from the run's snapshot.
+the connection test. Secrets are resolved inside the activity, from the run's snapshot. A
+run's access labels are resolved before its snapshot is saved, so an unmapped connection
+leaves nothing behind.
 """
 
 from __future__ import annotations
@@ -21,15 +23,23 @@ from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_adapters.connectors.rate_limiting import ConnectorRateLimiter
 from harborrag_adapters.connectors.registry import connector_registry
 from harborrag_adapters.parsers import HarborParserRegistry
-from harborrag_core.contracts.errors import HarborConflictError, HarborValidationError
-from harborrag_core.domain.connection import Connection
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborValidationError,
+    MappingGap,
+    SourceMappingError,
+)
+from harborrag_core.domain.connection import REMOVED_STATUSES, Connection
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.ingestion.errors import SourceAuthenticationError, SourceAuthorizationError
+from harborrag_core.ingestion.label_rules import source_labels_for
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports.control_plane import (
     ConnectionRepositoryPort,
     ConnectionRevisionRepositoryPort,
+    ProjectRepositoryPort,
 )
 from harborrag_runtime.config.connectors.models import (
     ConnectorConfigBuilder,
@@ -53,9 +63,84 @@ class ConnectionNotFoundError(HarborValidationError):
 
 
 class ConnectionUnavailableError(HarborConflictError):
-    """The connection exists but cannot start a run in its current state."""
+    """The connection or its project is in a state that does not allow the request."""
 
     error_code = "invalid_state"
+
+
+def being_deleted(connection: Connection) -> ConnectionUnavailableError:
+    """Return the refusal of a request that the connection's removal rules out."""
+    return ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+
+
+def refuse_if_deleting(connection: Connection) -> None:
+    """Refuse a request for a connection that is being deleted.
+
+    Args:
+        connection: The stored connection the request names.
+
+    Raises:
+        ConnectionUnavailableError: The connection is being deleted.
+    """
+    if connection.status == "deleting":
+        raise being_deleted(connection)
+
+
+class SourceLabelResolver:
+    """Map a live connection to the tenant, project and source labels of its documents.
+
+    A connection that is being deleted, or was deleted, maps to no labels.
+
+    Args:
+        connections: Stored connections, looked up by source key.
+        projects: Stored projects. They are read across tenants, so a project of another
+            tenant is told apart from a missing one.
+    """
+
+    def __init__(
+        self, connections: ConnectionRepositoryPort, projects: ProjectRepositoryPort
+    ) -> None:
+        self._connections = connections
+        self._projects = projects
+
+    async def labels_for(self, connection: Connection) -> SourceLabels:
+        """Return the labels of an already loaded connection.
+
+        Args:
+            connection: Connection whose documents are labelled.
+
+        Returns:
+            The connection's tenant, its ``projects.id`` and its ``sources.id``.
+
+        Raises:
+            SourceMappingError: The connection is being deleted or deleted, or its
+                project is missing, not its own or in another tenant.
+        """
+        if connection.status in REMOVED_STATUSES:
+            raise SourceMappingError(MappingGap.SOURCE_MISSING)
+        project = await self._projects.get(connection.project_id, tenant_ids=None)
+        return source_labels_for(connection, project)
+
+    async def resolve(self, *, tenant_id: str, source_key: str) -> SourceLabels:
+        """Return the labels of the live connection a source key names in a tenant.
+
+        Args:
+            tenant_id: Tenant of the run.
+            source_key: Key ingestion addresses the connection by.
+
+        Returns:
+            The connection's labels.
+
+        Raises:
+            SourceMappingError: No live connection of the tenant holds the key, or
+                ``labels_for`` refuses the one that does.
+        """
+        connection = await self._connections.get_by_source_key(
+            tenant_id=tenant_id, source_key=source_key
+        )
+        if connection is None or connection.tenant_id != tenant_id:
+            raise SourceMappingError(MappingGap.SOURCE_MISSING)
+        return await self.labels_for(connection)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,11 +150,13 @@ class ResolvedConnection:
     Attributes:
         snapshot: The saved, secret-free snapshot the run builds its connector from.
         spec: The connection's source type.
+        labels: Access labels every document of the run carries.
         run_settings: The run's pinned settings, when a resolver supplied them.
     """
 
     snapshot: ConnectionSnapshot
     spec: SourceTypeSpec
+    labels: SourceLabels
     run_settings: RunSettings | None = None
 
     @property
@@ -107,6 +194,7 @@ class ConnectionResolver:
     Args:
         connections: Stored connections, looked up by source key.
         revisions: Store of the snapshots runs start from.
+        labels: Resolver of the access labels a run carries.
         run_settings: Resolver of the settings a run pins; without it, runs pin none.
     """
 
@@ -115,11 +203,13 @@ class ConnectionResolver:
         connections: ConnectionRepositoryPort,
         revisions: ConnectionRevisionRepositoryPort,
         *,
+        labels: SourceLabelResolver,
         run_settings: RunSettingsResolver | None = None,
     ) -> None:
         """Use the supplied repositories to capture each run's configuration."""
         self._connections = connections
         self._revisions = revisions
+        self._labels = labels
         self._run_settings = run_settings
 
     async def resolve(self, *, tenant_id: str, source_key: str) -> ResolvedConnection:
@@ -130,24 +220,42 @@ class ConnectionResolver:
             source_key: Key ingestion addresses the connection by.
 
         Returns:
-            The validated connection and its saved snapshot.
+            The validated connection, its labels and its saved snapshot.
 
         Raises:
-            ConnectionNotFoundError: No such connection in the tenant.
+            ConnectionNotFoundError: No such connection in the tenant, including a row of
+                another tenant that the store returned.
             ConnectionUnavailableError: The connection is being deleted.
+            SourceMappingError: The connection maps to no project of its tenant.
             ConnectionValidationError: Its stored values fail its source type schema.
         """
         connection = await self._connections.get_by_source_key(
             tenant_id=tenant_id, source_key=source_key
         )
-        if connection is None:
+        if connection is None or connection.tenant_id != tenant_id:
             raise ConnectionNotFoundError(f"connection {source_key!r} does not exist")
         return await self.resolve_connection(connection)
 
     async def resolve_connection(self, connection: Connection) -> ResolvedConnection:
-        """Validate and snapshot an already loaded connection, pinning its run settings."""
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        """Validate, label and snapshot an already loaded connection, pinning its run settings.
+
+        The labels are resolved before the snapshot is saved, so a connection that maps
+        to no labels saves nothing.
+
+        Args:
+            connection: The stored connection a run will use.
+
+        Returns:
+            The validated connection, its labels and its saved snapshot.
+
+        Raises:
+            ConnectionUnavailableError: The connection is being deleted.
+            SourceMappingError: The connection is deleted or maps to no project of its
+                tenant.
+            ConnectionValidationError: Its stored values fail its source type schema.
+        """
+        refuse_if_deleting(connection)
+        labels = await self._labels.labels_for(connection)
         spec = source_types.get(connection.source_type)
         validated = spec.validate(connection.credentials, connection.config, connection.tuning)
         # TODO: merge tenant- and project-level connectors.<source_type>.* settings below these.
@@ -169,7 +277,9 @@ class ConnectionResolver:
             if self._run_settings is not None
             else None
         )
-        return ResolvedConnection(snapshot, spec, run_settings)
+        return ResolvedConnection(
+            snapshot=snapshot, spec=spec, labels=labels, run_settings=run_settings
+        )
 
 
 def build_connector(  # noqa: PLR0913 - the parts of one connection, plus the run's pinned settings
@@ -419,14 +529,16 @@ class ConnectorPool:
             The connection snapshot.
 
         Raises:
-            ConnectorConfigurationError: No snapshot has this fingerprint.
+            ConnectorConfigurationError: No snapshot has this fingerprint. Deleting a
+                connection deletes its snapshots, so a later retry of an old run ends here.
         """
         snapshot = await self._revisions.get(
             tenant_id=tenant_id, fingerprint=configuration_fingerprint
         )
         if snapshot is None:
             raise ConnectorConfigurationError(
-                f"connection revision {configuration_fingerprint!r} is unknown"
+                f"connection revision {configuration_fingerprint!r} is unknown; if the "
+                "connection was deleted since, start a new ingestion instead of a retry"
             )
         return snapshot
 
@@ -479,7 +591,7 @@ class ConnectorPool:
             _, evicted = self._entries.popitem(last=False)
             try:
                 await asyncio.to_thread(evicted.close)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - a connector that fails to close must not stop eviction
                 log_failure(
                     logger,
                     "ingestion.connector_close_failed",
@@ -535,7 +647,7 @@ class ConnectionHealth:
                 detail={"error_category": "auth_invalid"},
                 only_from=frozenset({"active", "needs_reauth"}),
             )
-        except Exception as record_error:
+        except Exception as record_error:  # noqa: BLE001 - recording a status never fails the run
             log_failure(
                 logger,
                 "ingestion.connection_status_record_failed",
@@ -555,7 +667,7 @@ class ConnectionHealth:
                 status="active",
                 only_from=frozenset({"needs_reauth"}),
             )
-        except Exception as record_error:
+        except Exception as record_error:  # noqa: BLE001 - recording a status never fails the run
             log_failure(
                 logger,
                 "ingestion.connection_status_record_failed",

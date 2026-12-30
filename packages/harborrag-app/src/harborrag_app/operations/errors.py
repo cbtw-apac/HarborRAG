@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from harborrag_app.operations.dependency_failures import failed_dependency
 from harborrag_core.contracts.errors import (
+    HarborAccessFilterRequiredError,
     HarborAuthError,
     HarborCapabilityError,
     HarborConfigurationError,
@@ -26,13 +27,16 @@ from harborrag_core.contracts.errors import (
     HarborSecurityError,
     HarborUnavailableError,
     HarborValidationError,
+    TenantRequiredError,
 )
+from harborrag_core.models.errors import HarborModelError
 
 CATALOG: Mapping[str, int] = {
     "tenant_required": 400,
     "unauthenticated": 401,
     "forbidden": 403,
-    "tenant_forbidden": 403,
+    "closed_under_acl": 403,
+    "graph_search_closed": 403,
     "not_found": 404,
     "method_not_allowed": 405,
     "already_exists": 409,
@@ -49,8 +53,10 @@ CATALOG: Mapping[str, int] = {
     "reference_not_found": 422,
     "mode_unavailable": 422,
     "connection_out_of_scope": 422,
+    "source_mapping_invalid": 422,
     "rate_limited": 429,
     "internal_error": 500,
+    "access_filter_required": 500,
     "not_supported": 501,
     "llm_unavailable": 503,
     "dependency_unavailable": 503,
@@ -76,23 +82,13 @@ DEFAULT_CODES: Mapping[int, str] = {
     504: "deadline_exceeded",
 }
 
-OPAQUE_ERRORS = (HarborConfigurationError, HarborSecretDecryptionError)
+OPAQUE_ERRORS = (
+    HarborConfigurationError,
+    HarborSecretDecryptionError,
+    HarborAccessFilterRequiredError,
+    HarborModelError,
+)
 INTERNAL_MESSAGE = "the server could not complete the request"
-
-
-class TenantRequiredError(HarborError):
-    """The credential holds several tenants and the request names none."""
-
-    error_code = "tenant_required"
-
-
-class TenantForbiddenError(HarborAuthError):
-    """The request names a tenant the credential does not hold."""
-
-    error_code = "tenant_forbidden"
-
-    def __init__(self, message: str = "the credential does not hold this tenant") -> None:
-        super().__init__(message, forbidden=True)
 
 
 _STATUS_BY_TYPE: dict[type[HarborError], int] = {
@@ -103,6 +99,7 @@ _STATUS_BY_TYPE: dict[type[HarborError], int] = {
     HarborNoIndexedContentError: 409,
     HarborConflictError: 409,
     HarborCapabilityError: 501,
+    HarborAccessFilterRequiredError: 500,
     HarborSecurityError: 403,
     HarborDeadlineExceeded: 504,
     HarborConfigurationError: 500,
@@ -117,10 +114,10 @@ _STATUS_BY_TYPE: dict[type[HarborError], int] = {
 class ErrorBody:
     """A failure as a transport reports it.
 
-    Args:
+    Attributes:
         status: HTTP status, which the CLI maps onto its exit code.
         code: Stable string from ``CATALOG``.
-        message: Client-safe text; opaque for configuration and secret failures.
+        message: Client-safe text; opaque for configuration, secret and model failures.
         details: ``[{field, issue}]``, ``{"dependency": name}``, other details, or ``None``.
     """
 
@@ -181,9 +178,10 @@ def details_for(exc: HarborError, status: int) -> object:
 def error_body(exc: BaseException) -> ErrorBody:
     """Map any exception onto the status, code, message and details a transport reports.
 
-    A ``HarborError`` keeps its class's status and catalogue code. Any other exception
-    is ``503 dependency_unavailable`` when it is a lost connection to a named dependency,
-    else ``500 internal_error`` with a generic message.
+    A ``HarborError`` keeps its class's status, catalogue code and message, and an
+    unavailable one names its dependency in the details. Any other exception is
+    ``503 dependency_unavailable`` when a named dependency was lost or refused HarborRAG's
+    login, else ``500 internal_error`` with a generic message.
 
     Args:
         exc: The exception a use case raised.

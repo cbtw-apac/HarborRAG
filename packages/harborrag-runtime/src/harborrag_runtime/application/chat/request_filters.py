@@ -14,13 +14,10 @@ from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_engine.retrieval.evidence_filters import (
-    EVIDENCE_FILTER_KEYS,
-    validate_evidence_filter_keys,
-)
+from harborrag_engine.retrieval.evidence_filters import validate_evidence_filter
+from harborrag_runtime.retrieval.facades import build_vector_filter
 
 CONNECTION_FIELD = "connection"
-SOURCE_SCOPE_FIELD = "source_scope_id"
 _RANGE_OPS = frozenset({"gt", "gte", "lt", "lte"})
 _CONNECTION_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*/[a-z0-9][a-z0-9_-]{0,62}$")
 
@@ -79,7 +76,7 @@ def retrieval_filters(filters: FilterGroup | None) -> RetrievalFilters:
         else:
             _add(evidence, item)
     try:
-        validate_evidence_filter_keys(evidence)
+        validate_evidence_filter(build_vector_filter(evidence))
     except HarborValidationError as error:
         raise _refused(str(error)) from error
     return RetrievalFilters(evidence, connections)
@@ -87,8 +84,6 @@ def retrieval_filters(filters: FilterGroup | None) -> RetrievalFilters:
 
 def _add(evidence: dict[str, object], condition: FilterCondition) -> None:
     if condition.op in _RANGE_OPS:
-        if condition.field in EVIDENCE_FILTER_KEYS:
-            raise _refused(f"{condition.field} is matched exactly; ranges apply to number fields")
         bounds = evidence.setdefault(condition.field, {})
         number = condition.value
         if (
@@ -102,10 +97,6 @@ def _add(evidence: dict[str, object], condition: FilterCondition) -> None:
         return
     if condition.field in evidence:
         raise _refused(f"one eq or in condition per field: {condition.field}")
-    if condition.field == SOURCE_SCOPE_FIELD and not (
-        isinstance(condition.value, str) or _strings(condition.value)
-    ):
-        raise _refused(f"{SOURCE_SCOPE_FIELD} takes source scope ids")
     if condition.op == "eq" and isinstance(condition.value, str | int | float | bool):
         evidence[condition.field] = condition.value
     elif condition.op == "in" and _strings(condition.value):

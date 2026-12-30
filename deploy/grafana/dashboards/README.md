@@ -30,7 +30,9 @@ The ingestion dashboard reads no SQL. Its source panels read the API's
 `harborrag_ingestion_source_last_success_timestamp_seconds` and
 `harborrag_ingestion_source_last_run_status` gauges, and *Documents by outcome per run* reads
 the worker's `ingestion.source_finalized` log lines from Loki. Every API replica reports the
-same source gauges, so each query aggregates them with `max by`. *Source runs* and the *Last
+same source gauges, so each query aggregates them with `max by`. A source is one connection:
+`source_scope_id` is the first scope it ran with, a backfill counts toward the same source,
+and a deleted connection is left out. *Source runs* and the *Last
 status* column turn the status label into a number, 1 (completed) to 7 (pending), and map the
 number back to a named, coloured state; change both together. The dashboards' *Ingestion runs*
 annotation shades the time a source's latest run was running.
@@ -54,6 +56,11 @@ Every dashboard reads top-down in four bands: is it healthy now, how is it trend
 it coming from, and what to open. Alerts, the admin console and the dashboards link to each
 other by these uids, so keep them when you change a dashboard. Edit it in Grafana, export the
 JSON without external data source references, and replace the file.
+
+Online overview and MCP and retrieval end with an *Access* row below the four bands: access
+decisions, access context p95 by cache and final-check drops by reason, where the MCP copy
+counts the MCP server and the MCP Explorer only. Its `increase()` panels miss a series' first sample, so read the
+raw counter in Prometheus when the exact count matters.
 
 To start the monitoring stack, see
 [Run the monitoring stack](../../../docs/developers/deployment/README.md#run-the-monitoring-stack).

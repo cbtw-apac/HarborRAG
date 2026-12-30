@@ -16,9 +16,10 @@ from harborrag_core.models.chat import HarborChatRequest
 from harborrag_core.ports.config_store import ConfigProvider
 from harborrag_core.ports.conversation import ConversationHistoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_engine.chat.scope import SOURCE_SCOPE_FILTER
+from harborrag_engine.chat.scope import SOURCE_SCOPE_FILTER, RetrievalScope
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
+from harborrag_runtime.memory.messages import AnswerReader
 from harborrag_runtime.sdk import HarborRAG
 
 from ..memory.context import empty_memory_context, recent_memory_context
@@ -71,11 +72,26 @@ class PreparedTurn:
 
 
 def _allowed_source_scopes(filters: Mapping[str, object]) -> frozenset[str] | None:
-    """Return the resolved source restriction, or None for tenant-wide access."""
+    """Return the source scopes the turn is narrowed to, or None for the caller's whole scope."""
     value = filters.get(SOURCE_SCOPE_FILTER)
     if isinstance(value, str):
         return frozenset((value,))
     return frozenset(value) if isinstance(value, list) else None
+
+
+@dataclass(frozen=True, slots=True)
+class TurnScope:
+    """What one turn may read, fixed when the turn is admitted.
+
+    Attributes:
+        retrieval: The caller's scope narrowed to the turn's projects and connections,
+            which retrieval searches.
+        reader: The caller as a reader of stored answers. The turn's answer is stored under
+            its fingerprint, and no answer withheld from it reaches a prompt.
+    """
+
+    retrieval: RetrievalScope
+    reader: AnswerReader
 
 
 async def prepare_turn(
@@ -84,39 +100,43 @@ async def prepare_turn(
     identity: MemoryIdentity,
     options: ChatExecutionOptions,
     *,
-    filters: Mapping[str, object] | None = None,
+    scope: TurnScope,
 ) -> PreparedTurn:
     """Load the last three exchanges, search the raw query, and build the request.
 
     Context is loaded before the current question is persisted, so the prompt
-    contains that question once; a one-off question has none. Retrieval stays in
-    the caller's tenant and within ``filters``, at the ``retrieval.top_k`` and
-    ``retrieval.rerank`` of the identity's project; older conversation history
-    does not enter the prompt. Results are gated once by the minimum relevance, before they
-    become both the model's evidence and the caller's citations, so an answer is never
-    reported as grounded in a document too weak a match to be shown to the model.
+    contains that question once; a one-off question has none. An exchange whose answer is
+    withheld from ``scope.reader`` stays out of the prompt, its question included.
+    Retrieval reads only ``scope.retrieval.access``,
+    within ``scope.retrieval.filters``, at the ``retrieval.top_k`` and
+    ``retrieval.rerank`` of the identity's project. It searches passages flat: chat never
+    observes the graph or adds graph guidance, whatever ``chat_retrieval_graph_search``
+    says. Older conversation history does not enter the prompt. Results are gated once by
+    the minimum relevance, before they become both the model's evidence and the caller's
+    citations, so an answer is never reported as grounded in a document too weak a match
+    to be shown to the model.
+
+    Args:
+        resources: The turn's ports.
+        query: The question.
+        identity: The turn's owner, session and project.
+        options: Mode, model and trace of the turn.
+        scope: What the turn may read.
+
+    Returns:
+        The model request, the passages it holds, and the replayed history.
     """
     context = (
-        await recent_memory_context(resources.memory, identity, query)
+        await recent_memory_context(resources.memory, identity, query, reader=scope.reader)
         if identity.session_id is not None
         else empty_memory_context(query)
     )
-    graph_enabled = options.mode == "classic" and (
-        resources.settings.chat_retrieval_graph_search
-        if options.graph_search is None
-        else options.graph_search
-    )
-    effective_filters = filters if filters is not None else options.filters
-    allowed = _allowed_source_scopes(effective_filters)
+    allowed = _allowed_source_scopes(scope.retrieval.filters)
     response = await search_documents(
         resources.runtime(),
         context,
-        identity=identity,
-        acl_subject=options.acl_subject or identity.principal_id,
-        settings=resources.settings,
-        observe_graph=graph_enabled,
+        scope=scope.retrieval,
         top_k=await chat_top_k(resources.config, identity, resources.settings),
-        filters=effective_filters,
         rerank=await chat_rerank(resources.config, identity),
     )
     results = relevant_results(
@@ -139,7 +159,7 @@ async def prepare_turn(
             max_bytes=(
                 resources.settings.topology_retrieval_policy.max_context_tokens * _BYTES_PER_TOKEN
             ),
-            overlay=graph_enabled and allowed is None,
+            overlay=False,
         )
         if results
         else None
@@ -151,6 +171,7 @@ async def prepare_turn(
         model=options.model,
         evidence=evidence,
         trace_id=options.trace_id,
+        key_id=options.key_id,
     )
     return PreparedTurn(
         request, evidence.passages if evidence is not None else results, context, allowed

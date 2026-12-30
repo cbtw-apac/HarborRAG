@@ -6,7 +6,17 @@ from collections.abc import Iterator
 from datetime import datetime
 
 import pytest
-from app_test_conversations import ALICE, BOB, CONVERSATIONS, auth, hmac_app, identity, message
+from app_test_access import AccessFixture
+from app_test_conversations import (
+    ALICE,
+    BOB,
+    CONVERSATIONS,
+    DEFAULT_READER_FINGERPRINT,
+    auth,
+    chat_app,
+    identity,
+    message,
+)
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -33,6 +43,7 @@ MESSAGE_FIELDS = {
     "trace_id",
     "feedback",
     "created_at",
+    "redacted",
 }
 CITATION = CitationRecord(
     n=1,
@@ -47,26 +58,38 @@ CITATION = CitationRecord(
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with a demo project in DEFAULT and a globex-hr project in GLOBEX."""
     double = MockAppService()
     double.tenant_projects = {"DEFAULT": {"demo"}, "GLOBEX": {"globex-hr"}}
-    double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=1)
+    double.catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=1,
+    )
     return double
 
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
-    with TestClient(hmac_app(monkeypatch, service)) as test_client:
+    """A test client of the chat app over the mock service."""
+    with TestClient(chat_app(monkeypatch, service)) as test_client:
         yield test_client
 
 
-def _create(client: TestClient, body: dict[str, object], caller: tuple[str, str] = ALICE) -> str:
-    response = client.post(CONVERSATIONS, json=body, headers=auth(caller))
+def _create(
+    client: TestClient, access: AccessFixture, body: dict[str, object], caller: str = ALICE
+) -> str:
+    response = client.post(CONVERSATIONS, json=body, headers=auth(access, caller))
     assert response.status_code == 201, response.text
     return str(response.json()["session_id"])
 
 
-async def _two_turns(service: MockAppService, session_id: str) -> tuple[str, str]:
-    owner = identity(session_id)
+async def _two_turns(
+    access: AccessFixture, service: MockAppService, session_id: str
+) -> tuple[str, str]:
+    owner = identity(access, session_id)
     first = await record_exchange(
         service.conversations,
         owner,
@@ -76,6 +99,7 @@ async def _two_turns(service: MockAppService, session_id: str) -> tuple[str, str
             mode="classic",
             trace_id="0af7651916cd43dd8448eb211c80319c",
             citations=(CITATION,),
+            access_fingerprint=DEFAULT_READER_FINGERPRINT,
         ),
     )
     second = await record_exchange(
@@ -87,13 +111,17 @@ async def _two_turns(service: MockAppService, session_id: str) -> tuple[str, str
             mode="instant",
             trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
             citations=(CITATION,),
+            access_fingerprint=DEFAULT_READER_FINGERPRINT,
         ),
     )
     return first[1].message_id, second[1].message_id
 
 
-def test_an_empty_body_creates_an_unscoped_session(client: TestClient) -> None:
-    response = client.post(CONVERSATIONS, json={}, headers=auth())
+def test_an_empty_body_creates_an_unscoped_session(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """An empty body creates an unscoped, untitled, empty session that is not cacheable."""
+    response = client.post(CONVERSATIONS, json={}, headers=auth(access))
 
     assert response.status_code == 201
     session = response.json()
@@ -106,11 +134,14 @@ def test_an_empty_body_creates_an_unscoped_session(client: TestClient) -> None:
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_a_titled_project_session_answers_the_explorer_session(client: TestClient) -> None:
+def test_a_titled_project_session_answers_the_explorer_session(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """A session created with a title and a project returns the full session shape with both set."""
     response = client.post(
         CONVERSATIONS,
         json={"title": "Rollback runbooks", "project_id": "demo"},
-        headers=auth(),
+        headers=auth(access),
     )
 
     assert response.status_code == 201
@@ -126,28 +157,31 @@ def test_a_titled_project_session_answers_the_explorer_session(client: TestClien
     assert session["updated_at"] == session["created_at"]
 
 
-@pytest.mark.parametrize(
-    ("caller_tenants", "project_id"),
-    [(("DEFAULT",), "nope"), (("DEFAULT",), "globex-hr")],
-    ids=["unknown", "other-tenant"],
-)
-def test_a_project_outside_the_callers_tenant_is_a_reference_not_found(
-    client: TestClient, caller_tenants: tuple[str, ...], project_id: str
+@pytest.mark.parametrize("project_id", ["nope", "globex-hr"], ids=["unknown", "other-tenant"])
+def test_a_project_outside_the_callers_tenant_is_not_found(
+    client: TestClient, project_id: str, access: AccessFixture
 ) -> None:
+    """The project store refuses a project outside the caller's tenant with 404, no session made.
+
+    This double's retrieval skips the grants narrowing, so the 404 comes from the project
+    store; the canary session tests cover the narrowing itself.
+    """
     response = client.post(
         CONVERSATIONS,
         json={"project_id": project_id},
-        headers=auth(tenants=caller_tenants),
+        headers=auth(access),
     )
 
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "reference_not_found"
-    assert response.json()["error"]["details"] == {"field": "project_id"}
-    assert client.get(CONVERSATIONS, headers=auth()).json()["items"] == []
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+    assert response.json()["error"]["message"] == "Project was not found"
+    assert response.json()["error"]["details"] is None
+    assert client.get(CONVERSATIONS, headers=auth(access)).json()["items"] == []
 
 
-def test_a_profile_is_refused_until_v2_1(client: TestClient) -> None:
-    response = client.post(CONVERSATIONS, json={"profile_id": "hr-assistant"}, headers=auth())
+def test_a_profile_is_refused_until_v2_1(client: TestClient, access: AccessFixture) -> None:
+    """A profile_id is refused with 422 on profile_id, since profiles are not supported yet."""
+    response = client.post(CONVERSATIONS, json={"profile_id": "hr-assistant"}, headers=auth(access))
 
     assert response.status_code == 422
     error = response.json()["error"]
@@ -156,8 +190,11 @@ def test_a_profile_is_refused_until_v2_1(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("retired", [{"tenant_id": "DEFAULT"}, {"greeting": "Hi"}])
-def test_retired_session_fields_are_refused(client: TestClient, retired: dict[str, object]) -> None:
-    response = client.post(CONVERSATIONS, json=retired, headers=auth())
+def test_retired_session_fields_are_refused(
+    client: TestClient, retired: dict[str, object], access: AccessFixture
+) -> None:
+    """Session fields from the retired contract are refused with 422 validation_error."""
+    response = client.post(CONVERSATIONS, json=retired, headers=auth(access))
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
@@ -165,12 +202,13 @@ def test_retired_session_fields_are_refused(client: TestClient, retired: dict[st
 
 @pytest.mark.asyncio
 async def test_history_after_two_turns_is_newest_first_with_citations(
-    client: TestClient, service: MockAppService
+    client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
-    session_id = _create(client, {"title": "Rollback runbooks", "project_id": "demo"})
-    _, newest_answer = await _two_turns(service, session_id)
+    """After two turns the history is four messages, newest first, with citations."""
+    session_id = _create(client, access, {"title": "Rollback runbooks", "project_id": "demo"})
+    _, newest_answer = await _two_turns(access, service, session_id)
 
-    response = client.get(f"{CONVERSATIONS}/{session_id}/messages", headers=auth())
+    response = client.get(f"{CONVERSATIONS}/{session_id}/messages", headers=auth(access))
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -187,6 +225,7 @@ async def test_history_after_two_turns_is_newest_first_with_citations(
     assert newest["mode"] == "instant"
     assert newest["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
     assert newest["feedback"] is None
+    assert newest["redacted"] is False
     assert newest["citations"] == [
         {
             "n": 1,
@@ -207,24 +246,25 @@ async def test_history_after_two_turns_is_newest_first_with_citations(
         assert user["mode"] is None
         assert user["citations"] == []
         assert user["trace_id"] is None
-    listed = client.get(CONVERSATIONS, headers=auth()).json()["items"]
+    listed = client.get(CONVERSATIONS, headers=auth(access)).json()["items"]
     assert listed[0]["session_id"] == session_id
     assert listed[0]["message_count"] == 4
 
 
 @pytest.mark.asyncio
 async def test_history_pages_walk_every_message_once_newest_first(
-    client: TestClient, service: MockAppService
+    client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
-    session_id = _create(client, {})
-    await _two_turns(service, session_id)
+    """Paging a four-message history by three returns three then one, newest first."""
+    session_id = _create(client, access, {})
+    await _two_turns(access, service, session_id)
     path = f"{CONVERSATIONS}/{session_id}/messages"
 
-    first = client.get(path, params={"limit": 3}, headers=auth()).json()
+    first = client.get(path, params={"limit": 3}, headers=auth(access)).json()
     second = client.get(
-        path, params={"limit": 3, "cursor": first["next_cursor"]}, headers=auth()
+        path, params={"limit": 3, "cursor": first["next_cursor"]}, headers=auth(access)
     ).json()
-    whole = client.get(path, headers=auth()).json()
+    whole = client.get(path, headers=auth(access)).json()
 
     assert len(first["items"]) == 3
     assert first["next_cursor"]
@@ -236,21 +276,29 @@ async def test_history_pages_walk_every_message_once_newest_first(
 
 
 @pytest.mark.parametrize("limit", [0, 101])
-def test_the_history_page_limit_is_bounded(client: TestClient, limit: int) -> None:
-    session_id = _create(client, {})
+def test_the_history_page_limit_is_bounded(
+    client: TestClient, limit: int, access: AccessFixture
+) -> None:
+    """A history page limit outside the allowed range answers 422."""
+    session_id = _create(client, access, {})
 
     response = client.get(
-        f"{CONVERSATIONS}/{session_id}/messages", params={"limit": limit}, headers=auth()
+        f"{CONVERSATIONS}/{session_id}/messages", params={"limit": limit}, headers=auth(access)
     )
 
     assert response.status_code == 422
 
 
 @pytest.mark.asyncio
-async def test_a_stored_session_from_before_the_contract_stays_readable(
-    client: TestClient, service: MockAppService
+async def test_a_stored_session_from_before_access_control_reads_back_redacted(
+    client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
-    legacy = identity("session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e")
+    """A session stored before access control stays listed, and its question reads back.
+
+    Its answer, stored with no scope fingerprint and citations in the pre-contract shape,
+    reads back redacted: no text, no citations and ``redacted`` true.
+    """
+    legacy = identity(access, "session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e")
     await service.conversations.create(legacy)
     await service.conversations.append_messages(
         legacy,
@@ -268,7 +316,7 @@ async def test_a_stored_session_from_before_the_contract_stays_readable(
         ),
     )
 
-    response = client.get(f"{CONVERSATIONS}/{legacy.session_id}/messages", headers=auth())
+    response = client.get(f"{CONVERSATIONS}/{legacy.session_id}/messages", headers=auth(access))
 
     assert response.status_code == 200
     items = response.json()["items"]
@@ -276,47 +324,41 @@ async def test_a_stored_session_from_before_the_contract_stays_readable(
     assert items[0]["session_id"] == "session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e"
     assert items[0]["mode"] is None
     assert items[0]["trace_id"] is None
-    assert items[0]["citations"] == [
-        {
-            "n": 1,
-            "chunk_id": "chunk-1",
-            "document_id": "doc-1",
-            "title": "Runbook",
-            "snippet": "",
-            "url": None,
-            "page": None,
-            "document_version_id": None,
-            "document_kind": None,
-            "section_path": ["Setup"],
-            "source_item_id": None,
-        }
-    ]
-    listed = client.get(CONVERSATIONS, headers=auth()).json()["items"]
+    assert (items[0]["content"], items[0]["citations"], items[0]["redacted"]) == ("", [], True)
+    assert (items[1]["content"], items[1]["redacted"]) == ("Where is the runbook?", False)
+    assert "doc-1" not in response.text
+    assert "Setup" not in response.text
+    listed = client.get(CONVERSATIONS, headers=auth(access)).json()["items"]
     assert [row["session_id"] for row in listed] == [legacy.session_id]
     assert listed[0]["title"] == ""
     assert listed[0]["project_id"] is None
 
 
-def test_another_readers_session_is_not_found(client: TestClient) -> None:
-    session_id = _create(client, {"title": "Alice only"})
+def test_another_readers_session_is_not_found(client: TestClient, access: AccessFixture) -> None:
+    """Another reader's session history answers 404 not_found."""
+    session_id = _create(client, access, {"title": "Alice only"})
 
-    response = client.get(f"{CONVERSATIONS}/{session_id}/messages", headers=auth(BOB))
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "not_found"
-
-
-def test_an_unknown_session_is_not_found(client: TestClient) -> None:
-    response = client.get(f"{CONVERSATIONS}/ses_nope/messages", headers=auth())
+    response = client.get(f"{CONVERSATIONS}/{session_id}/messages", headers=auth(access, BOB))
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
 
-def test_the_list_answers_items_of_sessions_with_a_null_last_cursor(client: TestClient) -> None:
-    session_id = _create(client, {"title": "Rollback runbooks", "project_id": "demo"})
+def test_an_unknown_session_is_not_found(client: TestClient, access: AccessFixture) -> None:
+    """An unknown session ID answers 404 not_found."""
+    response = client.get(f"{CONVERSATIONS}/ses_nope/messages", headers=auth(access))
 
-    response = client.get(CONVERSATIONS, headers=auth())
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_the_list_answers_items_of_sessions_with_a_null_last_cursor(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """The list answers items and a null next_cursor, each item in the session shape."""
+    session_id = _create(client, access, {"title": "Rollback runbooks", "project_id": "demo"})
+
+    response = client.get(CONVERSATIONS, headers=auth(access))
 
     assert response.status_code == 200
     page = response.json()
@@ -327,36 +369,41 @@ def test_the_list_answers_items_of_sessions_with_a_null_last_cursor(client: Test
     assert page["items"][0]["project_id"] == "demo"
 
 
-def test_the_list_is_newest_first_and_only_the_callers_own(client: TestClient) -> None:
-    older = _create(client, {"title": "First"})
-    newer = _create(client, {"title": "Second"})
-    _create(client, {"title": "Bob's"}, BOB)
+def test_the_list_is_newest_first_and_only_the_callers_own(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """The list shows the caller's sessions newest first and none of another user's."""
+    older = _create(client, access, {"title": "First"})
+    newer = _create(client, access, {"title": "Second"})
+    _create(client, access, {"title": "Bob's"}, BOB)
 
-    items = client.get(CONVERSATIONS, headers=auth()).json()["items"]
+    items = client.get(CONVERSATIONS, headers=auth(access)).json()["items"]
 
     assert [item["session_id"] for item in items] == [newer, older]
 
 
-def test_the_list_searches_titles(client: TestClient) -> None:
-    rollback = _create(client, {"title": "Rollback runbooks"})
-    _create(client, {"title": "Deploy checklist"})
-    _create(client, {"title": "100%_literal"})
+def test_the_list_searches_titles(client: TestClient, access: AccessFixture) -> None:
+    """The q filter matches titles case-insensitively and treats % and _ literally."""
+    rollback = _create(client, access, {"title": "Rollback runbooks"})
+    _create(client, access, {"title": "Deploy checklist"})
+    _create(client, access, {"title": "100%_literal"})
 
-    matched = client.get(CONVERSATIONS, params={"q": "rollback"}, headers=auth()).json()
-    literal = client.get(CONVERSATIONS, params={"q": "0%_"}, headers=auth()).json()
-    wildcard = client.get(CONVERSATIONS, params={"q": "%"}, headers=auth()).json()
+    matched = client.get(CONVERSATIONS, params={"q": "rollback"}, headers=auth(access)).json()
+    literal = client.get(CONVERSATIONS, params={"q": "0%_"}, headers=auth(access)).json()
+    wildcard = client.get(CONVERSATIONS, params={"q": "%"}, headers=auth(access)).json()
 
     assert [item["session_id"] for item in matched["items"]] == [rollback]
     assert [item["title"] for item in literal["items"]] == ["100%_literal"]
     assert [item["title"] for item in wildcard["items"]] == ["100%_literal"]
 
 
-def test_the_list_pages_with_a_cursor(client: TestClient) -> None:
-    created = [_create(client, {"title": f"Session {index}"}) for index in range(3)]
+def test_the_list_pages_with_a_cursor(client: TestClient, access: AccessFixture) -> None:
+    """Following next_cursor lists three sessions across two pages, newest first."""
+    created = [_create(client, access, {"title": f"Session {index}"}) for index in range(3)]
 
-    first = client.get(CONVERSATIONS, params={"limit": 2}, headers=auth()).json()
+    first = client.get(CONVERSATIONS, params={"limit": 2}, headers=auth(access)).json()
     second = client.get(
-        CONVERSATIONS, params={"limit": 2, "cursor": first["next_cursor"]}, headers=auth()
+        CONVERSATIONS, params={"limit": 2, "cursor": first["next_cursor"]}, headers=auth(access)
     ).json()
 
     assert first["next_cursor"]
@@ -365,14 +412,34 @@ def test_the_list_pages_with_a_cursor(client: TestClient) -> None:
     assert listed == list(reversed(created))
 
 
-def test_a_session_from_the_new_route_still_answers_completions(client: TestClient) -> None:
-    session_id = _create(client, {"project_id": "demo"})
+def test_a_session_from_the_new_route_still_answers_completions(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """A session created through the conversations route can be used for a chat completion."""
+    session_id = _create(client, access, {"project_id": "demo"})
 
     response = client.post(
         "/v1/chat/completions",
         json={"session_id": session_id, "message": "Which runbook covers rollback?"},
-        headers=auth(),
+        headers=auth(access),
     )
 
     assert response.status_code == 200
     assert response.json()["session_id"] == session_id
+
+
+def test_another_reader_cannot_complete_in_a_session_or_replay_its_answer(
+    client: TestClient, service: MockAppService, access: AccessFixture
+) -> None:
+    """Kills replay claims shared across users: BOB would get ALICE's stored answer."""
+    session_id = _create(client, access, {"project_id": "demo"}, ALICE)
+    body = {"session_id": session_id, "message": "Which runbook covers rollback?"}
+    key = {"Idempotency-Key": "session-key-1"}
+    first = client.post("/v1/chat/completions", json=body, headers={**auth(access, ALICE), **key})
+
+    foreign = client.post("/v1/chat/completions", json=body, headers={**auth(access, BOB), **key})
+
+    assert first.status_code == 200
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "not_found"
+    assert len(service.chat.requests) == 1

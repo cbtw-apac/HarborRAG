@@ -1,0 +1,78 @@
+name: Publish package coverage
+description: Render package reports from the combined coverage file on the gate runner.
+inputs:
+  packages:
+    description: Space-separated distribution names
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Render package reports
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -ra distributions <<< "$PACKAGES"
+        for package in "${distributions[@]}"; do
+          args=(--include="packages/$package/src/*" --fail-under=0)
+          coverage xml "${args[@]}" -o "coverage-$package.xml"
+          coverage html "${args[@]}" -d "htmlcov-$package"
+        done
+
+    # Keep the existing artifact names without scheduling a second matrix of jobs.
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag
+          coverage-harborrag.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-adapters-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-adapters
+          coverage-harborrag-adapters.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-app-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-app
+          coverage-harborrag-app.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-core-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-core
+          coverage-harborrag-core.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-engine-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-engine
+          coverage-harborrag-engine.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-mcp-server-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-mcp-server
+          coverage-harborrag-mcp-server.xml
+        if-no-files-found: error
+        retention-days: 30
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: coverage-harborrag-runtime-${{ github.run_id }}
+        path: |
+          htmlcov-harborrag-runtime
+          coverage-harborrag-runtime.xml
+        if-no-files-found: error
+        retention-days: 30

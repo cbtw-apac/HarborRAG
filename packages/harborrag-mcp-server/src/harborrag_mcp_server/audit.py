@@ -1,3 +1,8 @@
+"""The audit trail of MCP tool calls and configuration changes.
+
+A record holds IDs, digests and outcomes, never an argument, a query or a key.
+"""
+
 from __future__ import annotations
 
 import json
@@ -23,6 +28,7 @@ class McpAuditLog:
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        """Refuse an empty trail and anchor a relative path."""
         if self.max_entries < 1:
             raise ValueError("MCP audit max_entries must be positive")
         if self.path is not None:
@@ -38,12 +44,10 @@ class McpAuditLog:
     ) -> str:
         """Record an attempt.
 
-        ``tenant_id`` is the canonical stripped value the call is bound to.
-        Without it the trail could not answer which tenant a call touched,
-        which is the first question asked of it; the arguments themselves stay
-        a digest so the log never becomes a copy of the payload.
+        ``tenant_id`` is the tenant the call is bound to. Without it the trail could not
+        answer which tenant a call touched, which is the first question asked of it. The
+        arguments stay a digest, so the log never becomes a copy of the payload.
         """
-
         invocation_id = uuid4().hex
         self._record(
             {
@@ -73,7 +77,6 @@ class McpAuditLog:
         Every parameter is an independent fact the trail has to carry: collapsing
         them into one object would hide which of them a caller actually knew.
         """
-
         event: dict[str, object] = {
             "invocation_id": invocation_id,
             "tool": _bounded(tool),
@@ -86,24 +89,6 @@ class McpAuditLog:
         if error_type is not None:
             event["error_type"] = _bounded(error_type)
         self._record(event)
-
-    def refuse(self, tool: str, arguments: dict[str, object], *, principal_id: str) -> None:
-        """Record a call refused before it reached the tool, under the tenant it asked for.
-
-        A token probing another tenant or holding the wrong role is refused by the
-        transport, and the trail exists to show exactly that event.
-        """
-        requested = arguments.get("tenant_id")
-        tenant_id = requested.strip() if isinstance(requested, str) else None
-        invocation_id = self.start(tool, arguments, principal_id=principal_id, tenant_id=tenant_id)
-        self.finish(
-            invocation_id,
-            tool,
-            principal_id=principal_id,
-            outcome="error",
-            error_type=PermissionError.__name__,
-            tenant_id=tenant_id,
-        )
 
     def configuration_change(
         self,
@@ -203,7 +188,6 @@ def _require_private_directory(metadata: os.stat_result, directory: Path) -> Non
 
 def _open_audit_file(path: Path) -> int:
     """Open the durable audit file with the strongest hardening the platform supports."""
-
     if not _SUPPORTS_DIR_FD:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         return _open_audit_file_fallback(path)
@@ -251,7 +235,6 @@ def _open_audit_file_fallback(path: Path) -> int:
     pre-open check and the open call, and the opened descriptor is finally
     re-checked against a fresh `lstat` of the same path.
     """
-
     for component in (*reversed(path.parents), path):
         _reject_reparse_component(component)
 
@@ -354,7 +337,6 @@ def _descend_validated_dir_fd(parent_descriptor: int, name: str) -> int:
 
 def _open_audit_file_dir_fd(path: Path) -> int:
     """Open an owner-only regular file without following the final directory entries."""
-
     directory_descriptor = _open_validated_parent_dir_fd(path)
     try:
         directory_metadata = os.fstat(directory_descriptor)

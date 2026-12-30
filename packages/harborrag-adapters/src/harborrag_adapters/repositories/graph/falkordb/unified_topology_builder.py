@@ -1,4 +1,8 @@
-"""Deterministic row builder for the compact semantic FalkorDB projection."""
+"""Deterministic row builder for the compact semantic FalkorDB projection.
+
+Every entity row and edge property map carries the labels of the build's document, so
+the writer and the verifier compare the same rows.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-from harborrag_core.topology import DocumentTopologyBuild
+from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.topology import CanonicalAssertion, DocumentTopologyBuild
 from harborrag_core.topology.extraction import digest
 
 from .typed_topology_validation import validate_typed_build
@@ -15,6 +20,14 @@ from .typed_topology_validation import validate_typed_build
 
 @dataclass(frozen=True)
 class UnifiedTopologyRows:
+    """Rows of one semantic build.
+
+    Attributes:
+        chunks: Descriptions copied onto the build's existing chunk nodes.
+        entities: One entity view per entity the build mentions.
+        edges: One directed edge per mention pair and per related entity pair.
+    """
+
     chunks: tuple[dict[str, Any], ...]
     entities: tuple[dict[str, Any], ...]
     edges: tuple[dict[str, Any], ...]
@@ -22,6 +35,16 @@ class UnifiedTopologyRows:
 
 @dataclass(frozen=True)
 class UnifiedEdgeSpec:
+    """One directed edge before it gets its identity and common properties.
+
+    Attributes:
+        source: Chunk node key or entity view ID the edge starts from.
+        target: Entity view ID the edge ends at.
+        relation_type: Relationship type, an upper-case Cypher identifier.
+        source_kind: ``chunk`` or ``entity``, which says how the source is matched.
+        attributes: Edge properties specific to this edge.
+    """
+
     source: str
     target: str
     relation_type: str
@@ -31,6 +54,17 @@ class UnifiedEdgeSpec:
 
 @dataclass(frozen=True)
 class SemanticEntitySpec:
+    """One entity view before it gets its common properties.
+
+    Attributes:
+        identity: Entity view ID, ``entity:`` and the entity ID.
+        name: Display name.
+        entity_type: The supported entity type.
+        description: The chosen description.
+        aliases: Every name the mentions use.
+        support_count: How many mentions support the entity.
+    """
+
     identity: str
     name: str
     entity_type: str
@@ -42,9 +76,21 @@ class SemanticEntitySpec:
 class UnifiedTopologyBuilder:
     """Build one entity view and one directed typed edge per logical adjacency."""
 
-    def build(self, build: DocumentTopologyBuild, tenant_id: str) -> UnifiedTopologyRows:
+    def build(
+        self, build: DocumentTopologyBuild, tenant_id: str, *, labels: SourceLabels
+    ) -> UnifiedTopologyRows:
+        """Return the build's rows, each entity row and edge stamped with ``labels``.
+
+        Args:
+            build: The accepted build.
+            tenant_id: Tenant that owns the build.
+            labels: Labels of the build's document.
+
+        Returns:
+            The chunk, entity and edge rows.
+        """
         validate_typed_build(build, tenant_id)
-        properties = SemanticPropertyFactory(build, tenant_id)
+        properties = SemanticPropertyFactory(build, tenant_id, labels)
         representations = {item.chunk_id: item for item in build.representations}
         chunks = tuple(
             properties.chunk(
@@ -218,9 +264,8 @@ class UnifiedTopologyBuilder:
         return properties.edge(spec)
 
 
-def _claim_tuple(assertion: Any) -> tuple[Any, ...]:
+def _claim_tuple(assertion: CanonicalAssertion) -> tuple[Any, ...]:
     """Keep every qualifier correlated while computing projection-only aggregates."""
-
     value = assertion.observation
     return (
         value.predicate,
@@ -238,12 +283,20 @@ def _claim_tuple(assertion: Any) -> tuple[Any, ...]:
 
 @dataclass(frozen=True)
 class SemanticPropertyFactory:
-    """Own the deliberately small, user-facing semantic graph contract."""
+    """Own the deliberately small, user-facing semantic graph contract.
+
+    Attributes:
+        build: The build the rows belong to.
+        tenant_id: Tenant that owns the build.
+        labels: Labels of the build's document, stamped on entity rows and edges.
+    """
 
     build: DocumentTopologyBuild
     tenant_id: str
+    labels: SourceLabels
 
     def chunk(self, chunk_id: str, *, name: str, description: str) -> dict[str, Any]:
+        """Return the description row copied onto an existing chunk node."""
         return {
             "name": name,
             "description": description,
@@ -254,6 +307,7 @@ class SemanticPropertyFactory:
         }
 
     def entity(self, spec: SemanticEntitySpec) -> dict[str, Any]:
+        """Return the labelled entity view row."""
         return {
             "name": spec.name,
             "type": spec.entity_type,
@@ -263,12 +317,15 @@ class SemanticPropertyFactory:
             "id": spec.identity,
             "tenant_id": self.tenant_id,
             "build_id": self.build.build_id,
+            **self.labels.payload(),
         }
 
     def edge(self, spec: UnifiedEdgeSpec) -> dict[str, Any]:
+        """Return the labelled edge row, with its identity derived from build and ends."""
         identity = digest([self.build.build_id, spec.source, spec.target, spec.relation_type])
         return {
             **spec.attributes,
+            **self.labels.payload(),
             "id": identity,
             "tenant_id": self.tenant_id,
             "build_id": self.build.build_id,

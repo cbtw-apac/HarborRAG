@@ -170,8 +170,18 @@ def normalize_section_path(value: object) -> tuple[str, ...]:
     return tuple(part.strip() for part in value if isinstance(part, str) and part.strip())
 
 
-def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
-    """Read a reference from a vector payload after validating its document and version IDs."""
+def draft_from_payload(
+    payload: Mapping[str, object], *, storage_hosts: frozenset[str] = frozenset()
+) -> DocumentRefDraft:
+    """Read a reference from a vector payload after validating its document and version IDs.
+
+    Args:
+        payload: Payload of one evidence point.
+        storage_hosts: ``object_store_hosts`` of the deployment, whose links are never shown.
+
+    Returns:
+        What the payload carries about its document.
+    """
     locator = payload.get("citation_locator")
     if not isinstance(locator, Mapping):
         locator = {}
@@ -185,7 +195,10 @@ def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
         source_type=_text(payload.get("connector_type")),
         connection_id=_text(payload.get("connection_id")),
         project_id=_text(payload.get("source_scope_id")),
-        url=safe_citation_uri(payload.get("web_url")) or safe_citation_uri(locator.get("uri")),
+        url=(
+            safe_citation_uri(payload.get("web_url"), storage_hosts=storage_hosts)
+            or safe_citation_uri(locator.get("uri"), storage_hosts=storage_hosts)
+        ),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
         section_path=normalize_section_path(payload.get("section_path")),
         updated_at=_text(payload.get("last_modified")),
@@ -193,8 +206,18 @@ def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
     return DocumentRefDraft(ref, _text(payload.get("parent_source_item_id")))
 
 
-def draft_from_chunk(chunk: ChunkRecord) -> DocumentRefDraft:
-    """Read the document identity and citation from the same immutable chunk as the text."""
+def draft_from_chunk(
+    chunk: ChunkRecord, *, storage_hosts: frozenset[str] = frozenset()
+) -> DocumentRefDraft:
+    """Read the document identity and citation from the same immutable chunk as the text.
+
+    Args:
+        chunk: Canonical chunk whose document is described.
+        storage_hosts: ``object_store_hosts`` of the deployment, whose links are never shown.
+
+    Returns:
+        What the chunk carries about its document.
+    """
     metadata = chunk.metadata
     ref = DocumentRef(
         document_id=chunk.document_id,
@@ -206,8 +229,8 @@ def draft_from_chunk(chunk: ChunkRecord) -> DocumentRefDraft:
         connection_id=chunk.connection_id,
         project_id=chunk.source_scope_id,
         url=(
-            safe_citation_uri(metadata.get("web_url"))
-            or safe_citation_uri(chunk.citation_locator.uri)
+            safe_citation_uri(metadata.get("web_url"), storage_hosts=storage_hosts)
+            or safe_citation_uri(chunk.citation_locator.uri, storage_hosts=storage_hosts)
         ),
         page=chunk.citation_locator.page_start,
         section_path=normalize_section_path(chunk.hierarchy.section_path),

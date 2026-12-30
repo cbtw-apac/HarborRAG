@@ -18,6 +18,7 @@ from .filesystem_paths import (
     SUPPORTS_DIR_FD,
     is_hidden_path,
     resolve_path,
+    source_access,
     stat_signature,
 )
 from .filters import file_paths_from_query
@@ -32,12 +33,26 @@ _READ_CHUNK_SIZE = 1024 * 1024
 _SKIPPED_LISTING_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.ENOENT})
 
 
+def _open_root(root_path: Path) -> int:
+    """Open the root for listing, after a look-up inside it.
+
+    A directory with read but no search permission opens, yet none of its entries can be
+    read, so the look-up refuses it here instead of halfway through a walk.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    os.stat(os.path.join(root_path, os.curdir))
+    return os.open(root_path, flags)
+
+
 class LocalFileSystem:
     """Filesystem traversal, filtering, and scope enforcement for local files.
 
     Config accepts strings at the package boundary; traversal uses one concrete Path representation
     after validation. Without dir_fd support (Windows), reads fall back to plain, per-component
     symlink-checked opens in `secure_read.py`.
+
+    Construction fails with ``AuthorizationError`` when the process may not read the source.
 
     Args:
         config: Local source configuration; its source is normalized into
@@ -52,15 +67,11 @@ class LocalFileSystem:
         self.config = config
         self.skips = LocalSkipReport()
         self.source_path = Path(config.source_path)
-        self._source_is_file = self.source_path.is_file()
-        self.root_path = self.source_path.parent if self._source_is_file else self.source_path
         self._closed = False
-        if SUPPORTS_DIR_FD:
-            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-            flags |= getattr(os, "O_NOFOLLOW", 0)
-            self._root_fd = os.open(self.root_path, flags)
-        else:
-            self._root_fd = -1
+        with source_access(self.source_path):
+            self._source_is_file = self.source_path.is_file()
+            self.root_path = self.source_path.parent if self._source_is_file else self.source_path
+            self._root_fd = _open_root(self.root_path) if SUPPORTS_DIR_FD else -1
         self._selector = LocalFileSelector(
             config,
             self.root_path,

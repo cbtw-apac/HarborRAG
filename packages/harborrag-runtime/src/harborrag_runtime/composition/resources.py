@@ -6,9 +6,10 @@ credential.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
@@ -97,6 +98,20 @@ def embedding_dimensions(config: HarborEmbedClientConfig, model_name: str) -> in
         f"embedding model {model_name!r} has no unambiguous expected_dimensions; "
         "set HARBORRAG_EMBEDDING_DIMENSIONS"
     )
+
+
+def evidence_dimension(settings: RuntimeSettings) -> int:
+    """Return the embedding dimension the evidence collection was created with.
+
+    Reads the configured dimension, or the model catalog when none is set. It never
+    calls an embedder.
+    """
+    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+
+    if settings.embedding_dimensions:
+        return settings.embedding_dimensions
+    config = HarborEmbedClientConfig.from_file(settings.model_config_path)
+    return embedding_dimensions(config, settings.embedding_model or config.default_model)
 
 
 def check_embedding_dimensions(
@@ -356,6 +371,7 @@ def build_graph_config(settings: RuntimeSettings) -> FalkorDBGraphConfig:
         graph_name=settings.falkordb_graph,
         ssl=settings.falkordb_ssl,
         max_connections=settings.falkordb_max_connections,
+        operation_timeout_seconds=settings.falkordb_operation_timeout_seconds,
         allow_insecure_remote=settings.env == "dev" and settings.falkordb_allow_insecure_remote,
         tenant_isolation=True,
         namespace_prefix=settings.storage_namespace_prefix,
@@ -363,3 +379,28 @@ def build_graph_config(settings: RuntimeSettings) -> FalkorDBGraphConfig:
         read_username=settings.falkordb_read_username,
         read_password=settings.falkordb_read_password,
     )
+
+
+class _Store(Protocol):
+    """A store connected before use and closed after."""
+
+    async def connect(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+async def connect_all(stores: Sequence[_Store]) -> None:
+    """Connect every store; on a failure close the ones that connected and re-raise it."""
+    results = await asyncio.gather(*(store.connect() for store in stores), return_exceptions=True)
+    errors = [result for result in results if isinstance(result, BaseException)]
+    if not errors:
+        return
+    await asyncio.gather(
+        *(
+            store.close()
+            for store, result in zip(stores, results, strict=True)
+            if not isinstance(result, BaseException)
+        ),
+        return_exceptions=True,
+    )
+    raise errors[0]

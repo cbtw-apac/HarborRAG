@@ -1,3 +1,10 @@
+"""Provider-neutral model telemetry events and the dispatcher that sanitizes them for sinks.
+
+Every event passes the privacy policy before any sink sees it. Prompts, answers and the
+free text of errors leave only when the policy logs outputs. A failing sink never fails
+the model call unless the failure mode says to raise.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -11,6 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .config import ObservabilityConfig, TelemetryFailureMode
 from .security import PrivacyConfig, PrivacySanitizer
 from .sync import run_awaitable_synchronously
+
+_LOGGED_ERROR_FIELDS = frozenset({"type", "status_code"})
+"""The error fields kept when outputs are not logged. A provider message can echo the prompt."""
 
 
 class TelemetryEventType(StrEnum):
@@ -111,7 +121,16 @@ class TelemetryHookLifecycle(Protocol):
 
 
 class TelemetryDispatcher:
-    """Dispatch sanitized events with configurable backend-failure isolation."""
+    """Dispatch sanitized events with configurable backend-failure isolation.
+
+    Args:
+        sinks: Where events go, in order. A sink may offer sync or async methods.
+        config: The observability settings, with the privacy policy every event passes.
+        failure_mode: Whether a failing sink raises or is only logged; from ``config``
+            when omitted.
+        logger: Where sink failures are logged.
+        enabled: Overrides ``config.enabled``; without sinks nothing is sent.
+    """
 
     def __init__(
         self,
@@ -122,8 +141,6 @@ class TelemetryDispatcher:
         logger: logging.Logger | None = None,
         enabled: bool | None = None,
     ) -> None:
-        """Store sinks, privacy policy, and strict-versus-isolated failure behavior."""
-
         resolved = config or ObservabilityConfig()
         self._sinks = tuple(sinks) if (resolved.enabled if enabled is None else enabled) else ()
         self.failure_mode = failure_mode or resolved.failure_mode
@@ -134,12 +151,10 @@ class TelemetryDispatcher:
     @property
     def enabled(self) -> bool:
         """Return whether at least one telemetry sink is active."""
-
         return bool(self._sinks)
 
     def emit(self, event: TelemetryEvent) -> None:
         """Send one event to every sink in registration order."""
-
         if not self._sinks:
             return
         prepared = self._prepare_safely(event)
@@ -151,12 +166,11 @@ class TelemetryDispatcher:
                 continue
             try:
                 callback(prepared)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - sink boundary; failure mode decides
                 self._handle_failure(exc, sink, "emit")
 
     async def aemit(self, event: TelemetryEvent) -> None:
         """Send one event asynchronously, accepting synchronous sink fallbacks."""
-
         if not self._sinks:
             return
         prepared = self._prepare_safely(event)
@@ -169,12 +183,11 @@ class TelemetryDispatcher:
                     await callback(prepared)
                 elif (sync_callback := getattr(sink, "emit", None)) is not None:
                     sync_callback(prepared)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - sink boundary; failure mode decides
                 self._handle_failure(exc, sink, "aemit")
 
     def close(self) -> None:
         """Close every sink and apply telemetry failure policy after cleanup."""
-
         errors: list[Exception] = []
         for sink in self._sinks:
             try:
@@ -184,14 +197,13 @@ class TelemetryDispatcher:
                     run_awaitable_synchronously(
                         async_callback(), thread_name="harbor-telemetry-close"
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - every sink closes; failures re-raised after
                 errors.append(exc)
                 self._log_failure(exc, sink, "close")
         self._raise_close_errors(errors)
 
     async def aclose(self) -> None:
         """Asynchronously close every sink before applying telemetry failure policy."""
-
         errors: list[Exception] = []
         for sink in self._sinks:
             try:
@@ -199,7 +211,7 @@ class TelemetryDispatcher:
                     await callback()
                 elif (sync_callback := getattr(sink, "close", None)) is not None:
                     sync_callback()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - every sink closes; failures re-raised after
                 errors.append(exc)
                 self._log_failure(exc, sink, "aclose")
         self._raise_close_errors(errors)
@@ -212,11 +224,12 @@ class TelemetryDispatcher:
         self._log_failure(exc, sink, method)
 
     def _prepare(self, event: TelemetryEvent) -> TelemetryEvent:
-        error = self.privacy.sanitize(event.error) if event.error is not None else None
         usage = self.privacy.sanitize(event.usage)
         attributes = self.privacy.sanitize(event.attributes)
         calls = self.privacy.sanitize(event.tool_calls)
-        tool_calls = tuple(item for item in calls if isinstance(item, dict))
+        tool_calls = tuple(
+            item for item in (calls if isinstance(calls, list) else []) if isinstance(item, dict)
+        )
         if not self.privacy.config.log_outputs:
             tool_calls = tuple(
                 {key: value for key, value in call.items() if key != "arguments"}
@@ -239,15 +252,27 @@ class TelemetryDispatcher:
                 ),
                 "tool_calls": tool_calls,
                 "usage": usage if isinstance(usage, dict) else {},
-                "error": error if isinstance(error, dict) else None,
+                "error": self._error(event.error),
                 "attributes": attributes if isinstance(attributes, dict) else {},
             }
         )
 
+    def _error(self, error: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Return the sanitized error, cut to its type and status code unless outputs are logged.
+
+        A provider error's message can quote the prompt or the answer, so it is output.
+        """
+        sanitized = self.privacy.sanitize(error) if error is not None else None
+        if not isinstance(sanitized, dict):
+            return None
+        if self.privacy.config.log_outputs:
+            return sanitized
+        return {key: value for key, value in sanitized.items() if key in _LOGGED_ERROR_FIELDS}
+
     def _prepare_safely(self, event: TelemetryEvent) -> TelemetryEvent | None:
         try:
             return self._prepare(event)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - sanitizer boundary; failure mode decides
             self._handle_failure(exc, self, "prepare")
             return None
 
@@ -269,7 +294,6 @@ class TelemetryDispatcher:
 
 def disabled_telemetry(privacy: PrivacyConfig | None = None) -> TelemetryDispatcher:
     """Build a no-op dispatcher that retains the configured privacy policy."""
-
     return TelemetryDispatcher(
         (),
         config=ObservabilityConfig(enabled=False, privacy=privacy or PrivacyConfig()),
@@ -285,7 +309,6 @@ def litellm_telemetry_metadata(
     privacy: PrivacyConfig | None = None,
 ) -> dict[str, Any]:
     """Build privacy-enforced LiteLLM callback and Proxy spend metadata."""
-
     policy = privacy or PrivacyConfig()
     raw = (
         request_metadata.model_dump(mode="python", exclude_none=True)

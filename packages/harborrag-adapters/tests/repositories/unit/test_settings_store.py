@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,10 +48,9 @@ async def _write(store: SqlSettingsStore, changes: list[SettingChange], expected
 
 
 @pytest_asyncio.fixture
-async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
-    dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
-    run_migrations(dsn)
-    control_engine = create_control_plane_engine(dsn)
+async def engine(tmp_path: Path, acl_sqlite_template: Path) -> AsyncIterator[AsyncEngine]:
+    path = shutil.copyfile(acl_sqlite_template, tmp_path / "control.db")
+    control_engine = create_control_plane_engine(f"sqlite+aiosqlite:///{path}")
     yield control_engine
     await control_engine.dispose()
 

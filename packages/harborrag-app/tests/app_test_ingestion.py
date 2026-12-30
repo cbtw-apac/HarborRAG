@@ -43,6 +43,7 @@ class FixtureIngestionOperations:
             "error_category": None,
             "triggered_by": {"principal_type": "user", "principal_id": "u_alex"},
             "settings_revision": "",
+            "connection_revision": None,
             "workflow_id": f"harborrag-source:{ingestion_id}",
             "run_id": ingestion_id,
             "trace_id": "",

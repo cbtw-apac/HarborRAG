@@ -17,13 +17,17 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeChunkReader,
     FakeEmbedClient,
     FakeVectorRepository,
+    reader_access,
 )
 from harborrag_engine.testing.retrieval_fakes import policy as _policy
 from harborrag_engine.testing.retrieval_fakes import resources as _resources
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.asyncio
 async def test_retrieval_results_carry_the_lane_relevance() -> None:
+    """Each result carries the similarity its lane measured."""
     service = RuntimeRetrievalService(
         resources=_resources(
             embed=FakeEmbedClient(),
@@ -38,6 +42,7 @@ async def test_retrieval_results_carry_the_lane_relevance() -> None:
         tenant_id="tenant-1",
         top_k=2,
         options=RetrievalOptions(),
+        access=reader_access(),
     )
 
     assert report.results, "fixture should return at least one result"

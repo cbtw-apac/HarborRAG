@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,6 @@ from harborrag_adapters.repositories.database.control_plane.config_store import 
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.cli import environment, invoke
 from harborrag_app.cli import main as cli
 from harborrag_app.cli import project as project_module
@@ -92,9 +92,9 @@ class _World:
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
-    dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
-    run_migrations(dsn)
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acl_sqlite_template: Path) -> _World:
+    path = shutil.copyfile(acl_sqlite_template, tmp_path / "control.db")
+    dsn = f"sqlite+aiosqlite:///{path}"
     store = SqlSettingsStore(
         async_sessionmaker(create_control_plane_engine(dsn), expire_on_commit=False)
     )

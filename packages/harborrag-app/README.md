@@ -27,8 +27,8 @@ You should see the commands grouped by purpose: `me` and `doctor` under Setup an
 ## What it provides
 
 - **The `harborrag` CLI.** Each resource command calls the same operation as its HTTP
-  route, with the same input, output and error codes; `doctor`, `auth keys` and
-  `settings import|export` are CLI-only and call no HTTP operation. The
+  route, with the same input, output and error codes; `doctor`, `auth bootstrap-admin`,
+  `auth keys` and `settings import|export` are CLI-only and call no HTTP operation. The
   [CLI reference](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/README.md)
   maps them, and the
   [CLI command reference](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/commands.md)
@@ -90,7 +90,7 @@ The durable workflows behind `ingestions start` are described in
 
 ## Schedule ingestions
 
-`/v1/admin/schedules` runs a connection's ingestion on an interval or a cron timetable.
+`/v1/admin/schedules` runs a connection's ingestion on a cron timetable.
 Create, change, pause, resume, trigger and delete schedules over HTTP or with
 `harborrag schedules`. Schedules can also be declared in `config/sources/schedules.yaml`,
 which the API applies each time it starts. See [Scheduled
@@ -102,15 +102,12 @@ for both kinds, their fields, and monitoring.
 `harborrag chat` calls `POST /v1/chat/completions`: it retrieves the passages that match a
 question and answers with numbered citations.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same documents
-as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every
-tenant), and from a checkout the CLI reads exactly those two lines of `env/.env.api` (the file
-named by `API_ENV_FILE` when you set it), plus `HARBORRAG_TENANT_ID` as its default tenant. An
-exported variable outranks the file. Remove both lines to return every tenant to `source_acl`,
-where a caller with no source permissions gets no sources; an `env/.env.api` created from an
-older template has neither line, so add them. After either change, run
-`scripts/deployment/dev.sh api`; a restart keeps the old values.
+The CLI takes no key and reads as the local operator, a reader of the whole tenant the
+command acts in. HTTP chat answers only from what the caller's key may read. The
+shared-tenant corpus settings were removed in 2.1.0, and every process refuses to start
+while one is set. The
+[2.1.0 upgrade guide](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/upgrading/2.1.0.md#9-remove-the-shared-tenant-settings)
+says what to remove.
 
 Ask:
 

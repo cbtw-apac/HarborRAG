@@ -24,6 +24,7 @@ from harborrag_core.ports.conversation import (
     encode_conversation_cursor,
     normalize_conversation_title,
 )
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE
 
 from .presenters import conversation_message_data, conversation_summary_data
 
@@ -31,8 +32,7 @@ if TYPE_CHECKING:
     from harborrag_core.ports.conversation import ConversationHistoryRepository
     from harborrag_runtime.memory.access import MemoryAccess
     from harborrag_runtime.memory.administration import MemoryAdministrationService
-
-_NOT_FOUND = "Conversation session was not found"
+    from harborrag_runtime.memory.messages import AnswerReader
 
 
 class ConversationDirectoryService:
@@ -94,16 +94,19 @@ class ConversationDirectoryService:
         *,
         cursor: str | None = None,
         limit: int = 20,
+        reader: AnswerReader,
     ) -> dict[str, object]:
         """Return one page of a session's history, newest first.
 
         One extra message is read so the last page never advertises a cursor
-        that would only lead to an empty page.
+        that would only lead to an empty page. An answer ``reader`` may not see now is
+        redacted, after one document lookup for the whole page.
 
         Args:
             access: The caller's own conversation key, with its session.
             cursor: ``next_cursor`` of the previous page.
             limit: Page size.
+            reader: The caller as a reader of stored answers.
 
         Returns:
             ``items`` of messages and ``next_cursor``, ``None`` on the last page.
@@ -111,10 +114,11 @@ class ConversationDirectoryService:
         Raises:
             HarborNotFoundError: The session does not exist or is not the caller's.
             HarborValidationError: The cursor is malformed or not from this session.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         identity = self._identity(access)
         if not await self._repository.exists(identity):
-            raise HarborNotFoundError(_NOT_FOUND)
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         try:
             before = None if cursor is None else decode_conversation_cursor(cursor)
             found = await self._repository.history_page(
@@ -124,9 +128,12 @@ class ConversationDirectoryService:
             raise HarborValidationError(str(exc), {"field": "cursor"}) from exc
         page = found[:limit]
         has_more = len(found) > limit
+        withheld = await reader.withheld([item for item in page if item.role == "assistant"])
         return {
             "items": [
-                conversation_message_data(message, session_id=identity.session_id)
+                conversation_message_data(
+                    message, session_id=identity.session_id, redacted=message in withheld
+                )
                 for message in page
             ],
             "next_cursor": encode_conversation_cursor(page[-1].message_id) if has_more else None,
@@ -139,7 +146,7 @@ class ConversationDirectoryService:
             title=title,
         )
         if not renamed:
-            raise HarborNotFoundError(_NOT_FOUND)
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         return {
             "session_id": access.session_id,
             "title": normalize_conversation_title(title),
@@ -157,7 +164,7 @@ class ConversationDirectoryService:
     def _identity(access: MemoryAccess) -> ConversationIdentity:
         """Return the conversation isolation key; a missing session is a 404, not a 500."""
         if access.session_id is None:
-            raise HarborNotFoundError(_NOT_FOUND)
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         return ConversationIdentity(
             access.tenant_id,
             access.principal_id,

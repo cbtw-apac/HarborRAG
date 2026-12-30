@@ -90,7 +90,7 @@ YesOption = Annotated[
 class Globals:
     """The global options of one invocation, resolved.
 
-    Args:
+    Attributes:
         tenant: Tenant the command acts in.
         output: Format the command prints its body and errors in.
         yes: Skip confirmation questions.

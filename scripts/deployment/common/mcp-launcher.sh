@@ -233,7 +233,9 @@ mcp_launcher_main() {
             "${service_compose[@]}" config --quiet >&2
             if [[ " $* " == *" --check "* ]]; then
                 # The handshake connects no backend, so it runs without any network,
-                # and without the data network the Compose service joins.
+                # and without the data network the Compose service joins. It gets no
+                # env file either: docker run passes quotes and inline comments raw,
+                # where Compose strips them. The --http preflight reads the env files.
                 mcp_build_images "${rebuild_image}"
                 exec docker run --rm --network none \
                     --volume "${ROOT_DIR}/config:/app/config:ro" \
@@ -244,8 +246,11 @@ mcp_launcher_main() {
             mcp_build_images "${rebuild_image}"
             report_unset_model_variables
             # Compose's default command is --http; stdio is selected explicitly and
-            # any forwarded option still applies.
-            exec "${service_compose[@]}" run --rm --no-deps -T "${MCP_SERVICE}" --transport stdio "$@"
+            # any forwarded option still applies. The stdio server acts for the key in
+            # the MCP client's HARBORRAG_MCP_API_KEY: -e names the variable only, so
+            # Compose copies its value from this environment and it is never on the
+            # command line. No other container gets it.
+            exec "${service_compose[@]}" run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY "${MCP_SERVICE}" --transport stdio "$@"
             ;;
     esac
 }

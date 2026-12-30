@@ -22,8 +22,12 @@ from harborrag_runtime.application.chat.presenters import (
     citation_marker,
     cited_results,
 )
+from harborrag_runtime.testing.chat_fakes import tenant_reader
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 
 def _results(count: int) -> tuple[RetrievalResult, ...]:
@@ -39,6 +43,7 @@ def _results(count: int) -> tuple[RetrievalResult, ...]:
 
 
 def test_only_the_marked_sources_are_returned() -> None:
+    """Return only the sources the answer marked, in retrieval order."""
     results = _results(4)
     answer = f"Grounded in {citation_marker(1, results[0])} and {citation_marker(3, results[2])}."
     used = cited_results(answer, results)
@@ -47,10 +52,12 @@ def test_only_the_marked_sources_are_returned() -> None:
 
 
 def test_citation_data_carries_no_passage_content() -> None:
+    """Citation data omits the passage text."""
     assert "content" not in citation_data(_results(1)[0])
 
 
 def test_only_the_server_generated_readable_marker_is_accepted() -> None:
+    """Accept only the server-built marker, so a forged readable marker cites nothing."""
     results = list(_results(3))
     results[1].metadata.update(
         {
@@ -67,17 +74,16 @@ def test_only_the_server_generated_readable_marker_is_accepted() -> None:
 
 def test_an_answer_that_marks_nothing_cites_nothing() -> None:
     """The 'what is my name?' case: answered from the conversation."""
-
     assert cited_results("Your name is Alex.", _results(5)) == ()
 
 
 def test_legacy_plain_marker_is_not_readable_provenance() -> None:
+    """A plain legacy [Source N] marker cites nothing."""
     assert cited_results("Grounded in [Source 1].", _results(1)) == ()
 
 
 def test_markers_are_deduplicated_and_kept_in_retrieval_order() -> None:
     """A source cited three times is still one citation, ordered by retrieval."""
-
     results = _results(3)
     first = citation_marker(1, results[0])
     third = citation_marker(3, results[2])
@@ -89,21 +95,23 @@ def test_markers_are_deduplicated_and_kept_in_retrieval_order() -> None:
 @pytest.mark.parametrize("answer", ["See [Source 9].", "See [Source 0].", "See [Source -1]."])
 def test_out_of_range_markers_are_ignored(answer: str) -> None:
     """A hallucinated index must not raise and must not cite the wrong document."""
-
     assert cited_results(answer, _results(3)) == ()
 
 
 def test_no_results_means_no_citations_whatever_the_answer_says() -> None:
+    """An answer cannot cite sources when retrieval returned none."""
     assert cited_results("Confidently citing [Source 1].", ()) == ()
 
 
 def test_oversized_source_number_is_ignored_without_raising() -> None:
+    """A huge source number is ignored and does not raise."""
     answer = f"Unsupported [Source {'9' * 5_000}]."
 
     assert cited_results(answer, _results(1)) == ()
 
 
 def test_citation_data_includes_readable_document_section_and_location() -> None:
+    """Citation data carries the document title, section path and line range."""
     result = RetrievalResult(
         id="chunk-1",
         text="body",
@@ -128,6 +136,7 @@ def test_citation_data_includes_readable_document_section_and_location() -> None
 
 
 def test_citation_uses_source_page_when_heading_and_range_are_missing() -> None:
+    """Fall back to the source page URL, without query or fragment, and drop unsafe URIs."""
     result = RetrievalResult(
         id="chunk-1",
         text="body",
@@ -162,6 +171,7 @@ def test_a_citation_link_keeps_the_query_that_names_the_page(page: str) -> None:
 
 
 def test_public_readable_metadata_is_bounded_and_control_characters_are_removed() -> None:
+    """Title and section path are length-bounded and stripped of control characters."""
     result = RetrievalResult(
         id="chunk-1",
         text="body",
@@ -184,7 +194,6 @@ def test_public_readable_metadata_is_bounded_and_control_characters_are_removed(
 @pytest.mark.asyncio
 async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     """End to end: the response's citations match the answer, not the retrieval."""
-
     from harborrag_runtime.application.chat import (
         ChatApplicationService,
         ChatExecutionOptions,
@@ -193,6 +202,7 @@ async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     from harborrag_runtime.memory import ConversationIdentity
     from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
     from harborrag_runtime.testing.chat_fakes import (
+        ChatScript,
         FakeChatFacade,
         FakeRetrievalFacade,
         FakeRuntime,
@@ -203,7 +213,7 @@ async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     await memory.create(identity)
     service = ChatApplicationService(
         lambda: FakeRuntime(  # type: ignore[arg-type]
-            FakeChatFacade(answer="Grounded in [2]."), FakeRetrievalFacade(_results(3))
+            FakeChatFacade(ChatScript(answer="Grounded in [2].")), FakeRetrievalFacade(_results(3))
         ),
         RuntimeSettings(),
         memory=memory,
@@ -213,7 +223,9 @@ async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
         "What does the policy say?",
         tenant_id="ACME",
         principal_id="reader-1",
-        options=ChatExecutionOptions(session_id="session-1", user_id="reader-1"),
+        options=ChatExecutionOptions(
+            access=READER_ACCESS, session_id="session-1", user_id="reader-1"
+        ),
     )
 
     assert response.data["answer"] == "Grounded in [1]."

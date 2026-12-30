@@ -2,9 +2,11 @@
 
 `uvicorn harborrag_app.api.app:create_fastapi_app --factory` is the deploy
 entrypoint (Dockerfile.api CMD). The factory wires settings, observability,
-trace middleware, CORS, the error envelope, auth verifier, and versioned public
-routers. The lifespan builds the app service through runtime composition and runs
-the background loops, which stop at shutdown and never block startup.
+trace and access decision middleware, CORS, the error envelope and versioned
+public routers. The lifespan builds the app service, the access service it borrows
+and the access admin service through runtime composition, and runs the background
+loops, which stop at shutdown and never block startup. A start-up refusal from any
+service stops the process.
 """
 
 from __future__ import annotations
@@ -12,39 +14,51 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, cast
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
-from starlette.routing import compile_path
+from fastapi.routing import APIRoute
+from starlette.routing import BaseRoute, compile_path
 
 from harborrag_app import __version__
-from harborrag_app.api.auth.dependencies import build_token_verifier
 from harborrag_app.api.capacity import build_api_capacity_limiter
 from harborrag_app.api.errors import register_error_handlers
 from harborrag_app.api.metrics import ApiMetrics, ApiMetricsMiddleware
-from harborrag_app.api.middleware import TRACE_HEADER, RequestBodyLimitMiddleware, TraceIdMiddleware
+from harborrag_app.api.middleware import (
+    TRACE_HEADER,
+    AccessDecisionMiddleware,
+    RequestBodyLimitMiddleware,
+    TraceIdMiddleware,
+)
 from harborrag_app.api.openapi import install_openapi
 from harborrag_app.api.ops import OpsPortMiddleware
 from harborrag_app.api.rate_limit import build_rate_limiter
 from harborrag_app.api.router import register_routes
-from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.settings import ApiSettings, reject_removed_auth_settings
 from harborrag_app.operations.local import LocalOperations
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.observability.process_logging import configure_logging
-from harborrag_runtime.application.composition.selection import select_app_service
+from harborrag_runtime.application.composition.selection import (
+    select_access_admin_service,
+    select_access_resources,
+    select_app_service,
+)
 from harborrag_runtime.errors import MissingOptionalDependencyError
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 from harborrag_runtime.observability.export import TelemetryService, configure_telemetry_export
 
 if TYPE_CHECKING:
-    from harborrag_core.ports.source_freshness import SourceFreshnessReader
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.application import BaseAppService
     from harborrag_runtime.application.composition.service import AppService
+    from harborrag_runtime.composition.access import AccessResources
 
 logger = logging.getLogger("harborrag.app.api.app")
 _SUBMISSION_RECOVERY_INTERVAL_SECONDS = 5.0
@@ -65,11 +79,32 @@ def _redirect_root(request: Request) -> RedirectResponse:
     return RedirectResponse(url="/docs" if settings.docs_enabled else "/healthz")
 
 
+def _documented_paths(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator[str]:
+    """Yield the paths ``app.openapi()`` documents, in its order, without building the schema.
+
+    Building the whole schema to read its path list was most of the app's construction
+    time. FastAPI keeps an included router as one route entry holding the router and its
+    include options (``original_router``, ``include_context``), not copies of its routes,
+    so the walk follows those. ``test_metric_route_templates_are_the_documented_paths_in_order``
+    fails if a FastAPI upgrade changes that layout.
+    """
+    for route in routes:
+        router = getattr(route, "original_router", None)
+        if isinstance(router, APIRouter):
+            include = getattr(route, "include_context", None)
+            if getattr(include, "include_in_schema", True):
+                nested_prefix = prefix + str(getattr(include, "prefix", ""))
+                yield from _documented_paths(router.routes, nested_prefix)
+        elif isinstance(route, APIRoute) and route.include_in_schema:
+            yield prefix + route.path
+
+
 async def _recover_pending_submissions(app: FastAPI) -> None:
     """Continuously drain the durable workflow-submission outbox."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            recovered = await app.state.app_service.recover_pending_submissions()
+            recovered = await service.recover_pending_submissions()
             if recovered:
                 log_event(logger, "api.submissions_recovered", recovered_count=recovered)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -79,9 +114,10 @@ async def _recover_pending_submissions(app: FastAPI) -> None:
 
 async def _sync_ingestion_progress(app: FastAPI) -> None:
     """Continuously fan active ingestion tasks' progress out via the event bus."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.sync_ingestion_progress()
+            await service.sync_ingestion_progress()
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next tick retries
             log_failure(logger, "api.ingestion_progress_sync_failed", exc)
         await asyncio.sleep(_INGESTION_PROGRESS_INTERVAL_SECONDS)
@@ -89,9 +125,10 @@ async def _sync_ingestion_progress(app: FastAPI) -> None:
 
 async def _recover_pending_control_plane_effects(app: FastAPI) -> None:
     """Continuously drain the durable secret-retirement/audit-logging outbox."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            recovered = await app.state.app_service.recover_pending_control_plane_effects()
+            recovered = await service.recover_pending_control_plane_effects()
             if recovered:
                 log_event(logger, "api.control_plane_effects_recovered", recovered_count=recovered)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -99,13 +136,10 @@ async def _recover_pending_control_plane_effects(app: FastAPI) -> None:
         await asyncio.sleep(_CONTROL_PLANE_EFFECT_RECOVERY_INTERVAL_SECONDS)
 
 
-async def _import_connectors_once(service: object) -> None:
+async def _import_connectors_once(service: BaseAppService) -> None:
     """Carry an existing ``config/sources/connectors.yaml`` into the database on the first start."""
-    importer = getattr(service, "import_connectors_once", None)
-    if importer is None:
-        return
     try:
-        imported = await importer()
+        imported = await service.import_connectors_once()
     except Exception as exc:  # noqa: BLE001 - startup continues; connections can be added later
         log_failure(logger, "api.connectors_import_failed", exc)
         log_event(
@@ -119,13 +153,10 @@ async def _import_connectors_once(service: object) -> None:
         log_event(logger, "api.connectors_imported", imported_count=imported)
 
 
-async def _seed_settings_once(service: object) -> None:
+async def _seed_settings_once(service: BaseAppService) -> None:
     """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""
-    seeder = getattr(service, "seed_settings_once", None)
-    if seeder is None:
-        return
     try:
-        await seeder()
+        await service.seed_settings_once()
     except Exception as exc:  # noqa: BLE001 - startup continues; settings can be set later
         log_failure(logger, "api.settings_seed_failed", exc)
         log_event(
@@ -138,9 +169,10 @@ async def _seed_settings_once(service: object) -> None:
 
 async def _resume_connection_removals(app: FastAPI) -> None:
     """Finish connection and project removals a crash or failure left unfinished."""
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            resumed = await app.state.app_service.resume_connection_removals()
+            resumed = await service.resume_connection_removals()
             if resumed:
                 log_event(logger, "api.connection_removals_resumed", resumed_count=resumed)
         except Exception as exc:  # noqa: BLE001 - background loop boundary; the next pass retries
@@ -155,9 +187,10 @@ async def _sync_declared_schedules(app: FastAPI) -> None:
     Invalid configuration (``ValueError``) and a missing Temporal SDK
     (``ImportError``) cannot heal without a redeploy, so they stop the loop.
     """
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.sync_declared_schedules()
+            await service.sync_declared_schedules()
             return
         except (ValueError, ImportError) as exc:
             log_event(
@@ -187,17 +220,16 @@ async def _refresh_source_freshness(app: FastAPI) -> None:
         await asyncio.sleep(_SOURCE_FRESHNESS_REFRESH_INTERVAL_SECONDS)
 
 
-async def _refresh_source_freshness_once(
-    reader: SourceFreshnessReader, metrics: ApiMetrics
-) -> None:
+async def _refresh_source_freshness_once(service: BaseAppService, metrics: ApiMetrics) -> None:
     """Swap in a fresh snapshot of every source's freshness, or keep the last one.
 
     A failed or timed-out read is logged and leaves the last snapshot in place, so the
-    refresh time stops advancing until a read succeeds.
+    refresh time stops advancing until a read succeeds. A service that reads no freshness
+    exports nothing.
     """
     try:
         async with asyncio.timeout(_SOURCE_FRESHNESS_REFRESH_TIMEOUT_SECONDS):
-            report = await reader.source_freshness(limit=_SOURCE_METRICS_LIMIT)
+            report = await service.source_freshness(limit=_SOURCE_METRICS_LIMIT)
     except HarborUnavailableError as exc:
         log_failure(
             logger, "observability.source_metrics_refresh_failed", exc, FailureKind.EXPECTED
@@ -214,6 +246,8 @@ async def _refresh_source_freshness_once(
         return
     except Exception as exc:  # noqa: BLE001 - background loop boundary; the next refresh retries
         log_failure(logger, "observability.source_metrics_refresh_failed", exc)
+        return
+    if report is None:
         return
     if report.truncated:
         log_event(
@@ -233,9 +267,10 @@ async def _run_schedule_slots(app: FastAPI) -> None:
     missing Temporal SDK or extra cannot heal without a redeploy, so it stops the
     loop too.
     """
+    service: BaseAppService = app.state.app_service
     while True:
         try:
-            await app.state.app_service.run_schedule_slots()
+            await service.run_schedule_slots()
             return
         except asyncio.CancelledError:
             raise
@@ -261,54 +296,101 @@ async def _run_schedule_slots(app: FastAPI) -> None:
 
 
 @asynccontextmanager
-async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Compose the app service on startup (ST8 selection rule).
+async def _access_admin_service(app: FastAPI) -> AsyncIterator[None]:
+    """Open the access admin service, which drops a revoked key from the key check's cache."""
+    access: AccessService = app.state.access_service
+    admin = await asyncio.to_thread(select_access_admin_service, forget_key=access.forget_key)
+    try:
+        app.state.access_admin_service = admin.service
+        yield
+    finally:
+        await admin.aclose()
 
-    Runs in a worker thread: production composition executes Alembic
-    migrations and a DB probe, which drive their own event loops.
 
-    selection composes an AppService; tests pass a double.
+def _start_background_loops(app: FastAPI) -> list[asyncio.Task[None]]:
+    """Start the recovery, progress, schedule and metrics loops."""
+    return [
+        asyncio.create_task(_recover_pending_submissions(app)),
+        asyncio.create_task(_sync_ingestion_progress(app)),
+        asyncio.create_task(_recover_pending_control_plane_effects(app)),
+        asyncio.create_task(_sync_declared_schedules(app)),
+        asyncio.create_task(_run_schedule_slots(app)),
+        asyncio.create_task(_resume_connection_removals(app)),
+        asyncio.create_task(_refresh_source_freshness(app)),
+    ]
+
+
+async def _compose_app_service(app: FastAPI) -> BaseAppService:
+    """Select the app service and publish it on the app's state (ST8 selection rule).
+
+    Composition runs in a worker thread: production composition executes Alembic
+    migrations and a DB probe, which drive their own event loops. Selection composes an
+    AppService; tests pass a double.
     """
     service, mode = await asyncio.to_thread(select_app_service)
     app.state.app_service = service
     app.state.operations = LocalOperations(cast("AppService", service))
     app.state.composition_mode = mode
-    app.state.default_tenant_id = getattr(service, "default_tenant_id", DEFAULT_TENANT_ID)
     log_event(logger, "api.app_service_composed", mode=mode)
-    if hasattr(service, "start_config_provider"):
-        await service.start_config_provider()
-    await _import_connectors_once(service)
-    await _seed_settings_once(service)
-    recovery_task = asyncio.create_task(_recover_pending_submissions(app))
-    progress_task = asyncio.create_task(_sync_ingestion_progress(app))
-    control_plane_effect_recovery_task = asyncio.create_task(
-        _recover_pending_control_plane_effects(app)
-    )
-    background_tasks = [recovery_task, progress_task, control_plane_effect_recovery_task]
-    if hasattr(service, "sync_declared_schedules"):
-        background_tasks.append(asyncio.create_task(_sync_declared_schedules(app)))
-    if hasattr(service, "run_schedule_slots"):
-        background_tasks.append(asyncio.create_task(_run_schedule_slots(app)))
-    if hasattr(service, "resume_connection_removals"):
-        background_tasks.append(asyncio.create_task(_resume_connection_removals(app)))
-    if hasattr(service, "source_freshness"):
-        background_tasks.append(asyncio.create_task(_refresh_source_freshness(app)))
+    return service
+
+
+@asynccontextmanager
+async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
+    """Compose the app service, lend it the access service, and close both at shutdown.
+
+    The access login is read and checked after composition, because composition migrates
+    the database: it creates the read-only role an operator names there, and the tables the
+    check reads. A missing login, or one that can write to those tables, stops the start-up.
+    Search and chat then look up permissions through the key check's pool, so the app
+    service closes before that pool does.
+    """
+    service = await _compose_app_service(app)
+    access: AccessResources | None = None
     try:
-        yield
+        access = await asyncio.to_thread(select_access_resources)
+        await access.start()
+        app.state.access_service = access.service
+        service.lend_access(access.service)
+        yield service
     finally:
-        for task in background_tasks:
-            task.cancel()
-        await asyncio.gather(*background_tasks, return_exceptions=True)
         log_event(logger, "api.app_service_closing")
         try:
-            close = getattr(service, "aclose", None)
-            if close is not None:
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
+            await _close_app_service(service)
         finally:
-            await app.state.api_capacity_limiter.aclose()
-            await app.state.rate_limiter.aclose()
+            if access is not None:
+                await access.aclose()
+
+
+async def _close_app_service(service: BaseAppService) -> None:
+    """Close the app service; a custom one may have a sync ``aclose``."""
+    result = service.aclose()
+    if inspect.isawaitable(result):
+        await result
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Open the app's services on startup, and close each before what it reads through.
+
+    Shutdown stops the background loops, then closes the access admin service, the app
+    service, the access pool and the limiters, in that order.
+    """
+    try:
+        async with _app_service(app) as service, _access_admin_service(app):
+            await service.start_config_provider()
+            await _import_connectors_once(service)
+            await _seed_settings_once(service)
+            background_tasks = _start_background_loops(app)
+            try:
+                yield
+            finally:
+                for task in background_tasks:
+                    task.cancel()
+                await asyncio.gather(*background_tasks, return_exceptions=True)
+    finally:
+        await app.state.api_capacity_limiter.aclose()
+        await app.state.rate_limiter.aclose()
 
 
 def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
@@ -319,7 +401,18 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
 
     A lease spans the whole response, including streamed bodies, so it must outlive the longer of
     the two server-owned deadlines.
+
+    Args:
+        settings: Process settings; read from the environment when ``None``.
+
+    Returns:
+        The app, whose lifespan composes its services.
+
+    Raises:
+        HarborConfigurationError: A variable of a removed sign-in mode is set, or CORS
+            allows every origin.
     """
+    reject_removed_auth_settings(os.environ)
     settings = settings or ApiSettings()
     configure_logging()
     configure_telemetry_export(TelemetryService.API)
@@ -333,8 +426,6 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
         generate_unique_id_function=lambda route: route.name,
     )
     app.state.settings = settings
-    app.state.default_tenant_id = DEFAULT_TENANT_ID
-    app.state.token_verifier = build_token_verifier(settings)
     redis_url = (
         settings.api_capacity_redis_url.get_secret_value()
         if settings.api_capacity_redis_url is not None
@@ -350,11 +441,13 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
     )
     app.state.rate_limiter = build_rate_limiter(redis_url)
     app.state.api_metrics = ApiMetrics(version=app.version)
+    app.state.access_telemetry = shared_access_telemetry()
     app.add_middleware(OpsPortMiddleware, settings=settings, metrics=app.state.api_metrics)
     app.add_middleware(
         RequestBodyLimitMiddleware,
         max_body_bytes=settings.max_request_body_bytes,
     )
+    app.add_middleware(AccessDecisionMiddleware)
     app.add_middleware(ApiMetricsMiddleware, metrics=app.state.api_metrics)
     app.add_middleware(TraceIdMiddleware)
     if settings.cors_origins:
@@ -381,6 +474,6 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
     register_routes(app)
     install_openapi(app)
     app.state.api_metric_routes = tuple(
-        (path, compile_path(path)[0]) for path in app.openapi()["paths"]
+        (path, compile_path(path)[0]) for path in dict.fromkeys(_documented_paths(app.routes))
     )
     return app

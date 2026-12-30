@@ -21,7 +21,11 @@ from typing import Any, Literal
 import yaml
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborImmutableFieldError,
+    HarborPreconditionFailedError,
+)
 from harborrag_core.domain.connection import (
     CONNECTION_ID_PATTERN,
     Connection,
@@ -199,8 +203,20 @@ class ConnectionImportService:
         return ImportResult(created, updated, plan.projects_to_create)
 
     async def _create_projects(self, plan: ImportPlan) -> list[str]:
-        """Create the plan's missing projects; return the ones this call created."""
+        """Create the plan's missing projects.
+
+        Args:
+            plan: The plan being applied.
+
+        Returns:
+            The projects this call created, without those another process created first.
+
+        Raises:
+            HarborConflictError: Another tenant has a project with the same ID, so the
+                plan's connections cannot be written into it.
+        """
         created: list[str] = []
+        scope = frozenset({plan.tenant_id})
         for project_id in plan.projects_to_create:
             try:
                 await self._projects.create(
@@ -212,6 +228,8 @@ class ConnectionImportService:
                     )
                 )
             except (HarborConflictError, HarborPreconditionFailedError):
+                if await self._projects.get(project_id, tenant_ids=scope) is None:
+                    raise
                 log_event(
                     logger,
                     "config.connection_import_project_exists",
@@ -230,6 +248,16 @@ class ConnectionImportService:
                 continue
             try:
                 await self._connections.put(change.connection)
+            except HarborImmutableFieldError as refused:
+                log_event(
+                    logger,
+                    "config.connection_import_immutable_field",
+                    tenant_id=plan.tenant_id,
+                    project_id=change.project_id,
+                    connection_id=change.connection_id,
+                    field_code=refused.details.get("field"),
+                )
+                continue
             except (HarborConflictError, HarborPreconditionFailedError):
                 log_event(
                     logger,
@@ -670,9 +698,14 @@ async def import_connectors_once(  # noqa: PLR0913 - the stores and the file it 
 
 
 async def _is_fresh(projects: ProjectRepositoryPort, connections: ConnectionRepositoryPort) -> bool:
-    """Return whether the install holds no project and no connection in any tenant."""
+    """Return whether the install holds no project and no connection in any tenant.
+
+    A project that the listing skips, such as one in tenant ``*``, still counts.
+    """
+    if await projects.has_any():
+        return False
     existing, _ = await connections.list(tenant_ids=None, limit=1)
-    return not existing and not await projects.list(tenant_ids=None)
+    return not existing
 
 
 async def _record(

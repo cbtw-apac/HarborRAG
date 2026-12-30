@@ -1,28 +1,35 @@
-"""Configuration and environment checks: optional clients, catalogs, credentials."""
+"""Doctor's configuration and environment checks, from optional clients to credentials."""
 
 from __future__ import annotations
 
 import importlib.util
 import logging
 import os
+import stat
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import ValidationError
 
-from harborrag_app.cli.globals import TENANT_ENV
+from harborrag_app.cli.environment import checkout_env_file
 from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.errors import public_error_message, validation_error_detail
-from harborrag_runtime.application.retrieval.access import corpus_mode_for
 from harborrag_runtime.config import ConnectorCatalog, describe_model_catalog
+from harborrag_runtime.config.checkout import read_compose_env_file
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
     local_source_root,
 )
 from harborrag_runtime.config.models import has_rerank_model, require_set_model_variables
-from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.config.settings import (
+    REMOVED_ACCESS_VARIABLES,
+    REMOVED_AUTH_VARIABLES,
+    removed_mcp_variables,
+    variables_with_a_value,
+)
 
 from .checks import Check
 
@@ -30,11 +37,11 @@ logger = logging.getLogger("harborrag.app.cli.doctor.environment")
 
 
 def env_hint(kind: Literal["models", "connector", "database", "services", "settings"]) -> str:
-    """The file (or command) that supplies ``kind`` in the current mode.
+    """Return the file or command that supplies ``kind`` in the current mode.
 
     A project directory from an earlier release keeps everything in its ``.env`` and its
     compose file. A repository checkout, the supported setup, splits the same values across
-    ``env/.env.*`` and starts services with dev.sh; outside both, the hint names the
+    ``env/.env.*`` and starts services with dev.sh. Outside both, the hint names the
     checkout's files too.
     """
     if active_project() is not None:
@@ -84,11 +91,93 @@ def packages_check() -> Check:
     return Check("python packages", "environment", "ok", "local stack clients importable")
 
 
+def _removed_api_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the API."""
+    return variables_with_a_value((*REMOVED_ACCESS_VARIABLES, *REMOVED_AUTH_VARIABLES), values)
+
+
+def _removed_mcp_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the MCP server."""
+    return [
+        *variables_with_a_value(REMOVED_ACCESS_VARIABLES, values),
+        *removed_mcp_variables(values),
+    ]
+
+
+def _removed_worker_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that can stop a worker."""
+    return variables_with_a_value(REMOVED_ACCESS_VARIABLES, values)
+
+
+_STACK_ENV_FILES: tuple[tuple[str, str, Callable[[Mapping[str, str]], list[str]]], ...] = (
+    ("API_ENV_FILE", "env/.env.api", _removed_api_settings),
+    ("MCP_ENV_FILE", "env/.env.mcp", _removed_mcp_settings),
+    ("TEMPORAL_ENV_FILE", "env/.env.temporal", _removed_worker_settings),
+)
+"""Each stack file the CLI does not load whole: its override, its path, its removed settings."""
+
+
+def _is_regular_file(path: Path) -> bool:
+    """Return whether ``path`` is a regular file, and raise when that cannot be told.
+
+    From Python 3.14, ``Path.is_file`` also answers ``False`` when the folder may not be
+    searched, so a file that may hold a removed setting would pass for a missing one.
+
+    Raises:
+        OSError: The path could not be looked up, such as in a folder without permission.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def removed_settings_check() -> Check | None:
+    """Warn about settings removed in 2.1.0 that a stack env file still gives a value.
+
+    The API and the MCP server refuse to start on such a line in their own file, and the
+    worker on one in upper case. The CLI does not load these files, so no other check meets
+    it. The check names files and variables, never a value. A missing file is not a problem,
+    and a file that cannot be read is named, because it may hold such a line.
+
+    Returns:
+        A warning, or ``None`` when no file holds such a line.
+    """
+    problems: list[str] = []
+    for override, relative, removed_settings in _STACK_ENV_FILES:
+        path = checkout_env_file(Path.cwd(), override, relative)
+        if path is None:
+            continue
+        try:
+            if not _is_regular_file(path):
+                continue
+            found = removed_settings(read_compose_env_file(path))
+        except (ValueError, OSError):
+            logger.debug("Stack environment file %s could not be read", path)
+            problems.append(f"{path} could not be read")
+            continue
+        if found:
+            problems.append(
+                f"{path} still sets {', '.join(found)}, removed in 2.1.0; "
+                "see the 2.1.0 upgrade guide"
+            )
+    if not problems:
+        return None
+    return Check(
+        "removed settings",
+        "config",
+        "warn",
+        "; ".join(problems),
+        hint="Delete each line named above, in any spelling, before you start the stack.",
+        required=False,
+    )
+
+
 def settings_error_detail(exc: Exception) -> str:
     """Name the offending settings without echoing their values.
 
     ``str(ValidationError)`` appends a truncated ``input_value={...}`` dump of the raw
-    environment, whose tail can be a credential; report locations and messages only.
+    environment, whose tail can be a credential. Only locations and messages are reported.
     """
     if not isinstance(exc, ValidationError):
         return f"{type(exc).__name__}: {exc}"
@@ -107,9 +196,9 @@ def check_error_detail(exc: Exception) -> str:
     ``input_value={...}`` dump can carry the provider key, and a composition failure can
     carry HARBORRAG_CONTROL_DB_URL with its password. Neither may be forwarded.
 
-    ``HarborConfigurationError`` is the exception: all of its messages are authored in
+    ``HarborConfigurationError`` is the exception. All of its messages are authored in
     this repository, name HARBORRAG_* variables rather than their values, and are the
-    operator's whole diagnostic -- the migration-skew message above all. It is forwarded
+    operator's whole diagnostic, the migration-skew message above all. It is forwarded
     here rather than added to ``_PUBLIC_MESSAGE_TYPES`` because that allowlist also feeds
     HTTP responses and would admit every future subclass unreviewed.
 
@@ -164,18 +253,19 @@ def models_check(path: Path) -> Check:
     """Check that the model catalog loads.
 
     The loader expands ``${VAR}`` eagerly but accepts an empty value, which would only surface as an
-    authentication failure mid-ingestion. Name the blank variable now. Scan the parsed values, not
-    the raw text: a `${VAR}` in a commented-out example section is never expanded, so it must not
-    fail the check. safe_load is laxer than the model loader, which refuses duplicate keys and
-    unknown sections, but it reads the same values once that loader has accepted the catalog.
-    A named reranker whose key variable is empty fails too, as the MCP server and the API refuse
-    it; a ``${VAR:-}`` default hides that reference from the blank-variable scan.
+    authentication failure mid-ingestion. Name the blank variable now. The scan reads the parsed
+    values, not the raw text, because a ``${VAR}`` in a commented-out example section is never
+    expanded and must not fail the check. safe_load is laxer than the model loader, which refuses
+    duplicate keys and unknown sections, but it reads the same values once that loader has
+    accepted the catalog. A named reranker whose key variable is empty fails too, as the MCP
+    server and the API refuse it. A ``${VAR:-}`` default hides that reference from the
+    blank-variable scan.
 
     The file can change or vanish between the reads.
     """
     try:
         summary = describe_model_catalog(path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - a check reports, it never raises
         logger.debug("Model catalog %s could not be described", path, exc_info=True)
         detail = f"{path}: {check_error_detail(exc)}"
         return Check("models catalog", "config", "fail", detail, hint=_models_hint())
@@ -201,10 +291,10 @@ def models_check(path: Path) -> Check:
 def source_root_check() -> Check:
     """Report the folder ``local_file`` connections must stay inside.
 
-    Reads ``HARBORRAG_LOCAL_SOURCE_ROOT`` as the operations do. Unset is a warning: the CLI
-    and ``connectors.yaml`` then accept any path, but the API refuses every ``local_file``
-    connection. The value is never echoed. A root absent on this host is also a warning,
-    since the API and workers resolve it in their own filesystem.
+    Reads ``HARBORRAG_LOCAL_SOURCE_ROOT`` as the operations do. Unset is a warning, because
+    the CLI and ``connectors.yaml`` then accept any path while the API refuses every
+    ``local_file`` connection. The value is never echoed. A root absent on this host is also
+    a warning, since the API and workers resolve it in their own filesystem.
     """
     root = local_source_root()
     if root is None:
@@ -223,24 +313,3 @@ def source_root_check() -> Check:
         return Check("source path", "environment", "warn", detail, hint=hint, required=False)
     detail = f"{LOCAL_SOURCE_ROOT_VARIABLE} points to an existing directory"
     return Check("source path", "environment", "ok", detail)
-
-
-def corpus_mode_check(settings: RuntimeSettings, tenant_id: str) -> Check:
-    """Report the corpus mode chat uses for ``tenant_id``; ``source_acl`` is a warning.
-
-    Never a failure: ``source_acl`` is a valid, stricter mode, but a caller with no source
-    permissions then gets no sources.
-    """
-    mode = corpus_mode_for(settings, tenant_id)
-    detail = f"{mode} for tenant {tenant_id}"
-    if mode == "tenant_shared":
-        return Check("corpus mode", "config", "ok", detail)
-    hint = (
-        "Chat reads only sources the caller has permissions for; see workspace mode "
-        "(docs/users/configuration/workspace-mode.md)."
-    )
-    shared = settings.corpus_shared_tenant_id
-    if settings.corpus_access_mode == "tenant_shared" and shared:
-        detail = f"{detail}; the shared corpus belongs to tenant {shared}"
-        hint = f"Pass --tenant {shared} or set {TENANT_ENV}. {hint}"
-    return Check("corpus mode", "config", "warn", detail, hint=hint, required=False)

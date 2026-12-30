@@ -32,7 +32,7 @@ from harborrag_engine.ingestion.release.dependencies import (
 )
 from harborrag_engine.ingestion.release.lifecycle import DocumentVersionLifecycle
 from harborrag_engine.ingestion.release.materialization_helpers import enrich_raw_document
-from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import DocumentReleaseRequest, require_labels
 from harborrag_engine.ingestion.release.stage_models import (
     PreparedDocumentStage,
     RawCaptureStageResult,
@@ -67,7 +67,21 @@ class DocumentCaptureStages:
         request: DocumentReleaseRequest,
         connector: RawDocumentLoader,
     ) -> RawCaptureStageResult:
-        """Admit the source item and capture its raw artifact unless it is unchanged."""
+        """Admit the source item and capture its raw artifact unless it is unchanged.
+
+        An unlabelled request is refused before anything is read, fetched or written.
+
+        Args:
+            request: The document's release request.
+            connector: Loads the item's raw document from its source.
+
+        Returns:
+            The admission decision, with the raw artifact when one was captured.
+
+        Raises:
+            SourceLabelsInvalidError: The request was planned without labels.
+        """
+        require_labels(request)
         document_id = self._identities.document_id(
             tenant_id=request.tenant_id,
             connector_type=request.source_identity.connector_type,
@@ -194,7 +208,7 @@ class DocumentCaptureStages:
                     decision=decision,
                 )
             current = await self._dependencies.control.document_versions.create_candidate(
-                planned.candidate
+                planned.candidate.model_copy(update={"labels": request.labels})
             )
             if current == DocumentVersionState.ACTIVE:
                 return active_candidate(

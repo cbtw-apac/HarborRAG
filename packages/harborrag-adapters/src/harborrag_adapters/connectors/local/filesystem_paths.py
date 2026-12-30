@@ -10,15 +10,20 @@ from __future__ import annotations
 
 import mimetypes
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
 
+from harborrag_adapters.connectors.exceptions import AuthorizationError
 from harborrag_adapters.connectors.file_filters import (
     file_name_extension,
     trim_file_name,
 )
 from harborrag_adapters.connectors.file_filters import normalize_extension as normalize_extension
+
+from .skips import path_digest
 
 SUPPORTS_DIR_FD = os.open in os.supports_dir_fd
 
@@ -40,6 +45,27 @@ DEFAULT_EXCLUDED_DIR_NAMES = {
 def resolve_path(value: str | Path) -> Path:
     """Expand and resolve a local path without requiring it to exist."""
     return Path(value).expanduser().resolve(strict=False)
+
+
+@contextmanager
+def source_access(path: Path) -> Iterator[None]:
+    """Report a denied look at the source path as a lack of permission, which no retry fixes.
+
+    The error names the path by its digest only.
+
+    Args:
+        path: The connection's source path, read inside the block.
+
+    Raises:
+        AuthorizationError: The process may not read the path.
+    """
+    try:
+        yield
+    except PermissionError as exc:
+        raise AuthorizationError(
+            "HarborRAG may not read the local source: "
+            f"path_digest={path_digest(path)}: {type(exc).__name__}"
+        ) from None
 
 
 def file_extension(path: Path) -> str:

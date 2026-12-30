@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from harborrag_core.security.api_keys import generate_key
+
 from .dev_script_support import DEV_SCRIPT, bootstrap_project, copy_dev_checks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -214,7 +216,10 @@ def test_mcp_entrypoint_runs_the_server_container_without_other_services() -> No
 
     assert 'MCP_COMPOSE_FILE="docker-compose.mcp.yml"' in entrypoint
     assert 'MCP_SERVICE="mcp"' in entrypoint
-    assert 'run --rm --no-deps -T "${MCP_SERVICE}" --transport stdio "$@"' in launcher
+    assert (
+        'run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY "${MCP_SERVICE}" --transport stdio "$@"'
+        in launcher
+    )
     assert "HARBORRAG_CONTROL_DB_URL" not in mcp_script
     assert "HARBORRAG_MODEL_CONFIG_PATH" not in mcp_script
     # The shared launcher is the only file sourced; env files go to Compose.
@@ -327,6 +332,7 @@ def test_mcp_entrypoint_names_the_fix_when_the_data_network_is_missing(
 
 @pytest.mark.unit
 def test_mcp_check_runs_the_image_without_any_network(tmp_path: Path) -> None:
+    """Docker passes env-file quotes raw, unlike Compose, so the check run gets no env file."""
     script, docker_log, env = _mcp_project(tmp_path)
 
     result = _run_mcp(
@@ -336,6 +342,8 @@ def test_mcp_check_runs_the_image_without_any_network(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     docker_calls = docker_log.read_text(encoding="utf-8")
+    check_run = next(line for line in docker_calls.splitlines() if "--network none" in line)
+    assert "--env-file" not in check_run
     assert "run --rm --network none" in docker_calls
     assert "/config:/app/config:ro" in docker_calls
     assert "harborrag-mcp-mcp --transport stdio --check" in docker_calls
@@ -371,7 +379,7 @@ def test_mcp_entrypoint_stops_the_server_without_the_data_network(tmp_path: Path
         (
             (),
             "1",
-            ("run --rm --no-deps -T mcp --transport stdio",),
+            ("run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY mcp --transport stdio",),
             (" build mcp", "--network none"),
         ),
         (
@@ -417,6 +425,33 @@ def test_mcp_entrypoint_drives_the_mcp_compose_service(
     else:
         # Stdio and check mode must keep stdout free for the MCP protocol.
         assert result.stdout == ""
+
+
+@pytest.mark.unit
+@pytest.mark.acl
+def test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone(tmp_path: Path) -> None:
+    """The stdio run receives ``HARBORRAG_MCP_API_KEY`` by name; no other container does.
+
+    The key comes from the MCP client's environment, and Compose copies its value, so it is
+    never on a command line.
+
+    Kills: the key passed by value on the command line, where a process listing shows it,
+    a stdio run without the key, which refuses to start, and the key handed to the
+    preflight, the HTTP server or the catalog check.
+    """
+    script, docker_log, env = _mcp_project(tmp_path)
+    key = generate_key("dev").raw_key
+    env = {**env, "MCP_IMAGE_PRESENT": "1", "HARBORRAG_MCP_API_KEY": key}
+
+    results = [_run_mcp(script, env, *arguments) for arguments in ((), ("--http",), ("--check",))]
+
+    assert [result.returncode for result in results] == [0, 0, 0], results[-1].stderr
+    calls = docker_log.read_text(encoding="utf-8").splitlines()
+    passed = [call for call in calls if "HARBORRAG_MCP_API_KEY" in call]
+    assert len(passed) == 1
+    assert "run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY mcp --transport stdio" in passed[0]
+    assert all(key not in call for call in calls)
+    assert all(key not in result.stdout + result.stderr for result in results)
 
 
 @pytest.mark.unit
@@ -688,11 +723,11 @@ def test_api_secret_configuration_stays_in_an_ignored_environment_file() -> None
     assert "path: ${HARBORRAG_API_ENV_FILE:-../../env/.env.api}" in compose
     assert "CONFLUENCE_TOKEN" not in compose
     assert "JIRA_TOKEN" not in compose
-    assert "HARBORRAG_AUTH_MODE=none" in example
-    assert "HARBORRAG_ALLOW_INSECURE_DEV=true" in example
     assert "HARBORRAG_API_BIND_ADDRESS=127.0.0.1" in example
-    assert "# HARBORRAG_AUTH_SECRET=" in example
-    assert "HARBORRAG_AUTH_SECRET=REPLACE" not in example
+    assert "harborrag auth bootstrap-admin" in example
+    assert "HARBORRAG_AUTH_MODE=" not in example
+    assert "HARBORRAG_ALLOW_INSECURE_DEV=" not in example
+    assert "HARBORRAG_AUTH_SECRET=" not in example
 
 
 def test_down_subcommand_stops_composed_projects_in_reverse_order() -> None:
@@ -757,7 +792,7 @@ def test_bootstrap_never_generates_a_key_for_an_existing_database(tmp_path: Path
 
 @pytest.mark.parametrize("grant_fails", [False, True])
 def test_dev_api_refreshes_mcp_accounts_without_failing_a_healthy_start(
-    tmp_path: Path, grant_fails: bool
+    tmp_path: Path, *, grant_fails: bool
 ) -> None:
     project = tmp_path / "project"
     script = project / "scripts/deployment/dev.sh"

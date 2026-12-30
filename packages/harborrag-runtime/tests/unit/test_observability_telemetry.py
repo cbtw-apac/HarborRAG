@@ -142,7 +142,16 @@ def test_an_endpoint_without_the_otlp_exporter_names_the_missing_extra(
         )
 
 
-def test_console_lines_carry_the_active_trace_and_span_ids(tracer: trace.Tracer) -> None:
+def test_console_lines_carry_the_active_trace_and_span_ids(
+    tracer: trace.Tracer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line logged inside a span ends with its IDs; one logged outside carries none.
+
+    ``configure_logging`` keeps a console handler an earlier test in the process installed,
+    so the test starts from a ``harborrag`` logger without handlers, and the earlier ones
+    come back after it.
+    """
+    monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
     stream = io.StringIO()
     logger = configure_logging("INFO", stream=stream)
     handler = logger.handlers[-1]

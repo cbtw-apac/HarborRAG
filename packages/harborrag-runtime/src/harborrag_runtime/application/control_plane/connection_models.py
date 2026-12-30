@@ -12,7 +12,7 @@ from typing import Any, Literal, Protocol
 from harborrag_core.contracts.errors import HarborError
 from harborrag_core.domain.connection import Connection
 from harborrag_core.ingestion import IngestionTask
-from harborrag_core.security import AccessContext
+from harborrag_core.schemas.ids import GrantId, ProjectId, SourceId, TenantId
 from harborrag_engine.ingestion.models import IngestionCreateCommand
 
 WriteOrigin = Literal["api", "operator"]
@@ -50,14 +50,18 @@ class ConnectionRuns(Protocol):
     ) -> dict[str, list[str]]:
         """Return the source scopes each connection, by ``source_key``, was ingested under."""
 
-    async def allowed_source_scope_ids(
-        self, tenant_id: str, *, access: AccessContext, limit: int = 10000
-    ) -> tuple[str, ...]:
-        """Return every source scope ``access`` may read in ``tenant_id``.
 
-        Raises:
-            HarborConflictError: The reader may read more than ``limit`` source scopes.
-        """
+class GrantsNaming(Protocol):
+    """Names the access grants that point at a project or one source.
+
+    ``AccessAdminStore.grants_naming`` satisfies it as it is, so the services take the
+    bound method with no wrapper.
+    """
+
+    async def __call__(
+        self, tenant_id: TenantId, *, project_id: ProjectId, source_id: SourceId | None = None
+    ) -> tuple[GrantId, ...]:
+        """Return the sorted IDs of the grants on the source, or on the project and its sources."""
 
 
 class IngestionSubmitter(Protocol):

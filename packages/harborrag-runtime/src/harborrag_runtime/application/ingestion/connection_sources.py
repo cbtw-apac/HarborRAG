@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 
 from harborrag_core.contracts.errors import HarborUnavailableError
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.run_contracts import (
     PreparedSourceSubmission,
     RunSettings,
@@ -20,7 +21,11 @@ from harborrag_runtime.config.connectors.models import source_types
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
-from harborrag_runtime.ingestion.connections import ConnectionResolver, ResolvedConnection
+from harborrag_runtime.ingestion.connections import (
+    ConnectionResolver,
+    ResolvedConnection,
+    SourceLabelResolver,
+)
 
 type SourcePreparation = Callable[..., PreparedSourceSubmission]
 
@@ -60,6 +65,7 @@ class ConnectionSourceInputBuilder:
         Raises:
             ConnectionNotFoundError: The connection does not exist in the tenant.
             ConnectionUnavailableError: The connection is being deleted.
+            SourceMappingError: The connection maps to no project of its tenant.
             ConnectionValidationError: Its stored values fail its schema.
         """
         await self._import_once(settings)
@@ -77,7 +83,9 @@ class ConnectionSourceInputBuilder:
         """Build the processing profile this deployment would give a stored run now.
 
         The run's own connection revision and pinned settings are used, as a worker uses them.
-        An edited, invalid or deleted connection therefore does not change the answer.
+        An edited, invalid or deleted connection therefore does not change the answer. No
+        profile depends on access labels, so the prepared submission gets stand-in ones and
+        only its profile is returned.
 
         Args:
             settings: Runtime settings of this deployment.
@@ -104,7 +112,10 @@ class ConnectionSourceInputBuilder:
                 f"connection revision {configuration_fingerprint!r} is unknown"
             )
         connection = ResolvedConnection(
-            snapshot, source_types.get(snapshot.source_type), run_settings
+            snapshot,
+            source_types.get(snapshot.source_type),
+            labels=SourceLabels(submission.tenant_id, snapshot.source_key, snapshot.source_key),
+            run_settings=run_settings,
         )
         return self._prepare(settings, submission, connection=connection).processing
 
@@ -138,13 +149,14 @@ class ConnectionSourceInputBuilder:
             self._import_checked = True
 
     async def resolve(self, submission: SourceSubmission) -> ResolvedConnection:
-        """Load and snapshot the connection a submission names."""
+        """Load, label and snapshot the connection a submission names."""
         control_plane = self._control_plane()
         if control_plane.connection_revisions is None:
             raise HarborUnavailableError("connection revisions are not configured")
         resolver = ConnectionResolver(
             control_plane.connections,
             control_plane.connection_revisions,
+            labels=SourceLabelResolver(control_plane.connections, control_plane.projects),
             run_settings=(
                 RunSettingsResolver(control_plane.config)
                 if control_plane.config is not None

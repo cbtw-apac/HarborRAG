@@ -1,0 +1,156 @@
+# Tests of harborrag_alerts.yml. Run them with `make alert-rules`.
+# One step of a 5m series is 5 minutes, so 12 steps are an hour and 288 are a day.
+rule_files:
+  - harborrag_alerts.yml
+
+evaluation_interval: 5m
+
+# At this interval an alert sees only the series recorded in the same round, so the group
+# that records them comes first. Prometheus evaluates every minute and needs no order.
+group_eval_order:
+  - harborrag-stale-schedules
+  - harborrag-offline
+
+tests:
+  # A daily and a weekly schedule that stop completing runs, a deleted one, and a monthly
+  # one, whose next run is due after the test ends.
+  - name: a schedule alerts once it has missed its own period
+    interval: 5m
+    input_series:
+      - series: harborrag_temporal_schedule_paused{schedule_id="daily"}
+        values: 0+0x4032
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="daily"}
+        values: 86400+0x4032
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="daily",outcome="completed"}
+        values: 0+0x23 1+0x4000
+      - series: harborrag_temporal_schedule_paused{schedule_id="weekly"}
+        values: 0+0x4032
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="weekly"}
+        values: 604800+0x4032
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="weekly",outcome="completed"}
+        values: 0+0x23 1+0x4000
+      - series: harborrag_temporal_schedule_paused{schedule_id="monthly"}
+        values: 0+0x4032
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="monthly"}
+        values: 2678400+0x4032
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="monthly",outcome="completed"}
+        values: 0+0x4032
+      - series: harborrag_temporal_schedule_paused{schedule_id="deleted"}
+        values: 0+0x287
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="deleted"}
+        values: 86400+0x287
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="deleted",outcome="completed"}
+        values: 0+0x23 1+0x4000
+    alert_rule_test:
+      - eval_time: 27h
+        alertname: HarborRAGSyncStale
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: HarborRAGSyncStale
+        exp_alerts: &daily_is_stale
+          - exp_labels: {severity: warning, side: offline, schedule_id: daily, window: 26h}
+            exp_annotations:
+              summary: A HarborRAG schedule has missed its runs
+              description: Schedule daily is not paused but has completed no run in 26h.
+              dashboard: harborrag-ingestion
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#sync-missed-or-stale
+      - eval_time: 7d
+        alertname: HarborRAGSyncStale
+        exp_alerts: *daily_is_stale
+      - eval_time: 9d
+        alertname: HarborRAGSyncStale
+        exp_alerts:
+          - exp_labels: {severity: warning, side: offline, schedule_id: daily, window: 26h}
+            exp_annotations:
+              summary: A HarborRAG schedule has missed its runs
+              description: Schedule daily is not paused but has completed no run in 26h.
+              dashboard: harborrag-ingestion
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#sync-missed-or-stale
+          - exp_labels: {severity: warning, side: offline, schedule_id: weekly, window: 8d}
+            exp_annotations:
+              summary: A HarborRAG schedule has missed its runs
+              description: Schedule weekly is not paused but has completed no run in 8d.
+              dashboard: harborrag-ingestion
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#sync-missed-or-stale
+
+  # Weekday nights: the run of hour 0 is a Friday's, the next one comes 72 hours later.
+  # Office hours: Temporal lists ten runs ahead, so the weekend shows only near Friday.
+  - name: a weekend without runs is not a missed run
+    interval: 5m
+    input_series:
+      - series: harborrag_temporal_schedule_paused{schedule_id="weekdays"}
+        values: 0+0x1200
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="weekdays"}
+        values: 259200+0x1200
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="weekdays",outcome="completed"}
+        values: 0+0x11 1+0x863 2+0x325
+      - series: harborrag_temporal_schedule_paused{schedule_id="office-hours"}
+        values: 0+0x1200
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="office-hours"}
+        values: 57600+0x100 230400+0x700 57600+0x398
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="office-hours",outcome="completed"}
+        values: 0+0x50 1+0x800 2+0x348
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: HarborRAGSyncStale
+        exp_alerts: []
+      - eval_time: 70h
+        alertname: HarborRAGSyncStale
+        exp_alerts: []
+
+  - name: a new, resumed or paused schedule has missed nothing yet
+    interval: 5m
+    input_series:
+      - series: harborrag_temporal_schedule_paused{schedule_id="new"}
+        values: _x576 0+0x200
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="new"}
+        values: _x576 86400+0x200
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="new",outcome="completed"}
+        values: _x576 0+0x200
+      - series: harborrag_temporal_schedule_paused{schedule_id="resumed"}
+        values: 1+0x576 0+0x200
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="resumed"}
+        values: 86400+0x777
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="resumed",outcome="completed"}
+        values: 0+0x777
+      - series: harborrag_temporal_schedule_paused{schedule_id="paused"}
+        values: 1+0x777
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="paused"}
+        values: 86400+0x777
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="paused",outcome="completed"}
+        values: 0+0x777
+      - series: harborrag_temporal_schedule_paused{schedule_id="paused-for-a-while"}
+        values: 0+0x480 1+0x190 0+0x105
+      - series: harborrag_temporal_schedule_longest_gap_seconds{schedule_id="paused-for-a-while"}
+        values: 86400+0x777
+      - series: harborrag_temporal_scheduled_runs_total{schedule_id="paused-for-a-while",outcome="completed"}
+        values: 0+0x200 1+0x576
+    alert_rule_test:
+      - eval_time: 60h
+        alertname: HarborRAGSyncStale
+        exp_alerts: []
+
+  - name: a stopped worker alerts, and a stack that never ran one does not
+    interval: 1m
+    input_series:
+      - series: up{job="harborrag-ingestion-worker",instance="temporal-worker:9464"}
+        values: 1+0x60 0+0x60
+      - series: up{job="harborrag-ingestion-worker",instance="never-started:9464"}
+        values: 0+0x120
+    alert_rule_test:
+      - eval_time: 62m
+        alertname: HarborRAGIngestionWorkerDown
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: HarborRAGIngestionWorkerDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              side: offline
+              job: harborrag-ingestion-worker
+              instance: temporal-worker:9464
+            exp_annotations:
+              summary: The ingestion worker is down
+              description: "Prometheus has not reached temporal-worker:9464 for 5 minutes. No ingestion runs while it is down, and the sync and schedule alerts have no data."
+              dashboard: harborrag-ingestion
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#ingestion-worker-down

@@ -43,9 +43,13 @@ class Base(DeclarativeBase):
 
 
 class ProjectRow(Base):
-    """projects: top-level grouping owning a vector collection (plan §5.1)."""
+    """projects: top-level grouping owning a vector collection (plan §5.1).
+
+    ``(id, tenant_id)`` is unique so an access grant can name a project with its tenant.
+    """
 
     __tablename__ = "projects"
+    __table_args__ = (sa.UniqueConstraint("id", "tenant_id", name="uq_projects_id_tenant"),)
 
     id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(sa.String(128), nullable=False, index=True)
@@ -63,7 +67,12 @@ class ProjectRow(Base):
 
 
 class SourceRow(Base):
-    """sources: one editable connection per row; credentials store secret refs only."""
+    """sources: one editable connection per row; credentials store secret refs only.
+
+    ``(id, project_id, tenant_id)`` is unique so an access grant or a document label can
+    name a source with its project and tenant. The project must be of the same tenant.
+    A connection deleted without purge keeps its row with status ``deleted``.
+    """
 
     __tablename__ = "sources"
     __table_args__ = (
@@ -71,6 +80,12 @@ class SourceRow(Base):
             "tenant_id", "project_id", "connection_id", name="uq_sources_connection"
         ),
         sa.UniqueConstraint("tenant_id", "source_key", name="uq_sources_source_key"),
+        sa.UniqueConstraint("id", "project_id", "tenant_id", name="uq_sources_id_project_tenant"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "tenant_id"],
+            ["projects.id", "projects.tenant_id"],
+            name="fk_sources_project_tenant",
+        ),
     )
 
     id: Mapped[str] = mapped_column(sa.Text, primary_key=True)
@@ -336,6 +351,7 @@ class GraphConflictRow(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
+from . import schemas_access as _schemas_access  # noqa: E402, F401
 from . import schemas_completion_requests as _schemas_completion_requests  # noqa: E402, F401
 from . import schemas_conversation_memory as _schemas_conversation_memory  # noqa: E402, F401
 from . import schemas_schedules as _schemas_schedules  # noqa: E402, F401

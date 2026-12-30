@@ -6,9 +6,9 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
 from test_api_admin_ingestion_reads import without_offset
 
 from harborrag_app.api import app as api_app
@@ -124,6 +124,7 @@ class _App(MockAppService):
 
 @pytest.fixture
 def runs() -> _Runs:
+    """A run store holding five documents of one run, one in each of five states."""
     stored = _Runs()
     stored.add("doc-a", "published", 0, source_item_id="wiki/a.md")
     stored.add("doc-b", "unchanged", 1)
@@ -141,17 +142,21 @@ def runs() -> _Runs:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, runs: _Runs) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, runs: _Runs, access: AccessFixture
+) -> Iterator[TestClient]:
+    """A test client signed in as the acme ingestor, over the run store."""
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, runs), "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         test_client.headers["X-Tenant-Id"] = "acme"
         yield test_client
 
 
 def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: TestClient) -> None:
+    """The documents page lists succeeded, skipped and failed documents in the item shape."""
     response = client.get(_URL)
 
     assert response.status_code == 200
@@ -190,6 +195,7 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
 
 
 def test_status_filter_keeps_one_status(client: TestClient) -> None:
+    """The status filter returns only the succeeded, skipped or failed documents asked for."""
     failed = client.get(_URL, params={"status": "failed"}).json()["items"]
     succeeded = client.get(_URL, params={"status": "succeeded"}).json()["items"]
     skipped = client.get(_URL, params={"status": "skipped"}).json()["items"]
@@ -200,7 +206,7 @@ def test_status_filter_keeps_one_status(client: TestClient) -> None:
 
 
 def test_document_ref_keeps_the_source_id_beside_the_title(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
     """A connector like SharePoint stores an opaque ``source_item_id``; ``document_ref``
     keeps that id as the unique reference, and the readable ``title`` rides alongside it.
@@ -215,10 +221,8 @@ def test_document_ref_keeps_the_source_id_beside_the_title(
     )
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, stored), "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
-    with TestClient(app) as client:
-        client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
-        client.headers["X-Tenant-Id"] = "acme"
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("acme.ingestor")) as client:
         items = client.get(_URL).json()["items"]
 
     assert items == [
@@ -243,7 +247,7 @@ def test_a_blank_stored_title_is_null(client: TestClient, runs: _Runs) -> None:
 
 
 def test_document_ref_disambiguates_local_files_sharing_a_title(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
     """Two local files named ``README.md`` in different folders must keep distinct
     ``document_ref`` values even though their titles collide.
@@ -253,10 +257,8 @@ def test_document_ref_disambiguates_local_files_sharing_a_title(
     stored.add("doc-b-readme", "published", 1, source_item_id="docs/b/README.md", title="README.md")
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, stored), "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
-    with TestClient(app) as client:
-        client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
-        client.headers["X-Tenant-Id"] = "acme"
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("acme.ingestor")) as client:
         items = client.get(_URL).json()["items"]
 
     assert [(item["document_ref"], item["title"]) for item in items] == [
@@ -266,6 +268,7 @@ def test_document_ref_disambiguates_local_files_sharing_a_title(
 
 
 def test_status_outside_the_enum_is_a_422_on_status(client: TestClient) -> None:
+    """A status outside the enum answers 422 on the status field."""
     response = client.get(_URL, params={"status": "removed"})
 
     assert response.status_code == 422
@@ -273,6 +276,7 @@ def test_status_outside_the_enum_is_a_422_on_status(client: TestClient) -> None:
 
 
 def test_cursor_walks_the_pages(client: TestClient) -> None:
+    """Following next_cursor lists the documents across two pages and ends with no cursor."""
     first = client.get(_URL, params={"limit": 2}).json()
     second = client.get(_URL, params={"limit": 2, "cursor": first["next_cursor"]}).json()
 
@@ -282,6 +286,7 @@ def test_cursor_walks_the_pages(client: TestClient) -> None:
 
 
 def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> None:
+    """A cursor whose timestamp has no UTC offset answers 422 on the cursor field."""
     cursor = client.get(_URL, params={"limit": 2}).json()["next_cursor"]
 
     response = client.get(_URL, params={"limit": 2, "cursor": without_offset(cursor)})
@@ -291,18 +296,23 @@ def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> N
 
 
 def test_limit_is_between_1_and_100(client: TestClient) -> None:
+    """A limit of 100 is accepted and 101 answers 422."""
     assert client.get(_URL, params={"limit": 100}).status_code == 200
     assert client.get(_URL, params={"limit": 101}).status_code == 422
 
 
 def test_a_run_of_another_tenant_or_a_missing_run_is_404(client: TestClient) -> None:
+    """Another tenant's run and a missing run both answer 404 on the documents and events routes."""
     assert client.get("/v1/admin/ingestions/ing_other/documents").status_code == 404
     assert client.get("/v1/admin/ingestions/missing/documents").status_code == 404
     assert client.get("/v1/admin/ingestions/ing_other/events").status_code == 404
 
 
-def test_reader_is_forbidden_on_documents_and_events(client: TestClient) -> None:
-    headers = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+def test_reader_is_forbidden_on_documents_and_events(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """A reader key gets 403 on the documents and events routes."""
+    headers = access.headers("acme.reader")
 
     assert client.get(_URL, headers=headers).status_code == 403
     assert client.get("/v1/admin/ingestions/ing_1/events", headers=headers).status_code == 403

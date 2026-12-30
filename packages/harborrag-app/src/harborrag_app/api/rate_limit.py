@@ -13,11 +13,12 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 from uuid import uuid4
 
 from fastapi import Request
 
+from harborrag_app.operations.contract import RateBucket
 from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import HarborRateLimitError
 
@@ -25,7 +26,6 @@ from .settings import ApiSettings
 
 logger = logging.getLogger("harborrag.app.api.rate_limit")
 
-RateBucket = Literal["default", "chat"]
 _WINDOW_SECONDS = 1.0
 _LOCAL_KEY_CAP = 10_000
 _ACQUIRE_SCRIPT = """

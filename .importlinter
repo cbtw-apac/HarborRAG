@@ -172,3 +172,11 @@ forbidden_modules =
     harborrag_runtime.sdk
     harborrag_runtime.execution
     harborrag_runtime.config.temporal
+
+[importlinter:contract:15]
+name = HTTP never depends on the CLI
+type = forbidden
+source_modules =
+    harborrag_app.api
+forbidden_modules =
+    harborrag_app.cli

@@ -40,6 +40,8 @@ from harborrag_adapters.repositories.graph.falkordb import (  # noqa: E402
     FalkorKnowledgeGraphRepository,
 )
 from harborrag_core.ingestion import ActiveDocumentVersion  # noqa: E402
+from harborrag_core.ingestion.label_rules import GraphWriteLabels  # noqa: E402
+from harborrag_core.ingestion.labels import SourceLabels  # noqa: E402
 from harborrag_core.retrieval import (  # noqa: E402
     GraphPathQuery,
     GraphSubgraphQuery,
@@ -51,6 +53,9 @@ from harborrag_engine.retrieval.graph import AuthoritativeGraphSearch  # noqa: E
 
 logger = logging.getLogger("harborrag.graph_eval.retrieval_eval")
 
+LABELS = GraphWriteLabels(SourceLabels(TENANT_ID, "prj_graph_eval", "src_graph_eval"), TENANT_ID)
+"""Labels the eval corpus is written with; its documents' source scope is the tenant."""
+
 
 class StaticActiveVersions:
     """ActiveVersionResolver stub: visibility is exactly this mapping."""
@@ -61,6 +66,7 @@ class StaticActiveVersions:
     async def active_versions(
         self, document_ids: Sequence[str]
     ) -> dict[str, ActiveDocumentVersion]:
+        """Return the active versions of the asked documents that the mapping holds."""
         return {
             document_id: ActiveDocumentVersion(
                 document_id=DocumentId(document_id),
@@ -83,11 +89,12 @@ async def _seed(
     before any read and a first run on a fresh key does not hit FalkorDB's
     "Invalid graph operation on empty key". Delete-then-write makes reruns idempotent.
     """
-
     await repository.provision()
     await repository.delete_tenant_projection(context=context)
     for batch in corpus.batches.values():
-        await repository.write_projection(batch.nodes, batch.relations, context=context)
+        await repository.write_projection(
+            batch.nodes, batch.relations, labels=LABELS, context=context
+        )
 
 
 async def _evaluate_cases(
@@ -96,7 +103,6 @@ async def _evaluate_cases(
     context: StorageOperationContext,
 ) -> list[CaseResult]:
     """Ask each golden case's query and score the answer against its expectation."""
-
     search = AuthoritativeGraphSearch(repository, StaticActiveVersions(corpus.versions))
     results: list[CaseResult] = []
     for path_case in PATH_CASES:
@@ -153,6 +159,7 @@ async def _evaluate_cases(
 
 
 async def run() -> int:
+    """Seed the corpus, ask every golden case and report the scores."""
     corpus = build_corpus()
     try:
         client = build_client(GRAPH_NAME)

@@ -21,9 +21,9 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/deployment/mcp-ui.sh [--build] [MODE] [OPTION...]
 
-Optional: runs the HarborRAG Explorer MCP UI server, an MCP App for searching,
-reading and tracing the corpus, in the harborrag-mcp-ui Docker container. The
-reader MCP server (scripts/deployment/mcp.sh) works without it.
+Optional: runs the HarborRAG Explorer MCP UI server, an MCP App for searching
+and reading the corpus, in the harborrag-mcp-ui Docker container. The reader
+MCP server (scripts/deployment/mcp.sh) works without it.
 
 Modes:
   (default)          Stdio server for an MCP client; stdin/stdout must be pipes

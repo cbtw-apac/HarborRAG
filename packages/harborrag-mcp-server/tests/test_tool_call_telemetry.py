@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from acl_support import reader_context
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
@@ -36,6 +37,7 @@ class _CrashingTool(BaseTool):
 
 
 async def test_call_tool_counts_each_call_by_how_it_ended() -> None:
+    """Each call is counted by how it ended, an unknown tool as a refusal."""
     reader = InMemoryMetricReader()
     server = McpServer(
         tools=[_ResultTool(), _ReportedErrorTool(), _CrashingTool()],
@@ -43,10 +45,11 @@ async def test_call_tool_counts_each_call_by_how_it_ended() -> None:
         telemetry=McpTelemetry(meter=MeterProvider(metric_readers=[reader]).get_meter("test")),
     )
 
-    await server.call_tool("found")
-    await server.call_tool("reported")
+    context = reader_context("tenant-1")
+    await server.call_tool("found", context=context)
+    await server.call_tool("reported", context=context)
     with pytest.raises(RuntimeError):
-        await server.call_tool("crashing")
+        await server.call_tool("crashing", context=context)
     for made_up in ("missing", "x-1", "x-2"):
         with pytest.raises(ValueError, match="Unknown MCP tool"):
             await server.call_tool(made_up)

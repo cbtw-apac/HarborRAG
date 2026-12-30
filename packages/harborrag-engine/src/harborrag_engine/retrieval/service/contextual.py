@@ -13,10 +13,12 @@ from harborrag_core.indexing import (
 )
 from harborrag_core.ingestion import DocumentIdentityBuilder
 from harborrag_core.ports.storage import VectorRepositoryPort
+from harborrag_core.security import AccessScope
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.derived import ContextualIndexProfile
 from harborrag_core.topology.permissions import DerivedArtifactRecord
 from harborrag_core.topology.search import DerivedSearchPort, TopologyEvidence
+from harborrag_engine.retrieval.access_guards import caller_scope
 
 _MAX_ARTIFACTS = 1000
 _MAX_CANDIDATES = 100
@@ -53,12 +55,24 @@ class ContextualEvidenceSearch:
         or carries filters: raw-only metadata predicates are not guaranteed to
         exist on generated points, so the filtered flat search answers instead.
         Each artifact kind is enumerated on its own, so products of other kinds
-        never count against the budget of the kind searched.
+        never count against the budget of the kind searched. Generated points carry
+        no source labels, so this lane finds nothing for a caller with a scope, and
+        refuses one without before any read.
+
+        Args:
+            query: Dense query whose index, filters and ``top_k`` the lane reuses.
+            context: Storage context of the caller, whose scope every read carries.
+
+        Returns:
+            Each raw passage a generated view led to, with its topology evidence.
 
         Raises:
+            HarborAccessFilterRequiredError: The caller has no scope, or one that
+                reaches nothing.
             HarborConflictError: One kind has more active artifacts than the
                 enumeration budget allows.
         """
+        scope = caller_scope(context)
         if len(query.vector) != self._profile.dimension or query.filters is not None:
             return ()
         hits: list[_ProjectionHit] = []
@@ -74,7 +88,7 @@ class ContextualEvidenceSearch:
             )
             manifests = _manifest_points(records, kind, index_name, self._profile)
             if manifests:
-                hits.extend(await self._search_index(query, manifests, index_name, context))
+                hits.extend(await self._search_index(query, manifests, index_name, scope, context))
         return await self._raw_passages(hits, min(query.top_k, _MAX_CANDIDATES), context)
 
     async def _search_index(
@@ -82,6 +96,7 @@ class ContextualEvidenceSearch:
         query: VectorSearchQuery,
         manifests: dict[str, DerivedArtifactRecord],
         index_name: str,
+        scope: AccessScope,
         context: StorageOperationContext,
     ) -> list[_ProjectionHit]:
         scoped = query.model_copy(
@@ -110,7 +125,7 @@ class ContextualEvidenceSearch:
                 ),
             }
         )
-        results = await self._vectors.search(scoped, context=context)
+        results = await self._vectors.search(scoped, access=scope, context=context)
         return [
             parsed for hit in results if (parsed := _projection_hit(hit, manifests)) is not None
         ]

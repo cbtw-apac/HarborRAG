@@ -1,7 +1,9 @@
 """The cursor paging every list route shares: ``?limit=`` 1–100 (20 by default) and ``?cursor=``.
 
 A list answers ``{"items": [...], "next_cursor": ...}``; ``next_cursor`` is ``null`` on the
-last page. A cursor the server did not issue is ``422 validation_error`` on field ``cursor``.
+last page. A cursor is only a position: a malformed one is ``422 validation_error`` on field
+``cursor``, and a well-formed one that names no row of the caller's tenant pages within the
+caller's own rows on the admin lists.
 """
 
 from __future__ import annotations

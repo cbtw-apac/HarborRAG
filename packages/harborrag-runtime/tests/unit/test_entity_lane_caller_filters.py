@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from runtime_graph_lane_skips import GRAPH_LANES_CLOSED
 from test_entity_summary_search import PROFILE, Vectors, entity_hit, evidence_record
 
 from harborrag_core.indexing import (
@@ -20,28 +21,37 @@ from harborrag_engine.retrieval.service.entity_summary import (
     split_facet_filters,
 )
 from harborrag_engine.retrieval.service.source_fields import SourceFieldTrace
-from harborrag_runtime.retrieval.facades import _build_vector_filter
+from harborrag_runtime.retrieval.facades import build_vector_filter
+
+pytestmark = pytest.mark.unit
 
 CONTEXT = StorageOperationContext.system("DEFAULT")
 
 
 class Summaries:
+    """A summary authority that releases a fixed set of chunks per entity."""
+
     def __init__(self, released: dict[str, tuple[str, ...]]):
         self.released = released
 
     async def entity_evidence(self, tenant_id, node_keys, *, access):
+        """Return the released chunks of each requested entity."""
         return {key: self.released[key] for key in node_keys if key in self.released}
 
     async def views(self, *args, **kwargs):  # pragma: no cover - unused here
+        """Return no views."""
         return {}
 
 
 class RecordingVectors(Vectors):
+    """The entity-test vectors, recording each search query."""
+
     def __init__(self, records=None, hits=()):
         super().__init__(records=records, hits=hits)
         self.queries = []
 
-    async def search(self, query, *, context):
+    async def search(self, query, *, access, context):
+        """Record the query and return the canned hits."""
         self.queries.append(query)
         return list(self.hits)
 
@@ -90,16 +100,16 @@ async def test_enrichment_keeps_the_callers_scope_filter() -> None:
 
 @pytest.mark.asyncio
 async def test_selection_keeps_only_entity_evidence_the_fields_trace_allows() -> None:
-    """What retrieve() builds from ``fields.skill_set == banking`` once traced to AUTA-1."""
-    banking = _evidence("banking-chunk", source_item_id="AUTA-1")
-    retail = _evidence("retail-chunk", source_item_id="AUTA-2")
+    """What retrieve() builds from ``fields.skill_set == banking`` once traced to ALPHA-1."""
+    banking = _evidence("banking-chunk", source_item_id="ALPHA-1")
+    retail = _evidence("retail-chunk", source_item_id="ALPHA-2")
     search, _ = _search(
         (banking, retail),
         {"node-a": ("banking-chunk",), "node-b": ("retail-chunk",)},
         (entity_hit("node-a"), entity_hit("node-b")),
     )
     facet = VectorFilter(must=[VectorFilterCondition(field="facet.stage", value="round 2")])
-    traced = SourceFieldTrace.scope(("AUTA-1",), None)
+    traced = SourceFieldTrace.scope(("ALPHA-1",), None)
 
     out = await search.expand(
         (_candidate(banking),),
@@ -113,8 +123,9 @@ async def test_selection_keeps_only_entity_evidence_the_fields_trace_allows() ->
 
 
 def test_retrieve_folds_facet_values_like_find_entities() -> None:
+    """Facet values in a retrieval filter are case-folded as ``find_entities`` folds them."""
     facet, rest = split_facet_filters(
-        _build_vector_filter({"facet.stage": "Round 2", "facet.skills": ["Java ", "K8s"]})
+        build_vector_filter({"facet.stage": "Round 2", "facet.skills": ["Java ", "K8s"]})
     )
     by_field = {condition.field: condition.value for condition in facet.must}
     assert by_field["facet.stage"] == facet_filter_from_mapping({"stage": "Round 2"}).must[0].value
@@ -158,10 +169,12 @@ class RecordingEntities:
         self.calls: list[dict[str, object]] = []
 
     async def expand(self, candidates, dense_vector, *, context, facet_filter, chunk_filter):
+        """Record the filters and hand the candidates back."""
         self.calls.append({"facet_filter": facet_filter, "chunk_filter": chunk_filter})
         return candidates
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_retrieve_hands_the_entity_lane_the_rest_of_the_callers_filter() -> None:
     """The chunk filter the lane receives is the caller's, not the permission-scoped one."""
@@ -174,6 +187,7 @@ async def test_retrieve_hands_the_entity_lane_the_rest_of_the_callers_filter() -
         CanonicalTopology,
         TopologyVectors,
         policy,
+        reader_access,
         resources,
     )
 
@@ -190,8 +204,9 @@ async def test_retrieve_hands_the_entity_lane_the_rest_of_the_callers_filter() -
         "question",
         tenant_id="tenant-1",
         options=RetrievalOptions(
-            filters=_build_vector_filter({"source_scope_id": "HR-2025", "facet.stage": "Round 2"})
+            filters=build_vector_filter({"source_scope_id": "HR-2025", "facet.stage": "Round 2"})
         ),
+        access=reader_access(),
     )
 
     (call,) = entities.calls

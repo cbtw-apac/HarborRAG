@@ -276,3 +276,21 @@ def test_existing_release_metadata_mismatch_is_rejected(
 
     with pytest.raises(SystemExit):
         releases.create_github_release("harborrag", "2.0.0", "token")
+
+
+def test_release_requires_main_push_checks_including_images(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def request(_repository, endpoint, _token, **kwargs):
+        assert endpoint == "actions/runs"
+        assert kwargs["query"] == {
+            "branch": "main",
+            "event": "push",
+            "head_sha": "reviewed",
+            "per_page": 100,
+        }
+        return _release_response(200, {"workflow_runs": []})
+
+    monkeypatch.setattr(workflows, "github_request", request)
+    assert workflows._actions_runs("org/project", "token", head_sha="reviewed") == []
+    assert "Container Images" in workflows.CRITICAL_WORKFLOWS

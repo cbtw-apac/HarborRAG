@@ -9,12 +9,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.schemas.ids import ProjectId, SourceId
 from harborrag_engine.chat.scope import ConnectionSources
 from harborrag_runtime.application.chat import ChatApplicationService
 from harborrag_runtime.application.memory import ConversationSessionService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
@@ -70,25 +72,43 @@ class ProjectSets:
 
 
 class FakeConnectionCatalog:
-    """The connections of each project with the source scopes and documents they have indexed."""
+    """The connections of each project with the source scopes and documents they have indexed.
+
+    ``reads`` holds the project of every lookup, so a test can tell whether the catalog was
+    read at all.
+    """
 
     def __init__(self) -> None:
         """Start with an empty connection catalog."""
         self.projects: dict[str, list[ConnectionSources]] = {}
+        self.reads: list[str] = []
 
     def add(
-        self, project_id: str, ref: str, source_scope_ids: tuple[str, ...], *, documents: int
+        self,
+        project_id: str,
+        ref: str,
+        source_scope_ids: tuple[str, ...],
+        *,
+        source_id: str,
+        documents: int,
     ) -> None:
-        """Give ``project_id`` one more connection."""
+        """Give ``project_id`` one more connection, labelling its documents with ``source_id``."""
         self.projects.setdefault(project_id, []).append(
-            ConnectionSources(ref=ref, source_scope_ids=source_scope_ids, published=documents > 0)
+            ConnectionSources(
+                ref=ref,
+                source_id=SourceId(source_id),
+                project_id=ProjectId(project_id),
+                source_scope_ids=source_scope_ids,
+                published=documents > 0,
+            )
         )
 
     async def project_connections(
         self, tenant_id: str, project_id: str
     ) -> tuple[ConnectionSources, ...]:
-        """Return the scripted connections of a project."""
+        """Record the lookup and return the scripted connections of a project."""
         del tenant_id
+        self.reads.append(project_id)
         return tuple(self.projects.get(project_id, ()))
 
 
@@ -101,7 +121,10 @@ class ChatServiceFixture:
 
     def _compose_chat(self) -> None:
         self.chat_runtime = FakeRuntime(
-            FakeChatFacade(answer=ANSWER), FakeRetrievalFacade(PASSAGES)
+            FakeChatFacade(ChatScript(answer=ANSWER)), FakeRetrievalFacade(PASSAGES)
+        )
+        self._document_lookup = lambda scope, document_ids: (
+            self.chat_runtime.retrieval.readable_documents(scope, document_ids)
         )
         self.settings_overrides = FakeConfigProvider()
         self.catalog = FakeConnectionCatalog()
@@ -126,5 +149,12 @@ class ChatServiceFixture:
 
     @property
     def retrieval(self) -> FakeRetrievalFacade:
-        """The fake retrieval facade and the requests it received."""
-        return self.chat_runtime.retrieval
+        """The fake retrieval facade and the requests it received.
+
+        Raises:
+            TypeError: The chat runtime's retrieval facade is not a ``FakeRetrievalFacade``.
+        """
+        retrieval = self.chat_runtime.retrieval
+        if not isinstance(retrieval, FakeRetrievalFacade):
+            raise TypeError("the chat runtime's retrieval facade is not a FakeRetrievalFacade")
+        return retrieval

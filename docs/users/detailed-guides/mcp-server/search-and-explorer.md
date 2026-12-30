@@ -1,11 +1,11 @@
 # Search with MCP and HarborRAG Explorer
 
-Narrow a search to the evidence or entities you need and use the Explorer to
-read the results. For a first client connection, use the
+Narrow a search to the evidence you need and use the Explorer to read the
+results. For a first client connection, use the
 [MCP quick start](setup-and-integration.md).
 
 - [Filter search results](#filter-search-results)
-- [Search entity summaries and facets](#entity-summaries-and-facets)
+- [Configure entity summaries and facets](#entity-summaries-and-facets)
 - [Run the HarborRAG Explorer](#explorer-mcp-ui-server)
 
 ## Filter search results
@@ -36,8 +36,9 @@ ingestion run indexes them; a filter on any other field is refused.
 - Free-text custom fields are left out; they are searchable as evidence
   instead.
 
-Values keep their Jira type and match exactly, case included. A scalar is an
-equality, a list is "any of", and a mapping of bounds is a numeric range:
+Values keep their Jira type and match exactly, case included. One string, number or
+`true`/`false` is an equality, a list of strings is "any of", and a mapping of bounds is a
+numeric range:
 
 ```json
 {
@@ -59,8 +60,12 @@ documents ingested earlier gain them when they are next reprocessed.
 
 `vector_search` and the runtime retrieval service accept three families of keys
 in `filters`: the indexed payload keys below, `fields.<key>` and
-`facet.<name>`. Any other key is rejected. `tenant_id` is never a filter key; the
-tenant is the request's own `tenant_id` field.
+`facet.<name>`. Any other key is rejected with
+`unsupported evidence filter key(s)`. A `facet.<name>` key reads the knowledge
+graph, so in this release `vector_search` answers it with `forbidden: forbidden`
+and the SDK raises `GraphSearchClosedError`.
+`tenant_id` is never a filter key; the tenant is the call's optional
+`tenant_id` argument, within your key's grants, or else your key's own tenant.
 
 | Group | Keys |
 | --- | --- |
@@ -69,15 +74,23 @@ tenant is the request's own `tenant_id` field.
 | Connector container | `space_id`, `page_id`, `project_id`, `project_key`, `issue_key` |
 | Source descriptor | `status`, `status_category`, `item_type`, `priority`, `assignee`, `reporter`, `labels`, `components`, `created_at`, `last_modified` |
 
+The `project_id` key is a connector's own project, such as a Jira project, and
+`source_scope_id` is the source scope that `list_sources` returns as
+`source_id`. To search only some HarborRAG projects or sources, pass the
+`labels` IDs of `list_sources` in `project_ids` and `source_ids` instead; see
+[Narrow a search to projects and sources](README.md#narrow-a-search-to-projects-and-sources).
+
 Matching rules:
 
 - A string matches exactly.
 - A list matches any of its members; its items must be unique strings.
 - `created_at` and `last_modified` take exact ISO-8601 strings, not ranges.
-- Every indexed key above matches exactly. A range such as `{"gte": ...}` on
-  one of them is rejected.
-- Range bounds (`gte`, `gt`, `lte`, `lt`) apply only to `fields.<key>` and
-  `facet.<name>` fields stored as numbers.
+- Every indexed key above holds text and takes strings only, so write a page ID as
+  `"123456"`. A number, `true`, `false` or a range such as `{"gte": ...}` on one of them
+  is rejected, and the error says to pass a string or a list of strings.
+- A number, such as `5` or `3.5`, and the range bounds `gte`, `gt`, `lte` and `lt` match
+  only `fields.<key>` and `facet.<name>` fields stored as numbers. A number of more than
+  64 bits is rejected.
 
 ```json
 {
@@ -97,16 +110,24 @@ keys is `EVIDENCE_PAYLOAD_INDEXES` in
 A **source entity** is one item of a source with everything attached to it,
 such as a Jira issue with its comments and attachments. The summary worker can
 write a card, a short dossier, for each source entity; `find_entities` and
-`facet.*` filters search those cards.
+`facet.*` filters search those cards. Both read the knowledge graph, which is
+closed in this release: the MCP server does not serve `find_entities`, and
+`vector_search` answers a `facet.*` filter with `forbidden: forbidden`. The
+settings below still decide which cards the summary worker writes.
 
-Background summaries need their own approval. For a shared `DEFAULT` corpus,
-set `HARBORRAG_TENANT_ID=DEFAULT` and
-`HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true`, and change
-`HARBORRAG_SUMMARY_PROCESSING_REVISION` whenever that approval changes. The
+Background summaries need their own approval. To summarize every source scope
+with a published document in the worker's tenant, set
+`HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true` in the worker's environment, beside
+`HARBORRAG_TENANT_ID`, and change `HARBORRAG_SUMMARY_PROCESSING_REVISION`, `v1`
+by default, whenever that approval changes. On the development stack all three go
+in `env/.env.temporal`. The approval covers that one tenant only. The
 summarization switch, model and budget of
-[graph build](../../configuration/graph-build-config.md#summarization) must
-also be configured. Reader keys never authorize model calls. Deployments that
-use `source_acl` keep their snapshot-based processing rules.
+[graph build](../../configuration/graph-build-config.md#summarization) must also
+be configured. HarborRAG keys never authorize model calls. Without the approval,
+a scope is summarized only while current permission snapshots allow processing.
+A card written under the approval depends on no permission snapshot, so no caller
+can read it until graph search reopens with its own access filter. The worker still
+spends model calls on those cards.
 
 Two settings decide what a card is and whether it can be searched:
 
@@ -121,10 +142,10 @@ Two settings decide what a card is and whether it can be searched:
   whole issue reaches the issue rather than one chunk of it. It needs a vector
   store reachable from the summary worker and costs one embedding per entity
   per regeneration. Set it to the same value for the worker
-  (`env/.env.temporal`) and the MCP server (`env/.env.mcp`): on the MCP server
-  alone, `find_entities` searches an empty index. Nothing is served from the
-  point itself: a hit yields a node key, and the summary authority checks that
-  binding's permissions and freshness again before releasing any evidence.
+  (`env/.env.temporal`) and the MCP server (`env/.env.mcp`). No MCP tool of
+  this release searches those points. Nothing is served from the point itself:
+  a hit yields a node key, and the summary authority checks that binding's
+  permissions and freshness again before releasing any evidence.
 
 A card also reports its `coverage_mode`. `partial` means the connector found
 source items, such as an attachment still in OCR or one nothing can parse, that
@@ -164,18 +185,10 @@ facet. Facets are part of the summary policy fingerprint, so editing them
 regenerates that scope's source-entity cards and nothing else.
 
 With `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED=true`, facets are also written to
-the entity point's payload under `facet.<name>` and indexed, so they filter:
-
-- `vector_search` and the runtime retrieval service (the SDK) accept `facet.*`
-  keys in `filters`, for
-  example `{"facet.stage": "Done", "facet.component": ["billing", "payments"]}`.
-  Such a filter selects entities on the entity lane and is taken out of the
-  chunk filter, so the semantic lanes stay on instead of falling back to flat
-  search.
-- `find_entities` ranks whole entities against a question within a facet
-  selection and returns each entity's summary, facets and released evidence
-  IDs. It is the tool for "which issues are about this feature"; `fetch_evidence`
-  on the returned IDs is how the answer gets cited.
+the entity point's payload under `facet.<name>` and indexed. A filter such as
+`{"facet.stage": "Done"}` selects entities on the entity lane, which reads the
+knowledge graph, so `vector_search` and the runtime retrieval service (the SDK)
+refuse it in this release.
 
 ## Explorer MCP UI server
 
@@ -185,7 +198,7 @@ result is an interactive UI that the client renders in a sandboxed frame. It is
 built with FastMCP 4 `FastMCPApp` and [Prefab](https://prefab.prefect.io/docs/welcome)
 components, and it runs as its own MCP server, `harborrag-mcp-ui`.
 
-The Explorer is optional. The reader server keeps its eleven tools and never
+The Explorer is optional. The reader server keeps its own tools and never
 imports it, its image does not contain it, and `mcp.sh` never starts it. Add
 the Explorer to a client as a second server when people want to search the
 corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
@@ -193,38 +206,43 @@ corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
 
 | Tool | Visible to | Purpose |
 | --- | --- | --- |
-| `open_explorer` | Model | Opens the UI; `query` and `mode` pre-run a search, `tenant_id` preselects a tenant |
-| `explorer_search` | App only | Evidence search or entity ranking |
+| `open_explorer` | Model | Opens the UI; `query` pre-runs an evidence search, `tenant_id` preselects the tenant the UI searches, and each search checks it against the key's grants |
+| `explorer_search` | App only | Evidence search |
 | `explorer_read` | App only | One evidence chunk with its reading window, or a window of a document |
-| `explorer_browse` | App only | Pages of documents or sources |
-| `explorer_graph` | App only | Resolves a graph node, or expands the neighbourhood around one |
+| `explorer_browse` | App only | Pages of the sources the key's grants reach |
 
-The UI has these tabs:
+The Explorer's entity search, document list and graph view call the hidden
+tools of the [reader catalog](README.md#hidden-graph-entity-and-document-listing-tools),
+so it does not offer them in this release, and it serves no `explorer_graph`
+tool. The UI has these tabs:
 
-- **Search** runs `vector_search` or `find_entities`. Select a hit or an
-  entity to open its evidence in the Reader. **Ask the assistant about these
-  results** sends the top hits, with evidence IDs, to the chat.
+- **Search** runs `vector_search`. Select a hit to open its evidence in the
+  Reader. **Ask the assistant about these results** sends the top hits, with
+  evidence IDs, to the chat.
 - **Reader** shows the full evidence, its section, and the surrounding chunks
   from `get_document_context`. **Send to chat** posts the evidence as a message
   that cites its evidence ID. **Add to conversation context** gives it to the
   model without starting a reply. **Continue reading** pages through the
   document.
-- **Documents** and **Sources** page through `list_documents` and
-  `list_sources`. Select a document to read it.
-- **Graph** resolves a title, provider ID or node key with
-  `resolve_graph_nodes`, then draws the `graph_subgraph_search` neighbourhood
-  as a diagram. Select a node to expand around it.
+- **Sources** pages through `list_sources`: the sources the key's grants
+  reach.
 - **Tools** lists the reader catalog.
 
-Every Explorer tool calls the same handlers the reader server registers, with
-the same configuration file, tenant binding, budgets, output-schema checks and
-audit trail. A tab exists only while its reader tool is enabled, and the server
-refuses to start when none is.
+Every Explorer tool calls the same handlers the reader server registers, for
+the caller of the same HarborRAG key, with the same configuration file, access
+check, budgets, output-schema checks and audit trail. A call that names no
+tenant runs in the key's own tenant, and the owner token runs no search. A key
+whose grants reach every tenant must name one, even to open the Explorer: as on
+the reader server, a call that names none is refused with
+`tenant_required: tenant_id is required`. A tab
+exists only while its reader tool is enabled, and the server refuses to start
+when none is.
 
 ### Run the Explorer
 
 Run it like the reader server: it accepts the same flags and environment, and
-uses the same owner token or reader keys. Over HTTP it listens on port `8011`
+the same HarborRAG keys, in `HARBORRAG_MCP_API_KEY` on stdio and as the bearer
+token over HTTP. Over HTTP it listens on port `8011`
 by default, set by `HARBORRAG_MCP_UI_PORT`, and serves only `/healthz` besides
 the MCP endpoint. The status page and configuration API stay on the reader
 server.
@@ -249,8 +267,13 @@ adds only the locked `ui` extra. Its audit trail lives in its own
 
 To run it without Docker from a checkout, start the stack and run
 `scripts/deployment/dev.sh mcp-access` first. `--local-stack-root` then takes
-the read-only accounts' passwords from `env/.env.database`, and never its
-`HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL:
+only the database name, the published ports and the read-only accounts'
+passwords from `env/.env.database`, including the `harborrag_search` login it
+reads permissions with. It never takes the Postgres owner or MinIO root
+credentials, `HARBORRAG_SECRETS_ENCRYPTION_KEY`, or the
+`HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL. An
+`--http` run also ignores a `HARBORRAG_MCP_API_KEY` written in any env file.
+From the repository root:
 
 ```bash
 uv sync --all-packages --extra production --extra ui
@@ -265,13 +288,22 @@ pip install 'harborrag-mcp-server[reader,ui]'
 harborrag-mcp-ui --http --env-file /etc/harborrag/reader.env --config /etc/harborrag/mcp.yaml
 ```
 
-For a stdio client that renders MCP Apps, register both servers:
+For a stdio client that renders MCP Apps, register both servers, each with
+your HarborRAG key:
 
 ```json
 {
   "mcpServers": {
-    "harborrag": {"command": "harborrag-mcp", "args": ["--env-file", "/etc/harborrag/reader.env"]},
-    "harborrag-explorer": {"command": "harborrag-mcp-ui", "args": ["--env-file", "/etc/harborrag/reader.env"]}
+    "harborrag": {
+      "command": "harborrag-mcp",
+      "args": ["--env-file", "/etc/harborrag/reader.env"],
+      "env": {"HARBORRAG_MCP_API_KEY": "<your-harborrag-key>"}
+    },
+    "harborrag-explorer": {
+      "command": "harborrag-mcp-ui",
+      "args": ["--env-file", "/etc/harborrag/reader.env"],
+      "env": {"HARBORRAG_MCP_API_KEY": "<your-harborrag-key>"}
+    }
   }
 }
 ```
@@ -293,7 +325,7 @@ npx @modelcontextprotocol/inspector --server-url http://127.0.0.1:8011/mcp
 
 Open the URL the Inspector prints, because it carries the Inspector's
 per-launch session token. In the server's **Server Settings**, add the header
-`Authorization: Bearer <HARBORRAG_MCP_BEARER_TOKEN>` and connect. Then open
+`Authorization: Bearer <your-harborrag-key>` and connect. Then open
 **Apps** and select `open_explorer`. Point the Inspector at port `8010` to
 inspect the reader tools instead.
 

@@ -6,11 +6,12 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import cast
+from typing import cast, override
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent, event_prefix
+from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.ports.events import EventBusPort
 from harborrag_core.ports.source_freshness import SourceFreshnessReport
 from harborrag_engine.chat.scope import ControlPlaneConnectionCatalog
@@ -18,6 +19,7 @@ from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.failure_inbox import FailureInboxService
 from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_engine.ingestion.presenters import STATUS_NAMES, TERMINAL_STATES
+from harborrag_engine.security import AccessService
 from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositories
 from harborrag_runtime.config.connectors.importing import (
     ConnectionImportService,
@@ -42,7 +44,7 @@ from ..control_plane.projects import ProjectService
 from ..control_plane.schedules import ConnectionScheduleService
 from ..control_plane.settings_import import SeedOutcome, SettingsImporter, seed_settings_once
 from ..control_plane.settings_service import SettingsService
-from ..control_plane.tenants import tenant_has_data, tenants_with_data
+from ..control_plane.tenants import hidden_rows, tenant_has_data, tenants_with_data
 from ..errors import failure_response
 from ..ingestion.client import PublicIngestionClientMixin
 from ..ingestion.connection_sources import ConnectionSourceInputBuilder
@@ -70,6 +72,7 @@ from ..memory import (
 from ..ports import BaseAppService
 from ..scheduling.service import ScheduleApplicationService
 from ..schemas import AppResponse
+from ..search import SearchClientMixin
 from .factories import AppServiceFactories
 from .resources import AppResources
 
@@ -80,6 +83,7 @@ logger = logging.getLogger("harborrag.runtime.application.composition.service")
 
 class AppService(
     ChatClientMixin,
+    SearchClientMixin,
     MemoryAdminClientMixin,
     PublicIngestionClientMixin,
     DirectIngestionClientMixin,
@@ -152,6 +156,7 @@ class AppService(
             ),
         )
         self._conversation_directory = ConversationDirectoryService(memory, self._memory_admin)
+        self._document_lookup = self._resources.readable_documents
         self._chat = ChatApplicationService(
             self._resources.runtime_sdk,
             self._settings,
@@ -165,6 +170,10 @@ class AppService(
             ),
         )
         self._direct = DirectIngestionOperations(self._resources.runtime_sdk)
+        self._search_runtime = self._resources.runtime_sdk
+        control_plane = composition.control_plane
+        access_admin = None if control_plane is None else control_plane.access_admin
+        grants_naming = None if access_admin is None else access_admin.grants_naming
         self._connection_service = ConnectionService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
@@ -174,6 +183,7 @@ class AppService(
             instance_id=self._instance_id,
             settings=self._settings,
             schedule_removal=lambda key: self._schedule_service.remove_for_connection(key),
+            grants_naming=grants_naming,
         )
         self._ingestion_operations = IngestionOperations(
             connections=lambda: self._control_plane().connections,
@@ -194,6 +204,7 @@ class AppService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
             connections=self._connection_service,
+            grants_naming=grants_naming,
         )
         self._ingestion_starter = IngestionStarter(
             projects=self._project_service,
@@ -216,6 +227,25 @@ class AppService(
         self._settings_importer = SettingsImporter(
             control_plane=self._control_plane, registry=settings_registry
         )
+
+    @property
+    def runtime_settings(self) -> RuntimeSettings:
+        """The runtime settings the service was composed from."""
+        return self._settings
+
+    @override
+    def lend_access(self, access: AccessService) -> None:
+        """Check access in search and chat through ``access``, which its lender closes.
+
+        Without it, retrieval opens an access pool of its own.
+
+        Args:
+            access: The access service that checks the API's keys.
+
+        Raises:
+            HarborInvariantError: Search or chat already built its runtime.
+        """
+        self._resources.lend_access(access)
 
     @property
     def default_tenant_id(self) -> str:
@@ -267,6 +297,7 @@ class AppService(
         """Schedule use cases behind the ``/v1/admin/schedules`` routes."""
         return self._schedule_service
 
+    @override
     async def run_schedule_slots(self) -> None:
         """Run the worker that fires schedule slots in this process until cancelled.
 
@@ -284,6 +315,7 @@ class AppService(
         )
         await serve(self._settings, self._schedule_service)
 
+    @override
     async def import_connectors_once(self) -> int:
         """Import ``connectors.yaml`` on the first start of a fresh install."""
         control_plane = self._control_plane()
@@ -305,6 +337,7 @@ class AppService(
             self._settings.connector_config_path, tenant_id=self._settings.tenant_id
         )
 
+    @override
     async def seed_settings_once(self) -> SeedOutcome:
         """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""
         return await seed_settings_once(
@@ -313,6 +346,7 @@ class AppService(
             tenant_id=self._settings.tenant_id,
         )
 
+    @override
     async def resume_connection_removals(self) -> int:
         """Finish removals a previous process left running; one API process at a time."""
         acquired = await self._control_plane().leases.try_acquire(
@@ -368,10 +402,15 @@ class AppService(
         """List the tenants holding a project or a connection."""
         return await tenants_with_data(self._control_plane())
 
+    async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+        """Count the stored rows that no listing shows, by table."""
+        return await hidden_rows(self._control_plane())
+
     async def tenant_has_data(self, tenant_id: str) -> bool:
         """Whether the tenant holds a project, a connection or a saved settings revision."""
         return await tenant_has_data(self._control_plane(), tenant_id)
 
+    @override
     async def source_freshness(self, *, limit: int) -> SourceFreshnessReport:
         """Read every tenant's source freshness, stalest first, for the operator metrics.
 
@@ -390,33 +429,42 @@ class AppService(
             raise HarborUnavailableError("source freshness reader is not configured")
         return await reader.source_freshness(limit=limit)
 
+    @override
     async def sync_declared_schedules(self) -> dict[str, int] | None:
         """Reconcile the declared schedules into the schedule engine; ``None`` when it has none."""
         return await self._schedules.sync_declared()
 
+    @override
     async def recover_pending_control_plane_effects(self, *, limit: int = 100) -> int:
-        """Drain one pass of the durable secret-retirement/audit-logging outbox.
+        """Drain the durable secret-retirement/audit-logging outbox to its end, once.
 
         Gated by the same DB-backed lease pattern as sync_ingestion_progress:
         when the API runs as more than one process, only the lease holder
         drains the queue this pass -- every other instance's pass is a
         no-op, so two processes never replay the same pending effect at
-        once (which could double-log the same activity entry).
+        once (which could double-log the same activity entry). ``limit`` is the
+        page size, and the lease is renewed before every effect: a pass that
+        lost it stops there.
         """
-        acquired = await self._control_plane().leases.try_acquire(
-            EFFECT_RECOVERY_LEASE_NAME,
-            self._instance_id,
-            ttl_seconds=EFFECT_RECOVERY_LEASE_TTL_SECONDS,
-        )
-        if not acquired:
+
+        async def still_leader() -> bool:
+            return await self._control_plane().leases.try_acquire(
+                EFFECT_RECOVERY_LEASE_NAME,
+                self._instance_id,
+                ttl_seconds=EFFECT_RECOVERY_LEASE_TTL_SECONDS,
+            )
+
+        if not await still_leader():
             return 0
         return await recover_pending_control_plane_effects(
             self._control_plane(),
             limit=limit,
+            still_leader=still_leader,
             erasure_handler=self._memory_admin.recover_erasure,
             connection_busy=self._connection_service.connection_busy,
         )
 
+    @override
     async def sync_ingestion_progress(self) -> int:
         """One poll tick fanning active tasks' progress out via the event bus.
 
@@ -497,10 +545,12 @@ class AppService(
             if tail is not None:
                 await tail.close()
 
+    @override
     async def start_config_provider(self) -> None:
         """Start the composition's configuration provider."""
         await self._composition.start()
 
+    @override
     async def aclose(self) -> None:
         """Close the connection service, resources and composition in turn."""
         try:

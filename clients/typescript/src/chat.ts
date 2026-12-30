@@ -40,6 +40,8 @@ export type ChatStreamEvent =
 const PROGRESS_EVENTS = new Set(["run.started", "message.delta"]);
 /** Events 2.0.0 had no equivalent for; passed straight through, no deprecated alias. */
 const PASSTHROUGH_EVENTS = new Set(["retrieval.results", "citation", "usage"]);
+/** Events that end a stream: the completion, or the server's ``error`` with its ``code``. */
+const TERMINAL_EVENTS = new Set(["run.completed", "error"]);
 
 /**
  * 2.0.1 renamed these; each still goes out once more under its 2.0.0 name.
@@ -134,8 +136,7 @@ export function createChatMethods(options: HarborClientOptions) {
       if (
         !PROGRESS_EVENTS.has(event) &&
         !PASSTHROUGH_EVENTS.has(event) &&
-        event !== "run.completed" &&
-        event !== "error"
+        !TERMINAL_EVENTS.has(event)
       ) {
         continue;
       }
@@ -148,12 +149,10 @@ export function createChatMethods(options: HarborClientOptions) {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
       }
       if (event === "error") {
-        if (typeof data.code !== "string" || typeof data.message !== "string") {
-          throw new HarborChatStreamError(
-            "invalid_event", "The server's error event is missing its code or message",
-          );
-        }
-        throw new HarborChatStreamError(data.code, data.message);
+        throw new HarborChatStreamError(
+          typeof data.code === "string" ? data.code : "stream_error",
+          typeof data.message === "string" ? data.message : "The server ended the stream with an error",
+        );
       }
       if (event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {

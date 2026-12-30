@@ -62,7 +62,8 @@ class ListSourcesTool(ReaderTool):
                     source_ids,
                     connector_types,
                     stored.get("after_source_id"),
-                    int(stored.get("limit", requested_limit)),
+                    limit=int(stored.get("limit", requested_limit)),
+                    after_labels=_stored_labels(stored),
                 )
             except ValueError as exc:
                 return invalid_arguments("list_sources", exc, logger)
@@ -103,12 +104,16 @@ class ListSourcesTool(ReaderTool):
     ) -> str | None:
         if not response.has_more or not response.sources:
             return None
+        last = response.sources[-1]
         payload = json.dumps(
             {
                 "tool": "list_sources",
                 "source_ids": list(source_ids),
                 "connector_types": list(connector_types),
-                "after_source_id": response.sources[-1].source_scope_id,
+                "after_source_id": last.source_scope_id,
+                "after_labels": [last.labels.project_id, last.labels.source_id]
+                if last.labels is not None
+                else None,
                 "limit": len(response.sources),
             },
             sort_keys=True,
@@ -117,3 +122,12 @@ class ListSourcesTool(ReaderTool):
         return self.reference_store().issue(
             "cursor", payload, tenant_id=tenant_id, principal_id=principal_id
         )
+
+
+def _stored_labels(stored: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the project and source label the cursor stopped at, or ``None`` without one."""
+    labels = stored.get("after_labels")
+    if labels is None:
+        return None
+    project_id, source_id = labels
+    return str(project_id), str(source_id)

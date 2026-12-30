@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from dataclasses import replace
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -25,19 +27,25 @@ from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest, ChatSessionCreateRequest
 from harborrag_core.models.chat import HarborChatRequest, HarborChatStreamChunk
 from harborrag_core.models.chat.enums import StreamEventType
+from harborrag_runtime.testing.chat_fakes import tenant_reader
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
 def service() -> MockAppService:
-    """Run the real chat pipeline with in-memory stores."""
+    """A mock app service with no seeded projects."""
     return MockAppService()
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
-    """Exercise the production FastAPI routes."""
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
+) -> Iterator[TestClient]:
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
         yield test_client
 
 
@@ -110,7 +118,7 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
 
 
 def test_a_stream_refuses_an_empty_message_before_it_opens(client: TestClient) -> None:
-    """Reject invalid input before committing a streaming response."""
+    """An empty message with stream on is refused with a JSON 422 before any stream opens."""
     response = client.post("/v1/chat/completions", json={"message": "", "stream": True})
 
     assert response.status_code == 422
@@ -118,9 +126,9 @@ def test_a_stream_refuses_an_empty_message_before_it_opens(client: TestClient) -
 
 
 def test_a_history_write_failure_after_the_answer_ends_with_one_error_frame(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A failure once frames are already on the wire ends the stream, not the connection."""
+    """A failure after the first frame ends the stream, and the log names its cause once."""
     session_id = _session(client)
 
     async def _fails_to_store(*args: object, **kwargs: object) -> None:
@@ -130,10 +138,11 @@ def test_a_history_write_failure_after_the_answer_ends_with_one_error_frame(
         "harborrag_runtime.application.chat.service.record_exchange", _fails_to_store
     )
 
-    response = client.post(
-        "/v1/chat/completions",
-        json={"session_id": session_id, "message": "Explain HarborRAG", "stream": True},
-    )
+    with caplog.at_level(logging.WARNING, logger="harborrag.app"):
+        response = client.post(
+            "/v1/chat/completions",
+            json={"session_id": session_id, "message": "Explain HarborRAG", "stream": True},
+        )
 
     assert response.status_code == 200
     frames = _sse_frames(response.text)
@@ -142,10 +151,16 @@ def test_a_history_write_failure_after_the_answer_ends_with_one_error_frame(
     assert "run.completed" not in names
     assert names[-1] == "error"
     assert frames[-1][1]["code"] == "dependency_unavailable"
+    assert _sse_ids(response.text) == list(range(1, len(frames) + 1))
+    [record] = [entry for entry in caplog.records if entry.name.startswith("harborrag.app")]
+    assert getattr(record, "event", None) == "api.stream_failed"
+    assert record.levelno == logging.ERROR
+    assert "RuntimeError" in record.getMessage()
+    assert "the store is down" not in record.getMessage()
 
 
 def test_a_stalled_answer_ends_the_stream_at_its_deadline(
-    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
 ) -> None:
     """A model that never finishes must not ping forever or hold its capacity slot."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
@@ -169,7 +184,8 @@ def test_a_stalled_answer_ends_the_stream_at_its_deadline(
         api_stream_timeout_seconds=0.05, chat_stream_heartbeat_seconds=1.0
     )
 
-    with TestClient(create_fastapi_app(settings)) as test_client:
+    headers = access.headers("DEFAULT.admin")
+    with TestClient(create_fastapi_app(settings), headers=headers) as test_client:
         response = test_client.post(
             "/v1/chat/completions", json={"message": "Explain HarborRAG", "stream": True}
         )
@@ -182,7 +198,7 @@ def test_a_stalled_answer_ends_the_stream_at_its_deadline(
 
 
 def test_stalled_first_token_gets_pings_and_a_deadline(
-    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
 ) -> None:
     """Keep the connection alive and release the session after a first-token timeout."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
@@ -192,7 +208,8 @@ def test_stalled_first_token_gets_pings_and_a_deadline(
         api_stream_timeout_seconds=0.2,
         chat_stream_heartbeat_seconds=0.02,
     )
-    with TestClient(create_fastapi_app(settings)) as client:
+    headers = access.headers("DEFAULT.admin")
+    with TestClient(create_fastapi_app(settings), headers=headers) as client:
         session_id = _session(client)
         body = {"session_id": session_id, "message": "Explain HarborRAG", "stream": True}
         response = client.post("/v1/chat/completions", json=body)
@@ -212,7 +229,7 @@ def test_restricted_stream_excludes_foreign_and_unscoped_evidence(
 ) -> None:
     """Check the prompt, preview, final answer and history against the same scope."""
     service.known_projects = {"demo"}
-    service.catalog.add("demo", "demo/one", ("allowed",), documents=1)
+    service.catalog.add("demo", "demo/one", ("allowed",), source_id="src_one", documents=1)
     hit = service.retrieval.results[0]
     service.retrieval.results = (
         replace(
@@ -310,7 +327,7 @@ async def test_disconnect_after_start_releases_unspent_key_and_session(
 ) -> None:
     """Let a client retry when it disconnected before either model call."""
     operations = LocalOperations(service)
-    scope = Scope(Principal("reader", "reader", frozenset({"acme"})), "acme")
+    scope = Scope(Principal("reader", "reader", frozenset({"acme"})), "acme", tenant_reader("acme"))
     session = await operations.create_chat_session(scope, ChatSessionCreateRequest())
     request = ChatCompletionRequest(message="Explain", session_id=session.session_id, stream=True)
     first = await operations.create_chat_completion(

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborPreconditionFailedError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import Connection
+from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
@@ -20,6 +23,7 @@ from harborrag_core.domain.source import SourceRecord
 from harborrag_core.testing.control_plane_fakes import (
     FakeActivityRepository,
     FakeConnectionRepository,
+    FakeConnectionRevisionRepository,
     FakeJobRepository,
     FakeMemberRepository,
     FakePendingEffectRepository,
@@ -134,6 +138,77 @@ async def test_fake_project_and_source_repositories_cover_crud_and_filters() -> 
     assert (outcome, stored.name, stored.version) == ("overwritten", "Updated", 2)
     await sources.delete(tenant_id="DEFAULT", project_id="p1", connection_id="s1")
     assert await sources.get_by_id(first_source.id, tenant_ids=None) is None
+
+
+@pytest.mark.asyncio
+async def test_fake_connection_repository_hides_deleted_rows_and_guards_removals() -> None:
+    """A deleted row is hidden and revives as itself; a ``deleting`` row is never written over.
+
+    The adapters' contract suite runs the same rules against SQL; this pins them on
+    the fake that the service tests rely on.
+    """
+    sources = FakeConnectionRepository()
+    stored, _ = await sources.put(_source())
+    await sources.set_status(tenant_id="DEFAULT", source_key=stored.source_key, status="deleted")
+
+    hidden = await sources.get_by_id(stored.id, tenant_ids=None)
+    listed, _ = await sources.list(tenant_ids=None)
+    kept, _ = await sources.list(tenant_ids=None, status="deleted")
+    with pytest.raises(HarborImmutableFieldError):
+        await sources.put(replace(_source(), source_type="jira"))
+    revived, outcome = await sources.put(_source())
+    claimed = await sources.set_status(
+        tenant_id="DEFAULT",
+        source_key=stored.source_key,
+        status="deleting",
+        only_from=frozenset({"active"}),
+    )
+    with pytest.raises(HarborPreconditionFailedError):
+        await sources.put(_source(), expected_version=revived.version)
+    await sources.delete(
+        tenant_id="DEFAULT", project_id="p1", connection_id="s1", only_from=frozenset({"active"})
+    )
+    claimed_row = await sources.get_by_id(stored.id, tenant_ids=None)
+
+    assert (hidden, listed) == (None, [])
+    assert [connection.id for connection in kept] == [stored.id]
+    assert (outcome, revived.id, revived.version) == ("created", stored.id, stored.version + 1)
+    assert claimed
+    assert claimed_row is not None and claimed_row.status == "deleting"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_fake_revisions_delete_for_source_drops_one_connection_of_one_tenant() -> None:
+    """The delete takes every snapshot of its connection, and only those.
+
+    The SQL repository has the same test; this pins the rule on the fake that the removal
+    tests rely on.
+
+    Mutants killed: the tenant or the source key left out of the filter; only one snapshot
+    deleted; a second delete that raises.
+    """
+    revisions = FakeConnectionRevisionRepository()
+    connections = [("acme", "demo/wiki"), ("acme", "demo/other"), ("globex", "demo/wiki")]
+    for tenant_id, source_key in connections:
+        for space in ("ONE", "TWO"):
+            await revisions.save(
+                ConnectionSnapshot(
+                    tenant_id=tenant_id,
+                    source_key=source_key,
+                    source_type="confluence",
+                    config={"space": space},
+                )
+            )
+
+    await revisions.delete_for_source(tenant_id="acme", source_key="demo/wiki")
+    await revisions.delete_for_source(tenant_id="acme", source_key="demo/wiki")
+
+    left = [
+        len(await revisions.list_for_source(tenant_id=tenant_id, source_key=source_key))
+        for tenant_id, source_key in connections
+    ]
+    assert left == [0, 2, 2]
 
 
 @pytest.mark.asyncio

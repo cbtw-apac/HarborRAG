@@ -108,7 +108,7 @@ def test_export_then_plan_is_empty() -> None:
 def test_drift_keys() -> None:
     document = _document(
         tenant={KEY: 1024, "database.url": "x", "models.embedding": "a:b"},
-        project__cpm={KEY: 384},
+        project__employees={KEY: 384},
     )
 
     assert drift_keys(REGISTRY, SNAPSHOT, document) == (KEY, "retrieval.top_k")

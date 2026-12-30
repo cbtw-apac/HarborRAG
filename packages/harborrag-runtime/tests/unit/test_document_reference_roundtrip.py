@@ -10,15 +10,20 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from topology_service_support import Harness
+import sqlalchemy as sa
+from topology_service_support import LABELS, Harness
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    SqlPermissionReader,
+    create_access_engine,
+)
+from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_adapters.repositories.object_store import ChunkArtifactReader, ChunkArtifactWriter
 from harborrag_adapters.repositories.vector.qdrant.config import (
     QdrantDeployment,
     QdrantVectorConfig,
 )
 from harborrag_adapters.repositories.vector.qdrant.repository import QdrantVectorRepository
-from harborrag_core.base import utc_now
 from harborrag_core.chunking import (
     ChunkHierarchy,
     ChunkKind,
@@ -29,6 +34,7 @@ from harborrag_core.chunking import (
     DocumentKind,
     RecordKind,
 )
+from harborrag_core.contracts.tools import ToolInvocationContext
 from harborrag_core.domain.document_ref import DocumentIdentity, draft_from_chunk
 from harborrag_core.indexing import VectorIndexRecord, VectorIndexSpec
 from harborrag_core.ingestion import (
@@ -38,23 +44,36 @@ from harborrag_core.ingestion import (
     DocumentVersionState,
     ProjectionManifest,
 )
-from harborrag_core.schemas.ids import ChunkId, TenantId
+from harborrag_core.schemas.ids import ChunkId, ProjectId, TenantId
+from harborrag_core.security.context import AccessContext, AccessScope, ScopeCoverage
 from harborrag_core.storage import StorageOperationContext
-from harborrag_core.topology.permissions import ResolvedPermissionSnapshot
 from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
-from harborrag_engine.retrieval.service.permissions import RetrievalPermissions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+from harborrag_engine.security import AccessService, AccessServiceOptions
 from harborrag_engine.testing.retrieval_fakes import policy, resources
+from harborrag_engine.tools.context import current_invocation
 from harborrag_engine.tools.reader_tools import FetchEvidenceTool, GetDocumentContextTool
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_runtime.retrieval.facades import KnowledgeFacade, RetrievalFacade
 
 pytestmark = [
-    pytest.mark.integration,
+    pytest.mark.unit,
+    pytest.mark.acl,
     pytest.mark.asyncio,
     pytest.mark.filterwarnings("ignore:Payload indexes have no effect:UserWarning"),
 ]
 CONTEXT = StorageOperationContext.system("DEFAULT")
+READER = AccessContext(
+    principal_id="reader",
+    tenant_id=TenantId("DEFAULT"),
+    scope=AccessScope(
+        tenant_id=TenantId("DEFAULT"),
+        coverage=ScopeCoverage.PARTIAL,
+        project_ids=frozenset({ProjectId(LABELS.project_id)}),
+    ),
+)
+"""A reader whose grants cover the project of the published documents only."""
+LOOKUP_TIMEOUT = timedelta(seconds=5)
 PAGE = "https://docs.example.test/view?pageId=42"
 SIGNED = f"{PAGE}&token=synthetic-secret#fragment"
 
@@ -119,6 +138,7 @@ async def _publish_attachment(harness: Harness, parent: DocumentVersionCandidate
             document_version_id=version,
             source_identity=source,
             fingerprints=fingerprints,
+            labels=LABELS,
         )
     )
     await repo.transition(version, DocumentVersionState.RAW_CAPTURED)
@@ -155,6 +175,7 @@ class ReferenceReader:
     chunk: ChunkRecord
     parent_id: str
     vectors: QdrantVectorRepository
+    access: AccessService
     on_lookup: Callable[[], Awaitable[None]] | None = None
     lookups: int = 0
 
@@ -182,6 +203,7 @@ class ReferenceReader:
                     vectors=self.vectors,
                     chunks=ChunkArtifactReader(self.harness.reader),
                     active_versions=control.document_versions,
+                    access=self.access,
                 ),
                 topology_repository=control.topology,
                 document_snapshots=self,
@@ -190,7 +212,14 @@ class ReferenceReader:
         )
 
     async def call(self, tool: str) -> dict[str, object]:
-        """Call a reader tool as the same principal for every path."""
+        """Call a reader tool as ``READER``, as the MCP dispatcher does."""
+        token = current_invocation.set(ToolInvocationContext(READER))
+        try:
+            return await self._call(tool)
+        finally:
+            current_invocation.reset(token)
+
+    async def _call(self, tool: str) -> dict[str, object]:
         if tool == "search":
             return await VectorSearchTool(reader=RetrievalFacade(self)).call(
                 {"tenant_id": "DEFAULT", "query": "Harbor", "lane": "dense"}, principal_id="reader"
@@ -232,9 +261,17 @@ async def reader(tmp_path: Path) -> AsyncIterator[ReferenceReader]:
                 },
                 "web_url": SIGNED,
                 "parent_source_item_id": "page",
+                **LABELS.payload(),
             },
         )
         vectors = QdrantVectorRepository(QdrantVectorConfig(deployment=QdrantDeployment.EMBEDDED))
+        engine = create_access_engine(
+            f"sqlite+aiosqlite:///{tmp_path / 'topology.db'}", lookup_timeout=LOOKUP_TIMEOUT
+        )
+        access = AccessService(
+            SqlPermissionReader(engine, timeout=LOOKUP_TIMEOUT),
+            AccessServiceOptions(environment="dev"),
+        )
         await vectors.connect()
         try:
             await vectors.ensure_index(
@@ -244,9 +281,26 @@ async def reader(tmp_path: Path) -> AsyncIterator[ReferenceReader]:
                 context=CONTEXT,
             )
             await vectors.upsert_records("evidence", [point], context=CONTEXT)
-            yield ReferenceReader(harness, chunk, parent.document_id, vectors)
+            yield ReferenceReader(harness, chunk, parent.document_id, vectors, access)
         finally:
             await vectors.close()
+            await engine.dispose()
+
+
+async def _move_to_another_project(tmp_path: Path, document_id: str) -> None:
+    """Relabel a stored document, as moving its source to another project does."""
+    engine = create_access_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'topology.db'}", lookup_timeout=LOOKUP_TIMEOUT
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                sa.update(DOCUMENTS)
+                .where(DOCUMENTS.c.document_id == document_id)
+                .values(project_id="prj_other")
+            )
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.parametrize(
@@ -283,30 +337,21 @@ async def test_fetch_and_context_use_the_same_canonical_reference(reader: Refere
 
 
 @pytest.mark.parametrize("tool", ["search", "fetch", "context"])
-@pytest.mark.parametrize("change", ["revoke", "republish"])
+@pytest.mark.parametrize("change", ["move", "republish"])
 async def test_authority_changes_during_enrichment(
-    reader: ReferenceReader, tool: str, change: str
+    reader: ReferenceReader, tmp_path: Path, tool: str, change: str
 ) -> None:
-    """Reject the old chunk if access or publication changes while resolving its parent."""
+    """Reject the old chunk if its labels or publication change while resolving its parent.
+
+    Mutant killed: the final check run before the references are resolved, so a document
+    that left the reader's project meanwhile is still sent.
+    """
 
     async def change_authority() -> None:
         if change == "republish":
             await reader.harness.publish("two", item=reader.chunk.source_item_id)
             return
-        now = utc_now()
-        await reader.harness.control.topology.set_permissions(
-            ResolvedPermissionSnapshot(
-                tenant_id="DEFAULT",
-                resource_kind="document",
-                resource_id=reader.chunk.document_id,
-                revision="acl-2",
-                resolved_at=now,
-                expires_at=now + timedelta(hours=1),
-                known=True,
-                processing_allowed=True,
-                public=False,
-            )
-        )
+        await _move_to_another_project(tmp_path, str(reader.chunk.document_id))
 
     reader.on_lookup = change_authority
     response = await reader.call(tool)
@@ -325,9 +370,29 @@ async def test_authority_changes_during_enrichment(
         assert response["chunks"] == []
 
 
-async def test_parent_requires_a_permission_repository(reader: ReferenceReader) -> None:
-    """Withhold a resolved parent when the embedding caller has no ACL repository."""
-    resolver = DocumentRefResolver(reader, RetrievalPermissions(None))
+@pytest.mark.parametrize("tool", ["search", "fetch", "context"])
+async def test_a_parent_in_another_project_is_not_named(
+    reader: ReferenceReader, tmp_path: Path, tool: str
+) -> None:
+    """The attachment is still served, without the ID or the link of a page out of scope.
+
+    Mutant killed: the parent's labels not checked, which names a document of a project the
+    reader has no grant on.
+    """
+    await _move_to_another_project(tmp_path, reader.parent_id)
+
+    response = await reader.call(tool)
+
+    rows = response[{"search": "results", "fetch": "items", "context": "chunks"}[tool]]
+    assert isinstance(rows, list) and len(rows) == 1
+    document = rows[0]["document"]
+    assert (document["parent_document_id"], document["url"]) == (None, None)
+    assert document["document_id"] == reader.chunk.document_id
+
+
+async def test_parent_requires_an_access_service(reader: ReferenceReader) -> None:
+    """Withhold a resolved parent when the embedding caller has no access service."""
+    resolver = DocumentRefResolver(reader)
     [ref] = await resolver.resolve(CONTEXT, [draft_from_chunk(reader.chunk)])
     assert reader.lookups == 1
     assert ref.parent_document_id is None

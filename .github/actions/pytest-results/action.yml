@@ -1,0 +1,26 @@
+name: Report test results
+description: Preserve JUnit reports for debugging and show elapsed test times.
+inputs:
+  suite:
+    description: Unique suite or shard name
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+        from pathlib import Path
+        import xml.etree.ElementTree as ET
+        for path in sorted(Path("junit").glob("*.xml")):
+            for suite in ET.parse(path).iter("testsuite"):
+                print(f"- {suite.get('tests')} tests in {suite.get('time')}s, "
+                      f"{suite.get('failures')} failures, {suite.get('errors')} errors, "
+                      f"{suite.get('skipped')} skipped")
+        PY
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      with:
+        name: junit-${{ inputs.suite }}-${{ github.run_attempt }}
+        path: junit/*.xml
+        if-no-files-found: error
+        retention-days: 5

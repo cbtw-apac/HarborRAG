@@ -12,7 +12,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.domain.identity import MemoryIdentity
 from harborrag_core.models.chat import HarborChatResponse
-from harborrag_core.models.errors import HarborChatError
+from harborrag_core.models.errors import HarborModelError
 from harborrag_core.ports.conversation import new_message_id
 from harborrag_runtime.memory.usage import ModelCall, record_model_usage
 
@@ -22,7 +22,7 @@ from .options import ChatExecutionOptions
 from .preparation import ChatTurnResources, PreparedTurn
 from .query_scope import ScopeCheck
 
-MODEL_FAILURES = (HarborChatError, HarborConnectionError, HarborUnavailableError)
+MODEL_FAILURES = (HarborModelError, HarborConnectionError, HarborUnavailableError)
 
 
 class AnswerGeneration:

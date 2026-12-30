@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from typing import Any
 
 
@@ -136,6 +137,15 @@ class ScheduleView:
     declared_paused: bool | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+    @property
+    def longest_gap(self) -> timedelta | None:
+        """The longest time between two upcoming runs, or ``None`` when fewer are listed.
+
+        Temporal lists about ten, so a longer gap further ahead is not seen yet.
+        """
+        gaps = (later - earlier for earlier, later in pairwise(self.next_action_times))
+        return max(gaps, default=None)
 
 
 @dataclass(frozen=True, slots=True)

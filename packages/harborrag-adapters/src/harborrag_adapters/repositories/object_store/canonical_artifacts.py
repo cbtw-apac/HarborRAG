@@ -147,8 +147,9 @@ class ProjectionArtifactRepository:
     ) -> ArtifactReference:
         """Store a version's graph nodes, then its edges, as one JSONL artifact.
 
-        A graph that an earlier attempt stored for this version is kept and returned,
-        because a newer build may write other node attributes under the same version ID.
+        The first graph stored for a version stays. A later build of the same version may
+        differ from it, because the rule for a node's source link can change without a new
+        version, and gets the stored graph's reference.
         """
         values = (
             *(

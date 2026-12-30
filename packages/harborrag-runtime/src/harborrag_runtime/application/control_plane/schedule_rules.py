@@ -1,4 +1,4 @@
-"""Timetable rules a schedule must meet before it is stored.
+"""Timetable rules a schedule must meet, and the schedule built once it does.
 
 Pure functions: no I/O. Every broken rule is reported at once, as ``{field, issue}``
 pairs on one ``HarborValidationError``.
@@ -15,6 +15,7 @@ from harborrag_core.config_store.durations import (
     parse_iso8601_duration_seconds,
 )
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.schedule import Schedule
 from harborrag_runtime.scheduling.errors import ScheduleValidationError
 from harborrag_runtime.scheduling.validation import (
     MAX_DURATION_SECONDS,
@@ -22,7 +23,7 @@ from harborrag_runtime.scheduling.validation import (
     validate_timezone,
 )
 
-from .schedule_models import ScheduleWrite
+from .schedule_models import ScheduleKey, ScheduleWrite, SourceSchedulePatch
 
 MAX_JITTER_SECONDS: Final = 3_600
 MAX_CATCH_UP_WINDOW_SECONDS: Final = 86_400
@@ -74,6 +75,53 @@ def parse_timetable(write: ScheduleWrite, *, min_interval_seconds: int) -> Timet
         timezone=timezone,
         jitter_seconds=jitter,
         period_seconds=period,
+    )
+
+
+def schedule_from(
+    key: ScheduleKey, write: ScheduleWrite, timetable: Timetable, *, actor: str
+) -> Schedule:
+    """Build the schedule a ``PUT`` stores from its checked configuration."""
+    return Schedule(
+        tenant_id=key.tenant_id,
+        schedule_id=key.schedule_id,
+        project_id=write.project_id,
+        connection_id=write.connection_id,
+        mode=write.mode,
+        description=write.description,
+        interval_seconds=timetable.interval_seconds,
+        cron=timetable.cron,
+        timezone=timetable.timezone,
+        jitter_seconds=timetable.jitter_seconds,
+        if_running=write.if_running,
+        catch_up=write.catch_up,
+        pause_after_failures=write.pause_after_failures,
+        created_by=actor,
+        updated_by=actor,
+    )
+
+
+def patched_write(current: Schedule, changes: SourceSchedulePatch) -> ScheduleWrite:
+    """Return the stored configuration with the changed fields applied.
+
+    A cron replaces an interval.
+    """
+    cron = changes.cron if changes.cron is not None else current.cron
+    interval = None
+    if cron is None and current.interval_seconds is not None:
+        interval = format_iso8601_duration(current.interval_seconds)
+    return ScheduleWrite(
+        project_id=current.project_id,
+        connection_id=current.connection_id,
+        mode=changes.mode or current.mode,
+        description=current.description,
+        interval=interval,
+        cron=cron,
+        timezone=changes.timezone or current.timezone,
+        jitter=format_iso8601_duration(current.jitter_seconds),
+        if_running=changes.if_running or current.if_running,
+        catch_up=current.catch_up,
+        pause_after_failures=current.pause_after_failures,
     )
 
 

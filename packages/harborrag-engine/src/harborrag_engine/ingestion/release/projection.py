@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 
+from harborrag_core.contracts.errors import LabelGap, SourceLabelsInvalidError
 from harborrag_core.ingestion import (
     DocumentVersionState,
     ProjectionVerificationError,
     PublicationPolicy,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_engine.ingestion import (
     ProjectionManifestInput,
     VectorProjectionBuilder,
@@ -16,7 +18,12 @@ from harborrag_engine.ingestion import (
 )
 from harborrag_engine.ingestion.release.dependencies import DocumentReleaseDependencies
 from harborrag_engine.ingestion.release.lifecycle import DocumentVersionLifecycle
-from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome, DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import (
+    DocumentReleaseOutcome,
+    DocumentReleaseRequest,
+    require_labels,
+    stored_document_labels,
+)
 from harborrag_engine.ingestion.release.projection_coordinator import (
     DocumentProjectionCoordinator,
     ProjectionVerificationRequest,
@@ -26,6 +33,26 @@ from harborrag_engine.ingestion.release.projection_material import (
     vector_batch,
 )
 from harborrag_engine.ingestion.release.stage_models import PreparedDocumentStage
+
+
+def graph_write_labels(request: DocumentReleaseRequest) -> GraphWriteLabels:
+    """Return the labels the release's graph write stamps, by rule GL.
+
+    The writer's scope is the source scope without surrounding spaces, the form the
+    chunker stamps on every chunk and so the scope the graph builder keys records with.
+
+    Args:
+        request: The document's release request.
+
+    Returns:
+        The run's labels with the document's own source scope.
+
+    Raises:
+        SourceLabelsInvalidError: The request was planned without labels.
+    """
+    return GraphWriteLabels(
+        require_labels(request), request.source_identity.source_scope_id.strip()
+    )
 
 
 class DocumentProjectionStages:
@@ -157,6 +184,7 @@ class DocumentProjectionStages:
         )
         await self._dependencies.vector_store.stage(
             vector_batch(points),
+            labels=require_labels(request),
             context=self._material.context(request),
         )
 
@@ -165,7 +193,7 @@ class DocumentProjectionStages:
         request: DocumentReleaseRequest,
         prepared: PreparedDocumentStage,
     ) -> None:
-        """Write the manifest's graph projection to the graph store and mark it staged."""
+        """Write the manifest's graph projection with the run's labels and mark it staged."""
         if not prepared.requires_processing:
             return
         manifest = await self._material.manifest(prepared.document_version_id)
@@ -178,6 +206,7 @@ class DocumentProjectionStages:
         await self._dependencies.graph_store.write_projection(
             nodes,
             relations,
+            labels=graph_write_labels(request),
             context=self._material.context(request),
         )
         await self._lifecycle.advance(
@@ -191,6 +220,10 @@ class DocumentProjectionStages:
         prepared: PreparedDocumentStage,
     ) -> None:
         """Verify both projections against their stores and mark the version verified.
+
+        Args:
+            request: The document's release request.
+            prepared: The staged candidate version.
 
         Raises:
             ProjectionVerificationError: The projections do not match the manifest.
@@ -231,15 +264,26 @@ class DocumentProjectionStages:
 
     async def publish_version(
         self,
+        request: DocumentReleaseRequest,
         prepared: PreparedDocumentStage,
     ) -> DocumentReleaseOutcome:
         """Publish the candidate version when its decision requires publication.
+
+        The version goes ACTIVE only when the run, the document's row and every stored
+        point of the version carry the run's labels. A retried publish, or a force repair
+        of the version that is already active, skips that check.
+
+        Args:
+            request: The document's release request, whose labels the version must carry.
+            prepared: The staged candidate version.
 
         Returns:
             The release outcome with projection counts when the version was processed.
 
         Raises:
             RuntimeError: The candidate version no longer exists.
+            SourceLabelsInvalidError: The run, the document's row or a point of the
+                version lacks the run's labels. Nothing is published.
         """
         if not self._publication.requires_publication(prepared.decision):
             return DocumentReleaseOutcome(
@@ -266,6 +310,8 @@ class DocumentProjectionStages:
             requires_processing=prepared.requires_processing,
             is_current_active=is_current_active,
         )
+        if not (snapshot.state == DocumentVersionState.ACTIVE and is_current_active):
+            await self._check_labels(request, prepared)
         publication = await self._dependencies.control.publisher.publish(
             document_id=prepared.document_id,
             candidate_document_version_id=prepared.document_version_id,
@@ -287,3 +333,32 @@ class DocumentProjectionStages:
             graph_relations=len(manifest.graph_relation_ids),
             publication=publication,
         )
+
+    async def _check_labels(
+        self,
+        request: DocumentReleaseRequest,
+        prepared: PreparedDocumentStage,
+    ) -> None:
+        """Refuse publication unless the run, the document row and every point are labelled.
+
+        Args:
+            request: The document's release request, whose labels are the expected ones.
+            prepared: The candidate version about to be published.
+
+        Raises:
+            SourceLabelsInvalidError: The run has no labels, the document's row has none
+                or other ones, or a stored point of the version lacks the run's labels.
+        """
+        labels = require_labels(request)
+        stored = await stored_document_labels(
+            self._dependencies.control.document_versions, prepared.document_id
+        )
+        if stored != labels:
+            raise SourceLabelsInvalidError(LabelGap.DOCUMENT_MISMATCH)
+        unlabelled = await self._dependencies.vector_store.has_unlabelled_points(
+            prepared.document_version_id,
+            labels,
+            context=self._material.context(request),
+        )
+        if unlabelled:
+            raise SourceLabelsInvalidError(LabelGap.CHUNK_UNLABELLED)

@@ -16,7 +16,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas import (
 from harborrag_core.contracts.errors import HarborConflictError, HarborNotFoundError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.job import Job, JobStatus
+from harborrag_core.domain.job import Job, JobStatus, would_reopen
 
 from .mapping import job_to_domain
 from .session import SessionFactory
@@ -37,7 +37,11 @@ class SqlJobRepository:
         *,
         tenant_ids: frozenset[str] | None,
     ) -> list[Job]:
-        """Jobs visible to ``tenant_ids`` (None: unrestricted), newest-first."""
+        """Jobs visible to ``tenant_ids`` (None: unrestricted), newest-first.
+
+        A row that fails job validation, such as one in tenant ``*``, is logged and left
+        out, so one stale row never stops work that lists every tenant's jobs.
+        """
         statement = sa.select(JobRow).order_by(JobRow.enqueued_at.desc())
         if status is not None:
             statement = statement.where(JobRow.status == status)
@@ -47,7 +51,7 @@ class SqlJobRepository:
             statement = statement.where(JobRow.tenant_id.in_(tenant_ids))
         async with self.sessions() as session:
             rows = await session.scalars(statement)
-            return [job_to_domain(row) for row in rows]
+            return [job for row in rows if (job := _listed(row)) is not None]
 
     async def get(self, job_id: str, *, tenant_ids: frozenset[str] | None) -> Job | None:
         """One job by id within ``tenant_ids``, or None."""
@@ -58,14 +62,20 @@ class SqlJobRepository:
             return job_to_domain(row)
 
     async def save(self, job: Job) -> Job:
-        """Upsert the jobs row from the aggregate."""
+        """Upsert the jobs row from the aggregate, but never set a finished job back.
+
+        The row is locked where the database has row locks, so of two passes that save at
+        the same time the second one sees what the first one stored.
+        """
         async with self.sessions.begin() as session:
-            row = await session.get(JobRow, job.id)
+            row = await session.get(JobRow, job.id, with_for_update=True)
             if row is None:
                 row = JobRow(id=job.id, tenant_id=job.tenant_id, enqueued_at=job.enqueued_at)
                 session.add(row)
             elif row.tenant_id != job.tenant_id:
                 raise HarborConflictError("job tenant identity is immutable")
+            elif would_reopen(stored=row.status, saved=job.status):
+                return job_to_domain(row)
             row.source_id = job.source_id
             row.project_id = job.project_id
             row.job_type = job.job_type
@@ -183,3 +193,25 @@ class SqlActivityRepository:
                 )
                 for row in rows
             ]
+
+
+def _listed(row: JobRow) -> Job | None:
+    """Map a listed row; log and skip one that fails job validation.
+
+    The warning names the table and the row ID only, never the row's content.
+
+    Args:
+        row: The stored row.
+
+    Returns:
+        The job, or ``None`` when the row fails validation.
+    """
+    try:
+        return job_to_domain(row)
+    except (TypeError, ValueError) as error:
+        logger.warning(
+            "Skipping a job row that fails validation table=jobs row_id=%s error_type=%s",
+            row.id,
+            type(error).__name__,
+        )
+        return None

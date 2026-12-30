@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -13,13 +16,16 @@ from temporalio.converter import DataConverter
 
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot, resolve_effective
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.connection import Connection
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import RunSettings, SourceSubmission
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
 from harborrag_core.testing.control_plane_fakes import (
     FakeConnectionRepository,
     FakeConnectionRevisionRepository,
+    FakeProjectRepository,
 )
+from harborrag_engine.control_plane.connection_views import ingestion_view
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
@@ -28,12 +34,22 @@ from harborrag_runtime.execution.task_registry import IngestionTaskRegistry
 from harborrag_runtime.ingestion.connections import ConnectionResolver
 from harborrag_runtime.ingestion.profiles import build_processing_profile
 from harborrag_runtime.temporal.schemas import SourceIngestionInput
-from runtime_ingestion.connection_support import connection_row
+from runtime_ingestion.connection_support import connection_row, label_resolver, project_row
 
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CONNECTION_LEVEL = "connection:default/docs"
+JIRA_CONNECTION = connection_row(
+    "jira",
+    credentials={
+        "base_url": "https://jira.example.test",
+        "email": "bot@example.test",
+        "api_token": {"secret_ref": "secret://db/first"},
+    },
+    config={"project_keys": ["DOCS"]},
+)
+"""A stored connection with an email and a secret, neither of which a run may show."""
 
 
 class _MutableProvider:
@@ -56,6 +72,7 @@ class _MutableProvider:
 
 @pytest.fixture
 def shipped_settings() -> RuntimeSettings:
+    """Settings that read the parser, chunking and Temporal files the repository ships."""
     return RuntimeSettings(
         parser_config_path=REPO_ROOT / "config/ingestion/parsers.yaml",
         chunking_config_path=REPO_ROOT / "config/ingestion/chunking.yaml",
@@ -69,6 +86,20 @@ async def _stored_connection() -> tuple[FakeConnectionRepository, FakeConnection
     return connections, FakeConnectionRevisionRepository()
 
 
+def _stores(
+    connections: FakeConnectionRepository, revisions: FakeConnectionRevisionRepository
+) -> SimpleNamespace:
+    """Return connection stores whose project store holds the connection's project."""
+    default = project_row()
+    return SimpleNamespace(
+        connections=connections,
+        revisions=revisions,
+        projects=FakeProjectRepository({default.id: default}),
+        engine=object(),
+        config_store=object(),
+    )
+
+
 def _snapshot(revision: int, overrides: dict[str, object]) -> SettingsSnapshot:
     return SettingsSnapshot("tenant-1", revision, {CONNECTION_LEVEL: overrides})
 
@@ -78,6 +109,7 @@ async def _resolve(provider: _MutableProvider | None = None, **kwargs: object): 
     resolver = ConnectionResolver(
         connections,
         revisions,
+        labels=label_resolver(connections),
         run_settings=RunSettingsResolver(provider) if provider is not None else None,
     )
     return await resolver.resolve(tenant_id="tenant-1", source_key="docs")
@@ -95,6 +127,7 @@ def _submission(**kwargs: object) -> SourceSubmission:
 
 @pytest.mark.asyncio
 async def test_resolver_attaches_run_settings() -> None:
+    """The resolver pins the connection's run settings, and none without a provider."""
     provider = _MutableProvider(_snapshot(4, {"chunking.max_tokens": 256}))
 
     resolved = await _resolve(provider)
@@ -107,6 +140,7 @@ async def test_resolver_attaches_run_settings() -> None:
 async def test_prepared_submission_carries_run_settings_and_identity(
     shipped_settings: RuntimeSettings,
 ) -> None:
+    """The prepared run carries its pinned settings and a processing identity that follows them."""
     resolved = await _resolve(_MutableProvider(_snapshot(4, {"chunking.max_tokens": 256})))
 
     prepared = prepare_configured_source_submission(
@@ -123,6 +157,7 @@ async def test_prepared_submission_carries_run_settings_and_identity(
 
 @pytest.mark.asyncio
 async def test_concurrency_precedence(shipped_settings: RuntimeSettings) -> None:
+    """The submission's concurrency wins over the pinned one, which wins over the default."""
     plain = await _resolve()
     overridden = await _resolve(_MutableProvider(_snapshot(1, {"ingestion.concurrency": 16})))
 
@@ -138,6 +173,7 @@ async def test_concurrency_precedence(shipped_settings: RuntimeSettings) -> None
 
 @pytest.mark.asyncio
 async def test_batch_size_precedence(shipped_settings: RuntimeSettings) -> None:
+    """The submission's batch size wins over the pinned one, which wins over the default."""
     plain = await _resolve()
     overridden = await _resolve(_MutableProvider(_snapshot(1, {"ingestion.batch_size": 100})))
 
@@ -184,6 +220,7 @@ def _registry() -> tuple[IngestionTaskRegistry, AsyncMock]:
 
 @pytest.mark.asyncio
 async def test_task_request_records_settings_revision() -> None:
+    """The task row records the pinned settings, their revision and the actor."""
     registry, register = _registry()
     pinned = RunSettings("rev_4", chunk_max_tokens=256)
 
@@ -195,8 +232,67 @@ async def test_task_request_records_settings_revision() -> None:
     assert request["actor"] == "alex@example.com"
 
 
+async def _run_view(
+    task_id: str, connection: Connection, settings: RuntimeSettings
+) -> dict[str, Any]:
+    """Start run ``task_id`` of ``connection`` at settings revision 4, and return its API view."""
+    connections = FakeConnectionRepository()
+    await connections.put(connection)
+    resolver = ConnectionResolver(
+        connections,
+        FakeConnectionRevisionRepository(),
+        labels=label_resolver(connections),
+        run_settings=RunSettingsResolver(_MutableProvider(_snapshot(4, {}))),
+    )
+    resolved = await resolver.resolve(tenant_id="tenant-1", source_key="docs")
+    submission = replace(_submission(), task_id=task_id)
+    registry, register = _registry()
+    await registry.register(
+        prepare_configured_source_submission(settings, submission, connection=resolved)
+    )
+    return ingestion_view(register.await_args.args[0], connection=connection)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"config": {"project_keys": ["DOCS", "OPS"]}},
+        {"tuning": {"max_retries": 1}},
+        {
+            "credentials": {
+                **JIRA_CONNECTION.credentials,
+                "api_token": {"secret_ref": "secret://db/second"},
+            }
+        },
+    ],
+    ids=["config", "advanced", "credentials"],
+)
+async def test_a_changed_connection_gives_the_next_run_a_new_connection_revision(
+    shipped_settings: RuntimeSettings, change: dict[str, Any]
+) -> None:
+    """Runs show one connection revision until the connection changes, at one settings revision.
+
+    A new name alone changes nothing a run reads, so it keeps the revision. The revision is a
+    digest, so it holds neither the connection's email nor its secret reference.
+
+    Mutants killed: the settings revision, or a value that differs per run, shown as the
+    connection revision; a digest that leaves the changed part of the connection out.
+    """
+    first = await _run_view("run-1", JIRA_CONNECTION, shipped_settings)
+    renamed = replace(JIRA_CONNECTION, name="Renamed")
+    second = await _run_view("run-2", renamed, shipped_settings)
+    changed = await _run_view("run-3", replace(JIRA_CONNECTION, **change), shipped_settings)
+
+    assert {run["settings_revision"] for run in (first, second, changed)} == {"rev_4"}
+    assert re.fullmatch(r"connection-[0-9a-f]{32}", first["connection_revision"])
+    assert second["connection_revision"] == first["connection_revision"]
+    assert changed["connection_revision"] != first["connection_revision"]
+
+
 @pytest.mark.asyncio
 async def test_task_request_without_run_settings_carries_neither() -> None:
+    """A run without pinned settings stores neither the settings nor a revision."""
     registry, register = _registry()
 
     await registry.register(_source(None))
@@ -208,6 +304,7 @@ async def test_task_request_without_run_settings_carries_neither() -> None:
 
 @pytest.mark.asyncio
 async def test_retry_run_copies_settings_revision() -> None:
+    """A retry run copies the original run's pinned settings and revision."""
     registry, register = _registry()
     pinned = RunSettings("rev_4", chunk_max_tokens=256, document_concurrency=2)
     await registry.register(_source(pinned))
@@ -232,6 +329,7 @@ async def test_retry_run_copies_settings_revision() -> None:
 async def test_scheduled_preparation_pins_settings(
     shipped_settings: RuntimeSettings,
 ) -> None:
+    """A scheduled firing pins the connection's run settings when it is prepared."""
     from harborrag_runtime.config.temporal import TemporalRuntimeConfig
     from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
     from harborrag_runtime.temporal.schemas import ScheduledSourcePreparationInput
@@ -247,7 +345,10 @@ async def test_scheduled_preparation_pins_settings(
         chunking_strategies=(),
         source_plans=None,
         connection_resolver=ConnectionResolver(
-            connections, revisions, run_settings=RunSettingsResolver(provider)
+            connections,
+            revisions,
+            labels=label_resolver(connections),
+            run_settings=RunSettingsResolver(provider),
         ),
     )
     activities = IngestionActivities(
@@ -270,6 +371,7 @@ async def test_scheduled_preparation_pins_settings(
 async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_attempts(
     shipped_settings: RuntimeSettings,
 ) -> None:
+    """A scheduled run's document timeout and attempts come from its pinned settings."""
     from harborrag_runtime.config.temporal import TemporalRuntimeConfig
     from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
     from harborrag_runtime.temporal.schemas import ScheduledSourcePreparationInput
@@ -287,7 +389,10 @@ async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_att
         chunking_strategies=(),
         source_plans=None,
         connection_resolver=ConnectionResolver(
-            connections, revisions, run_settings=RunSettingsResolver(provider)
+            connections,
+            revisions,
+            labels=label_resolver(connections),
+            run_settings=RunSettingsResolver(provider),
         ),
     )
     activities = IngestionActivities(
@@ -309,6 +414,7 @@ async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_att
 
 
 def test_source_input_without_run_settings_still_loads() -> None:
+    """A workflow payload written before run settings decodes with none."""
     converter = DataConverter.default.payload_converter
     (payload,) = converter.to_payloads([_source(RunSettings("rev_4", chunk_max_tokens=256))])
     stored = json.loads(payload.data)
@@ -326,10 +432,14 @@ def test_source_input_without_run_settings_still_loads() -> None:
 
 @pytest.mark.asyncio
 async def test_patch_after_start_keeps_the_running_run(shipped_settings: RuntimeSettings) -> None:
+    """A settings change reaches the next run and leaves the started one as it was."""
     provider = _MutableProvider(_snapshot(3, {"chunking.max_tokens": 512}))
     connections, revisions = await _stored_connection()
     resolver = ConnectionResolver(
-        connections, revisions, run_settings=RunSettingsResolver(provider)
+        connections,
+        revisions,
+        labels=label_resolver(connections),
+        run_settings=RunSettingsResolver(provider),
     )
 
     async def prepare():  # noqa: ANN202
@@ -361,6 +471,7 @@ async def test_sdk_temporal_input_pins_run_settings(
     overrides: dict[str, object],
     expected: RunSettings,
 ) -> None:
+    """The SDK's Temporal input pins the connection's run settings and starts the provider."""
     from harborrag_runtime.contracts import AccessContext, IngestionRequest
     from harborrag_runtime.execution import temporal as temporal_module
 
@@ -368,9 +479,7 @@ async def test_sdk_temporal_input_pins_run_settings(
     config = _MutableProvider(_snapshot(4, overrides))
     config.start = AsyncMock()  # type: ignore[attr-defined]
     config.aclose = AsyncMock()  # type: ignore[attr-defined]
-    stores = SimpleNamespace(
-        connections=connections, revisions=revisions, engine=object(), config_store=object()
-    )
+    stores = _stores(connections, revisions)
     monkeypatch.setattr(temporal_module, "build_connection_stores", lambda _settings: stores)
     monkeypatch.setattr(temporal_module, "build_config_provider", lambda *_a, **_k: config)
     executor = temporal_module.TemporalIngestionExecutor(shipped_settings)
@@ -391,6 +500,7 @@ async def test_sdk_temporal_input_pins_run_settings(
 async def test_concurrent_first_submits_start_one_config_provider(
     monkeypatch: pytest.MonkeyPatch, shipped_settings: RuntimeSettings
 ) -> None:
+    """Concurrent first submits build and start one config provider between them."""
     from harborrag_runtime.contracts import AccessContext, IngestionRequest
     from harborrag_runtime.execution import temporal as temporal_module
 
@@ -403,9 +513,7 @@ async def test_concurrent_first_submits_start_one_config_provider(
     config.start = AsyncMock(side_effect=yielding_start)  # type: ignore[attr-defined]
     config.aclose = AsyncMock()  # type: ignore[attr-defined]
     build = Mock(return_value=config)
-    stores = SimpleNamespace(
-        connections=connections, revisions=revisions, engine=object(), config_store=object()
-    )
+    stores = _stores(connections, revisions)
     monkeypatch.setattr(temporal_module, "build_connection_stores", lambda _settings: stores)
     monkeypatch.setattr(temporal_module, "build_config_provider", build)
     executor = temporal_module.TemporalIngestionExecutor(shipped_settings)

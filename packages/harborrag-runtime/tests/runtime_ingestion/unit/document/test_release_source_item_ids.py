@@ -21,6 +21,7 @@ from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 
 from ...fixtures.connectors import SourceConnector
 from ...fixtures.release import (
+    RELEASE_LABELS,
     build_control_plane,
     build_release_resources,
     build_release_service,
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.unit
 
 
 def _release_request(connector_type: ConnectorType, source_item_id: str) -> DocumentReleaseRequest:
+    """Return the labelled release request of ``source_item_id`` in the ``default`` tenant."""
     return DocumentReleaseRequest(
         tenant_id="default",
         connector_name="docs",
@@ -44,6 +46,7 @@ def _release_request(connector_type: ConnectorType, source_item_id: str) -> Docu
         ),
         admission=AdmissionSnapshot(source_version="1"),
         processing=processing_profile(),
+        labels=RELEASE_LABELS,
     )
 
 

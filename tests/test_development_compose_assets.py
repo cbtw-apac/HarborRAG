@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -15,14 +16,23 @@ from harborrag_core.testing.control_plane_fakes import (
     FakeProjectRepository,
 )
 from harborrag_runtime.config.connectors.importing import ConnectionImportService
+from harborrag_runtime.config.settings import (
+    REMOVED_ACCESS_VARIABLES,
+    RuntimeSettings,
+    reject_removed_access_variables,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 API_COMPOSE = ROOT / "deploy/compose/docker-compose.yml"
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 CONNECTORS = ROOT / "config/sources/connectors.yaml"
+UPGRADE_GUIDE = ROOT / "docs/users/upgrading/2.1.0.md"
+
+pytestmark = pytest.mark.unit
 
 
 def test_dev_api_uses_the_temporal_development_network() -> None:
+    """The dev API builds its own image and joins the Temporal stack on the data network."""
     compose = API_COMPOSE.read_text(encoding="utf-8")
 
     assert "dockerfile: deploy/docker/Dockerfile.api" in compose
@@ -37,6 +47,7 @@ def test_dev_api_uses_the_temporal_development_network() -> None:
 
 
 def test_dev_api_can_register_tasks_without_provider_secrets() -> None:
+    """The dev API gets connector addresses but no connector secrets."""
     compose = API_COMPOSE.read_text(encoding="utf-8")
     script = DEV_SCRIPT.read_text(encoding="utf-8")
 
@@ -50,6 +61,7 @@ def test_dev_api_can_register_tasks_without_provider_secrets() -> None:
 
 
 def test_dev_api_binds_to_loopback_by_default() -> None:
+    """The dev API publishes its port on loopback unless told otherwise."""
     compose = API_COMPOSE.read_text(encoding="utf-8")
 
     assert "HARBORRAG_API_BIND_ADDRESS:-127.0.0.1" in compose
@@ -57,6 +69,7 @@ def test_dev_api_binds_to_loopback_by_default() -> None:
 
 
 def test_data_and_temporal_ports_bind_to_loopback_by_default() -> None:
+    """Every data and Temporal port is published on loopback by default."""
     database = (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
 
@@ -65,6 +78,7 @@ def test_data_and_temporal_ports_bind_to_loopback_by_default() -> None:
 
 
 def test_compose_files_require_operator_supplied_passwords() -> None:
+    """Compose refuses to start without operator passwords and ships no default one."""
     database = (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
     monitoring = (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
 
@@ -77,6 +91,7 @@ def test_compose_files_require_operator_supplied_passwords() -> None:
 
 
 def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
+    """Monitoring binds to loopback, needs a Grafana password and pins every image version."""
     monitoring = (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
 
     assert monitoring.count("HARBORRAG_MONITORING_BIND_ADDRESS:-127.0.0.1") == 3
@@ -105,6 +120,7 @@ def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
 
 
 def test_prometheus_reads_the_scrape_token_from_the_monitoring_environment() -> None:
+    """Prometheus reads the API scrape token as a Compose secret from the monitoring environment."""
     monitoring = yaml.safe_load(
         (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
     )
@@ -131,8 +147,8 @@ def _yaml(path: str) -> dict[str, Any]:
     return document
 
 
-@pytest.mark.unit
 def test_monitoring_publishes_only_the_collector_prometheus_and_grafana() -> None:
+    """Only the collector, Prometheus and Grafana publish ports, each on its own network."""
     monitoring = _yaml("deploy/compose/docker-compose.monitoring.yml")
     services: dict[str, dict[str, Any]] = monitoring["services"]
 
@@ -155,8 +171,8 @@ def test_monitoring_publishes_only_the_collector_prometheus_and_grafana() -> Non
     }
 
 
-@pytest.mark.unit
 def test_prometheus_scrapes_the_collector_with_exemplars_and_the_exporters() -> None:
+    """Prometheus keeps 30 days with exemplars and scrapes exactly the expected jobs."""
     prometheus = _yaml("deploy/compose/docker-compose.monitoring.yml")["services"]["prometheus"]
     jobs = {
         job["job_name"]: job for job in _yaml("deploy/prometheus/prometheus.yml")["scrape_configs"]
@@ -175,8 +191,8 @@ def test_prometheus_scrapes_the_collector_with_exemplars_and_the_exporters() -> 
     assert jobs["otel-collector"]["scrape_protocols"][0] == "OpenMetricsText1.0.0"
 
 
-@pytest.mark.unit
 def test_collector_allow_lists_attributes_before_span_metrics_and_sampling() -> None:
+    """The collector keeps only allow-listed attributes before span metrics and sampling."""
     collector = _yaml("deploy/otel-collector/config.yaml")
     transform = collector["processors"]["transform/allowlist"]
     pipelines = collector["service"]["pipelines"]
@@ -208,8 +224,8 @@ def test_collector_allow_lists_attributes_before_span_metrics_and_sampling() -> 
     assert collector["exporters"]["prometheus"]["enable_open_metrics"] is True
 
 
-@pytest.mark.unit
 def test_grafana_data_sources_have_fixed_uids_and_link_to_each_other() -> None:
+    """Grafana's data sources have fixed IDs and link traces, logs and metrics."""
     sources = {
         source["uid"]: source
         for source in _yaml("deploy/grafana/provisioning/datasources/datasources.yml")[
@@ -233,8 +249,8 @@ def test_grafana_data_sources_have_fixed_uids_and_link_to_each_other() -> None:
     )
 
 
-@pytest.mark.unit
 def test_grafana_deletes_the_retired_postgres_data_source_and_leaves_the_data_network() -> None:
+    """Grafana deletes the retired PostgreSQL data source and stays off the data network."""
     provisioning = _yaml("deploy/grafana/provisioning/datasources/datasources.yml")
     grafana = _yaml("deploy/compose/docker-compose.monitoring.yml")["services"]["grafana"]
 
@@ -244,7 +260,6 @@ def test_grafana_deletes_the_retired_postgres_data_source_and_leaves_the_data_ne
     assert not (ROOT / "deploy/compose/postgres/observer-role.sql").exists()
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("compose_file", "service", "env_file"),
     [
@@ -255,13 +270,14 @@ def test_grafana_deletes_the_retired_postgres_data_source_and_leaves_the_data_ne
 def test_api_and_mcp_containers_receive_their_env_file(
     compose_file: str, service: str, env_file: str
 ) -> None:
+    """The API and MCP containers read their own env file."""
     paths = [entry["path"] for entry in _service(compose_file, service)["env_file"]]
 
     assert any(path.startswith(env_file) for path in paths)
 
 
-@pytest.mark.unit
 def test_the_worker_receives_the_collector_endpoint_only_when_its_env_file_sets_it() -> None:
+    """The worker's collector endpoint is empty unless its env file sets it."""
     environment = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")[
         "environment"
     ]
@@ -274,22 +290,27 @@ def test_the_worker_receives_the_collector_endpoint_only_when_its_env_file_sets_
 
 
 def test_falkordb_constraints_use_restart_safe_snapshot_persistence() -> None:
+    """FalkorDB persists with RDB snapshots, because replaying its AOF crashes on restart.
+
+    FalkorDB 4.20.1 records asynchronous GRAPH.CONSTRAINT commands in the AOF, then crashes
+    while replaying them. RDB keeps the graph and its constraints without replaying them.
+    """
     database = (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
     falkordb_service = database.split("  falkordb:", 1)[1].split("  redis:", 1)[0]
 
-    # FalkorDB 4.20.1 records asynchronous GRAPH.CONSTRAINT commands in AOF,
-    # then crashes while replaying them on restart. RDB preserves both the
-    # graph and operational constraints without replaying the command.
     assert 'REDIS_ARGS: "--appendonly no --save 60 1"' in falkordb_service
     assert "--appendonly yes" not in falkordb_service
 
 
 def test_worker_config_paths_are_absolute_container_paths() -> None:
+    """The worker's configuration paths are absolute paths inside the image.
+
+    The image copies config/ to /app/config but runs from /var/lib/harborrag, so paths
+    relative to the repository cannot resolve.
+    """
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
-    # The image copies config/ to /app/config but runs from /var/lib/harborrag,
-    # so repository-relative configuration paths cannot resolve.
     assert "WORKDIR /var/lib/harborrag" in dockerfile
     assert "COPY config ./config" in dockerfile
     for name in ("CONNECTOR", "PARSER", "MODEL"):
@@ -302,6 +323,7 @@ def test_worker_config_paths_are_absolute_container_paths() -> None:
 
 
 def test_api_and_worker_mount_the_same_config_directory() -> None:
+    """The API and the worker mount the same read-only config directory."""
     api = API_COMPOSE.read_text(encoding="utf-8")
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
@@ -312,6 +334,7 @@ def test_api_and_worker_mount_the_same_config_directory() -> None:
 
 
 def test_temporal_compose_mounts_its_required_dynamic_config() -> None:
+    """Temporal mounts the dynamic config file it requires."""
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     dynamic_config = ROOT / "deploy/temporal/dynamicconfig/development-sql.yaml"
 
@@ -321,6 +344,7 @@ def test_temporal_compose_mounts_its_required_dynamic_config() -> None:
 
 
 def test_worker_image_installs_durable_artifact_adapters() -> None:
+    """The worker image installs the adapter extras of the release version."""
     runtime_project = (ROOT / "packages/harborrag-runtime/pyproject.toml").read_text(
         encoding="utf-8"
     )
@@ -357,6 +381,7 @@ def test_mcp_compose_reaches_fixed_backends_on_the_data_network() -> None:
 
 
 def test_mcp_compose_publishes_its_port_on_loopback_only() -> None:
+    """The MCP container listens on every interface but is published on loopback only."""
     mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
 
     assert '- "127.0.0.1:${HARBORRAG_MCP_PORT:-8010}:8010"' in mcp
@@ -366,13 +391,65 @@ def test_mcp_compose_publishes_its_port_on_loopback_only() -> None:
 
 
 def test_mcp_compose_does_not_receive_the_secrets_encryption_key() -> None:
-    # The reader never opens the control-plane secret store; the API and worker
-    # files keep requiring the key.
+    """The MCP reader gets no secrets key, while the API still requires one.
+
+    The reader never opens the control-plane secret store.
+    """
     mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
     api = API_COMPOSE.read_text(encoding="utf-8")
 
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${" not in mcp
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${HARBORRAG_SECRETS_ENCRYPTION_KEY:?" in api
+
+
+SEARCH_LOGIN_URL = "postgresql+asyncpg://harborrag_search:${POSTGRES_SEARCH_PASSWORD:?"
+"""Start of the access database URL on the read-only ``harborrag_search`` login."""
+
+
+@pytest.mark.acl
+def test_mcp_service_has_the_access_db_url_and_the_api_names_no_other_login() -> None:
+    """The MCP server looks up permissions as ``harborrag_search``, and the API names no other.
+
+    The MCP server's control login cannot read the access tables, so without the variable
+    every search fails closed in dev, and outside dev the server refuses to start. The API
+    reads them with its owner login in dev and takes the URL from its env file elsewhere.
+
+    Mutants killed: the MCP service left without ``HARBORRAG_ACCESS_DB_URL``, its URL on
+    the ``harborrag_mcp`` login or another password variable, and an API URL on another login.
+    """
+    mcp = _service("deploy/compose/docker-compose.mcp.yml", "mcp")["environment"]
+    api = _service("deploy/compose/docker-compose.yml", "api")["environment"]
+
+    access_url = mcp["HARBORRAG_ACCESS_DB_URL"]
+    assert access_url.startswith(SEARCH_LOGIN_URL)
+    assert access_url.endswith(
+        "}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in the database environment file}"
+    )
+    assert str(api.get("HARBORRAG_ACCESS_DB_URL", SEARCH_LOGIN_URL)).startswith(SEARCH_LOGIN_URL)
+
+
+@pytest.mark.acl
+def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
+    """The MCP image reads permissions as ``harborrag_search`` and ships no key file path.
+
+    Every caller presents a HarborRAG key, so the image keeps no setting of the removed key
+    file. The service blanks the stdio key, which beats the env file in Compose, so only
+    the launcher's stdio run carries one, as
+    ``test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone`` pins.
+
+    Kills: the MCP reading permissions as ``harborrag_mcp``, which cannot read the ACL
+    tables and would answer ``unavailable`` everywhere, an image that still points at
+    the removed key file, the client's key written into the service's environment, and
+    a key written into ``env/.env.mcp`` reaching the detached HTTP server and its
+    preflight because the service no longer blanks it.
+    """
+    compose = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
+    image = (ROOT / "deploy/docker/Dockerfile.mcp").read_text(encoding="utf-8")
+    mcp = _service("deploy/compose/docker-compose.mcp.yml", "mcp")["environment"]
+
+    assert "HARBORRAG_ACCESS_DB_URL: postgresql+asyncpg://harborrag_search:" in compose
+    assert "HARBORRAG_MCP_KEYS_PATH" not in image
+    assert mcp["HARBORRAG_MCP_API_KEY"] == ""
 
 
 def _service(path: str, name: str) -> dict[str, Any]:
@@ -435,6 +512,7 @@ def test_the_api_has_every_variable_the_connector_import_reads() -> None:
 
 
 def test_mcp_compose_brings_the_server_back_after_docker_restarts() -> None:
+    """The MCP server restarts with Docker unless it was stopped."""
     mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
 
     assert "restart: unless-stopped" in mcp
@@ -442,6 +520,7 @@ def test_mcp_compose_brings_the_server_back_after_docker_restarts() -> None:
 
 
 def test_mcp_images_record_the_commit_they_were_built_from() -> None:
+    """Both MCP images record the commit they were built from."""
     mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
 
     assert "HARBORRAG_GIT_REVISION: ${HARBORRAG_GIT_REVISION:-unknown}" in mcp
@@ -451,23 +530,114 @@ def test_mcp_images_record_the_commit_they_were_built_from() -> None:
         assert 'org.opencontainers.image.revision="${HARBORRAG_GIT_REVISION}"' in dockerfile
 
 
-def _active_env(name: str, prefix: str) -> dict[str, str]:
-    lines = (ROOT / "env-example" / name).read_text(encoding="utf-8").splitlines()
-    return dict(line.split("=", 1) for line in lines if line.startswith(prefix))
+TEMPLATE_NAMES = (".env.api.example", ".env.mcp.example", ".env.temporal.example")
+"""The templates that set the removed access settings in 2.0, which a scan must read."""
 
 
-def test_reader_templates_share_the_corpus_of_every_tenant() -> None:
-    expected = {
-        "HARBORRAG_CORPUS_ACCESS_MODE": "tenant_shared",
-        "HARBORRAG_CORPUS_SHARED_TENANT_ID": "*",
+def _blank_pass_through(name: str) -> str:
+    """Return the Compose environment line that passes ``name`` on with an empty default."""
+    return f"{name}: ${{{name}:-}}"
+
+
+def _setting_files() -> list[Path]:
+    """Return every env template, Compose file, deployment script and config file.
+
+    The templates' names start with a dot, so they are listed by suffix, not by a glob.
+    """
+    templates = [path for path in (ROOT / "env-example").iterdir() if path.suffix == ".example"]
+    return sorted(
+        [
+            *templates,
+            *(ROOT / "deploy/compose").glob("*.yml"),
+            *(ROOT / "scripts/deployment").rglob("*.sh"),
+            *(ROOT / "config").rglob("*.yaml"),
+            *(ROOT / "config").rglob("*.yml"),
+        ]
+    )
+
+
+@pytest.mark.acl
+def test_no_template_sets_removed_access_setting() -> None:
+    """No template, Compose file, script or config file sets a removed access setting.
+
+    Comments may name the settings. A Compose file may only pass one on with an empty
+    default, so that a stale value reaches the start-up guard.
+
+    Kills: the Compose default ``source_acl`` kept, which stops every worker at start;
+    a template line kept, which stops every service built from it; a scan that misses
+    the dot-named templates and passes without reading them.
+    """
+    files = _setting_files()
+    offending = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for path in files
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        for name in REMOVED_ACCESS_VARIABLES
+        if name.lower() in line.split("#", 1)[0].lower()
+        and not (path.suffix == ".yml" and line.strip() == _blank_pass_through(name))
+    ]
+
+    assert set(TEMPLATE_NAMES) <= {path.name for path in files}
+    assert offending == []
+
+
+@pytest.mark.acl
+def test_the_removed_access_refusal_names_a_section_of_the_upgrade_guide() -> None:
+    """The start-up refusal names a section heading that the 2.1.0 upgrade guide has.
+
+    Kills: a guide section renamed or removed while the refusal still names it, which
+    sends every operator who meets the refusal to a heading that does not exist.
+    """
+    with pytest.raises(ValueError, match="2.1.0 upgrade guide") as raised:
+        reject_removed_access_variables(dict.fromkeys(REMOVED_ACCESS_VARIABLES, "on"))
+    named = re.search(r"see '([^']+)' in the 2\.1\.0 upgrade guide", str(raised.value))
+    headings = {
+        re.sub(r"^\d+\. ", "", line.removeprefix("## "))
+        for line in UPGRADE_GUIDE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("## ")
     }
 
-    for name in (".env.api.example", ".env.mcp.example"):
-        assert _active_env(name, "HARBORRAG_CORPUS_") == expected, name
+    assert named is not None
+    assert named.group(1) in headings
 
 
-def test_worker_template_shares_the_corpus_of_the_tenant_it_ingests_into() -> None:
-    worker = _active_env(".env.temporal.example", "HARBORRAG_")
+@pytest.mark.acl
+def test_the_worker_passes_each_removed_access_setting_through_blank() -> None:
+    """The worker receives each removed access variable, empty unless an env file sets it.
 
-    assert worker["HARBORRAG_CORPUS_ACCESS_MODE"] == "tenant_shared"
-    assert worker["HARBORRAG_CORPUS_SHARED_TENANT_ID"] == worker["HARBORRAG_TENANT_ID"] == "DEFAULT"
+    ``env/.env.temporal`` reaches the worker only through Compose interpolation, so these
+    lines are how a stale value there reaches the worker's start-up guard.
+
+    Kills: a line deleted, which lets a stale value in ``env/.env.temporal`` pass without
+    a word; a non-empty default, which stops every worker.
+    """
+    environment = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")[
+        "environment"
+    ]
+
+    assert {name: environment.get(name) for name in REMOVED_ACCESS_VARIABLES} == {
+        name: f"${{{name}:-}}" for name in REMOVED_ACCESS_VARIABLES
+    }
+
+
+def test_the_worker_receives_the_summary_processing_approval_and_its_revision() -> None:
+    """The worker gets the summary processing approval and its revision from its env file.
+
+    ``env/.env.temporal`` reaches the worker only through Compose interpolation, and the
+    revision's default is the settings default, so an unset revision changes nothing.
+
+    Kills: the revision line missing, so a revision changed in ``env/.env.temporal`` never
+    reaches the worker and its cards keep the old one; a default that differs from the
+    settings default, which re-summarizes every scope on upgrade.
+    """
+    environment = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")[
+        "environment"
+    ]
+    default = RuntimeSettings.model_fields["summary_processing_revision"].default
+
+    assert environment["HARBORRAG_SUMMARY_PROCESSING_ALLOWED"] == (
+        "${HARBORRAG_SUMMARY_PROCESSING_ALLOWED:-false}"
+    )
+    assert environment["HARBORRAG_SUMMARY_PROCESSING_REVISION"] == (
+        f"${{HARBORRAG_SUMMARY_PROCESSING_REVISION:-{default}}}"
+    )

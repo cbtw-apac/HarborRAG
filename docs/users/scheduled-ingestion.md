@@ -110,11 +110,11 @@ managed through those operations.
   [Quick Start](../getting-started/quick-start.md). The API fires the slots, so it needs
   Temporal as well as the workers do.
 - The API's address. The examples use the local stack's `http://127.0.0.1:8000`.
-- A bearer token in `$TOKEN` whose role is `editor` or higher; see
+- A HarborRAG key in `$TOKEN` whose role is `ingestor` or higher, sent as
+  `Authorization: Bearer $TOKEN` on the local stack too. The first key comes from
+  `harborrag auth bootstrap-admin`; see
   [Configure API authentication](configuration/workspace-mode.md#configure-api-authentication).
-  On the local stack, `env/.env.api` sets `HARBORRAG_AUTH_MODE=none`, which treats every
-  request as `owner`, so leave out the `Authorization` header there. A credential that
-  holds several tenants also sends `X-Tenant-Id`.
+  A key whose grants span every tenant also sends `X-Tenant-Id`.
 - The connection to schedule, named by its `project_id` and `connection_id`. The examples
   use the connection `demo/demo-tickets`; replace it with one of yours, which
   `GET /v1/admin/connections` or `harborrag connections list` lists. Terms such as
@@ -179,6 +179,7 @@ Each slot's `outcome` and `reason`:
 | `skipped` | `disabled_by_setting` | `schedules.enabled` is `false`. |
 | `skipped` | `connection_deleting` | The connection is being deleted. |
 | `skipped` | `reference_not_found` | The project or the connection no longer exists. |
+| `skipped` | `start_failed` | The run could not be started, for example because the database or Temporal was down. It is recorded once the database answers again, for up to about two hours after the slot came due, and does not count toward `pause_after_failures`. When the run had been registered before the failure, the slot is `started` instead, and the run starts once Temporal is back. A `queued` slot can be followed by this one with the same `due_at`: it no longer waits, and a later slot may. |
 | `skipped` | `null` | The run's own checks refused it, for example because the connection's stored settings no longer match its source type. The slot counts as a failed run toward `pause_after_failures`, and the API logs `Schedule slot could not start a run schedule_id=<schedule_id> error_type=<error_type>`. |
 
 A paused schedule fires no slots and records none, and a slot dropped after its catch-up
@@ -231,7 +232,7 @@ The answer is `201` with the schedule, its `Location` and an `ETag`. The body in
 | Field | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `project_id` | yes | none | The project the source belongs to. |
-| `source_id` | yes | none | The connection each slot runs ingestion for, in that project. |
+| `source_id` | yes | none | The `connection_id` of the connection each slot runs ingestion for, in that project. It is not the `source_id` that `GET /v1/admin/connections` lists for access grants. |
 | `cron` | yes | none | A five-field cron expression. |
 | `timezone` | yes | none | An IANA time zone such as `UTC` or `Asia/Ho_Chi_Minh`. |
 | `mode` | no | `incremental` | `incremental`, or `force` to re-process every document. |
@@ -239,10 +240,11 @@ The answer is `201` with the schedule, its `Location` and an `ETag`. The body in
 | `description` | no | none | Free text, up to 200 characters. |
 
 A source that already has a schedule answers `409 already_exists`, and the existing
-schedule stays as it was. A `project_id` or `source_id` that does not exist answers
-`404 not_found`. A broken `cron`, an unknown `timezone`, `mode` or `overlap_policy` answers
-`400 validation_error`, with the field named in `error.details`. A create or PATCH
-that cannot reach Temporal answers `503 dependency_unavailable` and stores nothing; send
+schedule stays as it was. Schedules made with 2.0.1 keep running, also when a source has
+several or runs on an `interval`; delete the ones you no longer need. A `project_id` or
+`source_id` that does not exist answers `404 not_found`. A broken `cron`, an unknown
+`timezone`, `mode` or `overlap_policy` answers `400 validation_error`, with the field named
+in `error.details`. A create or PATCH that cannot reach Temporal answers `503 dependency_unavailable` and stores nothing; send
 it again once Temporal answers. If the timer was set but its next slot cannot be read,
 the schedule can be returned with `next_run_at: null`; inspect the server logs.
 
@@ -310,9 +312,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 The answer is `202` with the run, as `POST /v1/admin/ingestions` returns it, and a
 `Location` header such as `/v1/admin/ingestions/{ingestion_id}`. The slot is recorded
 with `manual: true`, and the run counts toward `pause_after_failures` like a scheduled
-one. If starting the follow-up workflow fails, the ingestion still starts but its outcome
-does not count toward auto-pause; the API logs `Could not follow a triggered run`. A
-trigger is refused with:
+one. When the run starts but its slot cannot be stored, the answer is still `202`; the run
+is missing from `recent_slots`, and the API logs
+`Could not record the slot of a triggered run schedule_id=<schedule_id> ingestion_id=<ingestion_id>`.
+If starting the follow-up workflow fails, the ingestion still starts but its outcome does
+not count toward auto-pause; the API logs `Could not follow a triggered run`. A trigger is
+refused with:
 
 - `409 already_running` when the connection has a run, which `details.ingestion_id`
   names;
@@ -328,8 +333,9 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" \
 ```
 
 The answer is `204`. The schedule, its slots and its Temporal Schedule are removed; a run
-the schedule started keeps going. Deleting a connection, or a project with
-`cascade=true`, removes the connection's schedules before its data.
+the schedule started keeps going. A slot that was still waiting starts no run, not even
+when you create another schedule with the same ID meanwhile. Deleting a connection, or a
+project with `cascade=true`, removes the connection's schedules before its data.
 
 ## How a schedule runs
 
@@ -365,7 +371,12 @@ the schedule started keeps going. Deleting a connection, or a project with
   `Paused after <n> failed runs in a row (<error_category>)`, and the API logs
   `Schedule paused after failed runs schedule_id=<schedule_id> failures=<n>`. A
   succeeded run resets the count, a cancelled run leaves it as it is, and a run still
-  going after 7 days is not counted. Resume the schedule once the cause is fixed.
+  going after 7 days is not counted. When you delete a schedule and create another with the
+  same ID, the runs of the deleted one do not count toward the new one. Resume the schedule
+  once the cause is fixed.
+- While a slot waits for a run, or follows the run it started, it rides out a database
+  outage of up to about two hours. After a longer one, a waiting slot does not start its
+  run, and a followed run is not counted.
 - Do not edit these schedules in the Temporal UI: the next write from the API replaces
   the whole Temporal Schedule.
 

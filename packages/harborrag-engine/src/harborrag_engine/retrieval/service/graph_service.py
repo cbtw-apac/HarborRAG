@@ -1,43 +1,37 @@
-"""Graph-facing operations mixed into the authoritative retrieval service."""
+"""Graph-facing operations mixed into the authoritative retrieval service.
+
+Graph reads do not carry the caller's scope yet, so every graph search is refused
+before any store call until the graph filter lands.
+"""
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import replace
-from uuid import uuid4
-
-from harborrag_core.contracts.errors import HarborCapabilityError
-from harborrag_core.ports.summary_projection import SummaryReaderPort
 from harborrag_core.retrieval import (
     GraphPathQuery,
     GraphSubgraphQuery,
     GraphTripletQuery,
 )
 from harborrag_core.security import AccessContext
-from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval import (
     AuthoritativeGraphSearch,
     AuthoritativePathResult,
     AuthoritativeSubgraphResult,
     AuthoritativeTripletResult,
 )
-
-from .summary_views import apply_summary_views
+from harborrag_engine.retrieval.access_guards import refuse_graph_search
 
 
 class RuntimeGraphRetrievalMixin:
-    """Expose bounded graph searches while sharing retrieval authorization context."""
+    """Expose the graph searches of the retrieval service, all refused for now."""
 
     _graph_search: AuthoritativeGraphSearch | None
-    _summaries: SummaryReaderPort | None = None
 
     @property
     def graph_retrieval_available(self) -> bool:
         """Whether this deployment configured a knowledge graph to read.
 
-        Public because callers that *degrade* without the graph -- memory
-        entity resolution, for one -- must be able to ask before calling
-        rather than catch ``HarborCapabilityError`` as control flow.
+        True means a graph is configured, not that it can be searched. Every graph
+        search is refused with ``GraphSearchClosedError`` whatever this returns.
         """
         return self._graph_search is not None
 
@@ -47,30 +41,19 @@ class RuntimeGraphRetrievalMixin:
         *,
         access: AccessContext,
     ) -> AuthoritativeTripletResult:
-        """Search authorized graph triplets, with summary descriptions joined to their nodes.
+        """Refuse a graph triplet search before any store call.
+
+        Args:
+            query: The triplets asked for; never read.
+            access: The caller; never read.
+
+        Returns:
+            Never returns.
 
         Raises:
-            HarborCapabilityError: No knowledge graph is configured.
+            GraphSearchClosedError: Always, while graph search is closed.
         """
-        async with asyncio.timeout(10):
-            result = await self._require_graph_search().triplets(
-                query,
-                context=self._graph_context(access, "graph-triplet-search"),
-            )
-            nodes = await apply_summary_views(
-                tuple(node for value in result.triplets for node in (value.subject, value.object)),
-                self._summaries,
-                access,
-            )
-            return replace(
-                result,
-                triplets=tuple(
-                    value.model_copy(
-                        update={"subject": nodes[index * 2], "object": nodes[index * 2 + 1]}
-                    )
-                    for index, value in enumerate(result.triplets)
-                ),
-            )
+        refuse_graph_search()
 
     async def search_graph_paths(
         self,
@@ -78,31 +61,19 @@ class RuntimeGraphRetrievalMixin:
         *,
         access: AccessContext,
     ) -> AuthoritativePathResult:
-        """Search authorized graph paths, with summary descriptions joined to their nodes.
+        """Refuse a graph path search before any store call.
+
+        Args:
+            query: The paths asked for; never read.
+            access: The caller; never read.
+
+        Returns:
+            Never returns.
 
         Raises:
-            HarborCapabilityError: No knowledge graph is configured.
+            GraphSearchClosedError: Always, while graph search is closed.
         """
-        async with asyncio.timeout(10):
-            result = await self._require_graph_search().paths(
-                query,
-                context=self._graph_context(access, "graph-path-search"),
-            )
-            nodes = await apply_summary_views(
-                tuple(node for value in result.paths for node in value.nodes),
-                self._summaries,
-                access,
-            )
-            by_key = {node.node_key: node for node in nodes}
-            return replace(
-                result,
-                paths=tuple(
-                    value.model_copy(
-                        update={"nodes": tuple(by_key[node.node_key] for node in value.nodes)}
-                    )
-                    for value in result.paths
-                ),
-            )
+        refuse_graph_search()
 
     async def search_graph_subgraph(
         self,
@@ -110,31 +81,16 @@ class RuntimeGraphRetrievalMixin:
         *,
         access: AccessContext,
     ) -> AuthoritativeSubgraphResult:
-        """Search an authorized subgraph, with summary descriptions joined to its nodes.
+        """Refuse a subgraph search before any store call.
+
+        Args:
+            query: The subgraph asked for; never read.
+            access: The caller; never read.
+
+        Returns:
+            Never returns.
 
         Raises:
-            HarborCapabilityError: No knowledge graph is configured.
+            GraphSearchClosedError: Always, while graph search is closed.
         """
-        async with asyncio.timeout(10):
-            result = await self._require_graph_search().subgraph(
-                query,
-                context=self._graph_context(access, "graph-subgraph-search"),
-            )
-            nodes = await apply_summary_views(result.graph.nodes, self._summaries, access)
-            return replace(result, graph=result.graph.model_copy(update={"nodes": nodes}))
-
-    def _require_graph_search(self) -> AuthoritativeGraphSearch:
-        if self._graph_search is None:
-            raise HarborCapabilityError("graph retrieval is not configured")
-        return self._graph_search
-
-    @staticmethod
-    def _graph_context(
-        access: AccessContext,
-        operation_kind: str,
-    ) -> StorageOperationContext:
-        return StorageOperationContext.for_access(
-            access,
-            operation_kind=operation_kind,
-            idempotency_key=f"graph-{uuid4().hex}",
-        )
+        refuse_graph_search()

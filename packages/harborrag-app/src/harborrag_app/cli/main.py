@@ -9,7 +9,7 @@ import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import uuid4
 
 import click
@@ -19,12 +19,14 @@ from typer.core import TyperGroup
 from harborrag_app import __version__ as app_version
 from harborrag_app.cli.banner import print_banner
 from harborrag_app.cli.commands import (
+    acl,
     auth,
     chat,
     connections,
     doctor,
     failures,
     ingestions,
+    labels,
     legacy,
     me,
     projects,
@@ -47,23 +49,29 @@ from harborrag_core.observability.process_logging import (
 logger = logging.getLogger("harborrag.app.cli.main")
 
 _HELP_FLAGS = ("-h", "--help")
-# Global options declared by `configure()` that consume the following argv item. main()
-# scans argv before Click parses it, so `_command_name` has to skip those values itself;
-# a value-taking option missing from this set would be read as the sub-command name.
-# `test_global_value_options_are_all_declared` asserts this matches `configure()`.
 _VALUE_TAKING_GLOBAL_OPTIONS = frozenset({"--project"})
-# Commands that work without a project: `doctor` reports its absence; the removed `source` and
-# `ingest` names only print their replacement.
+"""Global options of ``configure()`` that take the next argv item as their value.
+
+``main()`` scans argv before Click parses it, so ``_command_name`` skips these values
+itself. An option missing here would be read as the sub-command name, and
+``test_global_value_options_are_all_declared`` checks the set against ``configure()``.
+"""
 _PROJECT_OPTIONAL_COMMANDS = frozenset({"doctor", "source", "ingest"})
+"""Commands that work without a project.
+
+``doctor`` reports its absence, and the removed ``source`` and ``ingest`` names only print
+their replacement.
+"""
 _NO_PROJECT_MESSAGE = (
     "no project found. Run it inside a HarborRAG repository checkout, or pass "
     "--project DIR for a directory containing harborrag.yaml."
 )
-
-# One-shot commands render their own result envelope, so diagnostic logs stay
-# off unless an operator asks for them. Logs go to stderr either way, which
-# keeps `-o json` output on stdout parseable at any level.
 _DEFAULT_CLI_LOG_LEVEL = "WARNING"
+"""Log level of one-shot commands, which print their own result envelope.
+
+Diagnostic logs stay off unless an operator asks for them. Logs go to stderr at any level,
+so ``-o json`` output on stdout stays parseable.
+"""
 
 SETUP_PANEL = "Setup and diagnostics"
 ACCESS_PANEL = "Access"
@@ -100,7 +108,7 @@ app = new_typer(
 )
 
 
-def _print_version(requested: bool) -> None:
+def _print_version(*, requested: bool) -> None:
     """Print ``harborrag VERSION`` and exit 0 when ``--version`` was given.
 
     The version is that of the ``harborrag`` distribution, else of ``harborrag-app``, which
@@ -119,6 +127,7 @@ def _print_version(requested: bool) -> None:
 @app.callback()
 def configure(
     context: typer.Context,
+    *,
     version: Annotated[
         bool,
         typer.Option(
@@ -144,16 +153,18 @@ def configure(
         ),
     ] = None,
 ) -> None:
-    """Configure presentation shared by all HarborRAG commands."""
+    """Configure presentation shared by all HarborRAG commands.
 
-    del context, version, project  # project is consumed before Click ran; see main()
+    ``--project`` is read by ``main()`` before Click runs, so it is unused here.
+    """
+    del context, version, project
     if no_color:
         os.environ["NO_COLOR"] = "1"
 
 
 app.command(
     "me",
-    help="Show the principal, role and tenants the CLI acts with.",
+    help="Show the local operator the CLI acts as and the tenant it acts in.",
     rich_help_panel=SETUP_PANEL,
 )(me.command)
 app.command(
@@ -202,7 +213,22 @@ app.add_typer(
 app.add_typer(
     auth.app,
     name="auth",
-    help="Manage MCP reader keys (auth keys create|list|revoke).",
+    help=(
+        "Create a tenant's first admin and manage API keys "
+        "(auth bootstrap-admin, auth keys list|revoke)."
+    ),
+    rich_help_panel=ACCESS_PANEL,
+)
+app.add_typer(
+    labels.app,
+    name="labels",
+    help="Label existing points and graph records with their source (labels backfill|verify).",
+    rich_help_panel=ACCESS_PANEL,
+)
+app.add_typer(
+    acl.app,
+    name="acl",
+    help="Reset the ACL test tenants on a development stack.",
     rich_help_panel=ACCESS_PANEL,
 )
 app.command(
@@ -213,11 +239,16 @@ app.command(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the Typer application and expose a test-friendly integer exit code."""
+    """Run the Typer application and expose a test-friendly integer exit code.
 
+    A project's ``harborrag.yaml`` and ``.env``, then the checkout's env files, reach
+    ``os.environ`` before logging is configured or any command builds a service. A run
+    from another directory than the one the user stands in is announced. A command that
+    needs a project and finds none fails here with guidance, rather than with a catalog
+    loader's missing-file error. The banner prints here because Click resolves ``--help``
+    and ``no_args_is_help`` before the group callback runs.
+    """
     args = list(argv) if argv is not None else sys.argv[1:]
-    # Before logging is configured and before any command builds a service: a project's
-    # harborrag.yaml and .env, then the checkout's env files, must be in os.environ.
     notice: str | None = None
     if _activates_project(args):
         origin = Path.cwd()
@@ -229,7 +260,6 @@ def main(argv: list[str] | None = None) -> int:
         except ProjectError as exc:
             _report_project_failure(str(exc), args)
             return 1
-        # Never configure a run from a directory the user cannot see they are in.
         if project is not None:
             if project.root != origin.resolve():
                 notice = f"harborrag: using project {project.root}"
@@ -237,16 +267,12 @@ def main(argv: list[str] | None = None) -> int:
             if checkout != origin.resolve():
                 notice = f"harborrag: using repository checkout {checkout}"
         elif _requires_project(args):
-            # Fail here with guidance instead of letting a catalog loader explain a missing
-            # file in Docker-image terms to someone who just ran `pip install harborrag`.
             _report_project_failure(_NO_PROJECT_MESSAGE, args)
             return 1
     _load_environment(args)
     _configure_cli_logging(os.environ.get(LEVEL_ENV_VAR, _DEFAULT_CLI_LOG_LEVEL))
     _announce(notice)
     if not args or args[0] in _HELP_FLAGS:
-        # Click resolves --help and no_args_is_help before the group callback
-        # runs, so the banner can't live in configure(); print it here instead.
         print_banner()
     try:
         app(args=argv, prog_name="harborrag")
@@ -256,10 +282,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _report_project_failure(message: str, args: list[str]) -> None:
-    """Print why there is no usable project: plain text in table mode, else the error envelope.
+    """Print why there is no usable project, as plain text or as the error envelope.
 
-    The envelope carries ``500 internal_error``, the status of exit code 1, as a failed local
-    setup does.
+    Table mode prints plain text. The envelope carries ``500 internal_error``, the status
+    of exit code 1, as a failed local setup does.
     """
     output = requested_output(args, os.environ, stdout_is_tty=sys.stdout.isatty())
     if output is OutputFormat.TABLE:
@@ -269,7 +295,7 @@ def _report_project_failure(message: str, args: list[str]) -> None:
 
 
 def _announce(notice: str | None) -> None:
-    """Tell a person at a terminal which directory the command runs from; else log it.
+    """Tell a person at a terminal which directory the command runs from, else log it.
 
     Off stderr away from a terminal: a script reads stderr as the command's error report, so
     a notice there would break parsing it. The INFO record leaves a trace in the CLI's logs.
@@ -285,18 +311,16 @@ def _announce(notice: str | None) -> None:
 
 def _command_name(args: list[str]) -> str | None:
     """The sub-command being invoked, ignoring global options and their values."""
-
     rest = list(args)
     while rest and rest[0].startswith("-"):
         option = rest.pop(0)
         if option in _VALUE_TAKING_GLOBAL_OPTIONS and rest:
-            rest.pop(0)  # its value
+            rest.pop(0)
     return rest[0] if rest else None
 
 
 def _requests_version(args: list[str]) -> bool:
     """True when ``--version`` is among the global options before the command name."""
-
     rest = list(args)
     while rest and rest[0].startswith("-"):
         option = rest.pop(0)
@@ -308,7 +332,10 @@ def _requests_version(args: list[str]) -> bool:
 
 
 def _activates_project(args: list[str]) -> bool:
-    """Everything except pure help and version output runs inside the enclosing project."""
+    """Tell whether the arguments run inside the enclosing project.
+
+    Everything does except pure help and version output.
+    """
     return not any(arg in _HELP_FLAGS for arg in args) and not _requests_version(args)
 
 
@@ -320,13 +347,11 @@ def _load_environment(args: list[str]) -> None:
 
 def _needs_catalogs(args: list[str]) -> bool:
     """True when the command reads catalogs: every project command, and ``doctor``."""
-
     return _command_name(args) == "doctor" or _requires_project(args)
 
 
 def _requires_project(args: list[str]) -> bool:
     """True for a real command invocation that needs catalogs (not help or doctor)."""
-
     command = _command_name(args)
     return (
         command is not None
@@ -337,7 +362,6 @@ def _requires_project(args: list[str]) -> bool:
 
 def _registered_names() -> frozenset[str]:
     """Names of every top-level command and group, so unknown ones skip project lookup."""
-
     names = {
         command.name or getattr(command.callback, "__name__", "")
         for command in app.registered_commands
@@ -371,15 +395,19 @@ _QUIET_TRACEBACKS = _QuietTracebackFilter()
 
 
 def _configure_cli_logging(level: str) -> logging.Logger:
+    """Configure logging at ``level``, with one-line failures on the CLI's own handler.
+
+    Only the stream handler ``configure_logging`` owns gets the filter, so another handler,
+    such as a test's capture, keeps its tracebacks. Adding the filter again changes nothing.
+    """
     logger = configure_logging(level)
     for handler in logger.handlers:
-        # Only the handler configure_logging owns; others (e.g. a test's capture) keep tracebacks.
         if isinstance(handler, _ManagedStreamHandler):
-            handler.addFilter(_QUIET_TRACEBACKS)  # a no-op when already installed
+            handler.addFilter(_QUIET_TRACEBACKS)
     return logger
 
 
-def _exit_code(value: Any) -> int:
+def _exit_code(value: object) -> int:
     return value if isinstance(value, int) else 1
 
 

@@ -8,6 +8,7 @@ import json
 from collections.abc import AsyncIterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import Response
 from fastapi.testclient import TestClient
@@ -16,10 +17,14 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.dependencies import ResponseContext
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.sse import StreamRecheck
 from harborrag_app.api.v1.ingestion.routes import stream_ingestion
 from harborrag_app.operations import LocalOperations, Scope
 from harborrag_app.operations.principal import Principal
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent
+
+pytestmark = pytest.mark.unit
 
 
 class _StreamingAppService(MockAppService):
@@ -58,18 +63,30 @@ def _sse_frames_with_id(body: str) -> list[tuple[str, dict[str, object], str | N
     return frames
 
 
+async def _key_still_valid() -> float:
+    """A key check that always passes for ten minutes, for streams whose key stays valid."""
+    return 600.0
+
+
+_PASSING_RECHECK = StreamRecheck(_key_still_valid, due_at=0.0)
+"""The re-check a directly called route gets: it runs once at once, then every ten minutes."""
+
+
 def _context(deadline_seconds: float = 600.0) -> ResponseContext:
     settings = ApiSettings.model_construct(api_stream_timeout_seconds=deadline_seconds)
     return ResponseContext(settings, Response())
 
 
-def _client(service: MockAppService, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def _client(
+    service: MockAppService, monkeypatch: pytest.MonkeyPatch, access: AccessFixture
+) -> TestClient:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    return TestClient(create_fastapi_app(ApiSettings()))
+    return TestClient(create_fastapi_app(ApiSettings()), headers=access.headers("DEFAULT.admin"))
 
 
 def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """A terminal task's stream is pure backlog replay -- no live tail is opened."""
     events = [
@@ -77,7 +94,7 @@ def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
         HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={"n": 2}),
     ]
     service = _StreamingAppService(events=events)
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     assert response.status_code == 200
@@ -89,6 +106,7 @@ def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
 
 def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """Each frame's ``id:`` is the durable seq, so a client can resume past it."""
     events = [
@@ -96,32 +114,49 @@ def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
         HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={"n": 2}, seq=6),
     ]
     service = _StreamingAppService(events=events)
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     frames = _sse_frames_with_id(response.text)
     assert [event_id for _, _, event_id in frames] == ["5", "6"]
 
 
+@pytest.mark.parametrize("sequence", [5, 2**31 - 1], ids=["small", "largest-stored"])
 def test_stream_forwards_last_event_id_header_as_the_backlog_cursor(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
+    sequence: int,
 ) -> None:
     """A reconnecting EventSource's Last-Event-ID resumes the backlog past it."""
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
-        response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "5"})
+    with _client(service, monkeypatch, access) as client:
+        response = client.get(
+            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": str(sequence)}
+        )
 
     assert response.status_code == 200
-    assert service.last_after_seq == 5
+    assert service.last_after_seq == sequence
 
 
+@pytest.mark.parametrize(
+    "last_event_id",
+    ["not-a-number", "-1", str(2**31), "9" * 20],
+    ids=["text", "negative", "past-the-column", "past-64-bits"],
+)
 def test_stream_ignores_a_malformed_last_event_id_header(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
+    last_event_id: str,
 ) -> None:
+    """A Last-Event-ID no stored event has is ignored, and the stream starts from the beginning.
+
+    Mutant killed: a number the event store cannot compare passed on, which PostgreSQL's
+    driver refuses, so a malformed header reads as a server failure.
+    """
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get(
-            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "not-a-number"}
+            "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": last_event_id}
         )
 
     assert response.status_code == 200
@@ -130,9 +165,11 @@ def test_stream_ignores_a_malformed_last_event_id_header(
 
 def test_stream_of_a_task_with_no_backlog_returns_an_empty_stream(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
+    """A run with no events yet answers 200 with an empty event stream."""
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     assert response.status_code == 200
@@ -142,9 +179,13 @@ def test_stream_of_a_task_with_no_backlog_returns_an_empty_stream(
 
 def test_stream_of_another_tenants_run_is_a_plain_enveloped_404(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
-    with _client(MockAppService(), monkeypatch) as client:
-        response = client.get("/v1/admin/ingestions/t1/events", headers={"X-Tenant-Id": "globex"})
+    """Another tenant's run answers a JSON 404 not_found, not a stream."""
+    with _client(MockAppService(), monkeypatch, access) as client:
+        response = client.get(
+            "/v1/admin/ingestions/t1/events", headers=access.headers("globex.admin")
+        )
 
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
@@ -180,9 +221,10 @@ async def test_stream_closes_the_app_service_generator_on_early_disconnect() -> 
         "t1",
         operations=LocalOperations(_HangingAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     body = response.body_iterator
@@ -199,6 +241,7 @@ async def test_stream_closes_the_app_service_generator_on_early_disconnect() -> 
 async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """While a run is quiet the stream sends ping comments between its events."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
 
     class _QuietAppService(MockAppService):
@@ -214,9 +257,10 @@ async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
         "t1",
         operations=LocalOperations(_QuietAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     chunks = [chunk async for chunk in response.body_iterator]
@@ -229,6 +273,7 @@ async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
 async def test_disconnect_while_idle_between_pings_closes_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A client that disconnects while the stream is idle closes the event source cleanly."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
     closed = {"value": False}
 
@@ -247,9 +292,10 @@ async def test_disconnect_while_idle_between_pings_closes_cleanly(
         "t1",
         operations=LocalOperations(_IdleAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     body = response.body_iterator
@@ -269,6 +315,7 @@ async def test_disconnect_while_idle_between_pings_closes_cleanly(
 async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A stream that outlives its deadline ends with a deadline-exceeded error event."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 1.0)
 
     class _EndlessAppService(MockAppService):
@@ -283,9 +330,10 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
         "t1",
         operations=LocalOperations(_EndlessAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(0.05),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     chunks = [chunk async for chunk in response.body_iterator]
@@ -295,9 +343,55 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
     assert json.loads(chunks[-1].split(b"data: ")[1])["code"] == "deadline_exceeded"
 
 
+class _FailingAppService(MockAppService):
+    """A run whose events can no longer be read after the first one."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__()
+        self._failure = failure
+
+    async def stream_ingestion_events(
+        self, task_id: str, *, after_seq: int | None = None
+    ) -> AsyncIterator[HarborEvent]:
+        del task_id, after_seq
+        yield HarborEvent(name="task.t1.run.status", trace_id="t1", payload={"n": 1}, seq=1)
+        raise self._failure
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (
+            HarborUnavailableError("postgres is unavailable"),
+            {"code": "dependency_unavailable", "message": "postgres is unavailable"},
+        ),
+        (TimeoutError(), {"code": "internal_error", "message": "Internal server error"}),
+    ],
+    ids=["store_down", "timeout_of_the_source"],
+)
+def test_a_run_whose_events_can_no_longer_be_read_ends_with_one_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
+    failure: Exception,
+    error: dict[str, object],
+) -> None:
+    """A source that fails while a run is tailed ends the stream with the reason.
+
+    Mutant killed: a timeout of the source taken for the stream's own deadline, which tells
+    a watcher that the stream was open too long.
+    """
+    with _client(_FailingAppService(failure), monkeypatch, access) as client:
+        response = client.get("/v1/admin/ingestions/t1/events")
+
+    assert response.status_code == 200
+    assert _sse_frames(response.text) == [("run.status", {"n": 1}), ("error", error)]
+
+
 def test_route_streams_the_whole_run_sequence_with_increasing_ids(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
+    """The route streams the whole run's events in order, each with an increasing event ID."""
     sequence = [
         (
             "run.status",
@@ -330,7 +424,7 @@ def test_route_streams_the_whole_run_sequence_with_increasing_ids(
         HarborEvent(name=f"task.t1.{name}", trace_id="t1", payload=payload, seq=index * 10)
         for index, (name, payload) in enumerate(sequence, start=1)
     ]
-    with _client(_StreamingAppService(events=events), monkeypatch) as client:
+    with _client(_StreamingAppService(events=events), monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     frames = _sse_frames_with_id(response.text)
@@ -367,14 +461,16 @@ class _QuietAppService(MockAppService):
 async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A quiet run opens with a ping and ends with an error event at the deadline."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
     response = await stream_ingestion(
         "t1",
         operations=LocalOperations(_QuietAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(0.1),
+        recheck=_PASSING_RECHECK,
         last_event_id="7",
     )
     chunks = [chunk async for chunk in response.body_iterator]
@@ -387,14 +483,22 @@ async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
 @pytest.mark.asyncio
 async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
-    """The stream deadline is longer than the request deadline: the stream must not be cut."""
+    """The stream deadline is longer than the request deadline: the stream must not be cut.
+
+    The window is timed from the moment the stream opens, not from the request: a fresh
+    app sets up its routes on its first request, and on a loaded CI runner that one-off
+    work took most of the heartbeat budget. The stream still has to outlive the request
+    deadline, which the window covers with room to spare.
+    """
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.2)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_QuietAppService(), "test"))
     settings = ApiSettings(api_request_timeout_seconds=1.0, api_stream_timeout_seconds=5.0)
     app = create_fastapi_app(settings)
     sent: list[dict[str, object]] = []
     closed = asyncio.Event()
+    stream_opened = asyncio.Event()
 
     requested = False
 
@@ -408,6 +512,8 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
 
     async def send(message: dict[str, object]) -> None:
         sent.append(message)
+        if message["type"] == "http.response.start":
+            stream_opened.set()
 
     scope = {
         "type": "http",
@@ -419,13 +525,18 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
         "raw_path": b"/v1/admin/ingestions/t1/events",
         "query_string": b"",
         "root_path": "",
-        "headers": [(b"last-event-id", b"7"), (b"host", b"test")],
+        "headers": [
+            (b"last-event-id", b"7"),
+            (b"host", b"test"),
+            (b"authorization", access.headers("DEFAULT.admin")["Authorization"].encode()),
+        ],
         "client": ("127.0.0.1", 1),
         "server": ("test", 80),
         "state": {},
     }
     async with app.router.lifespan_context(app):
         call = asyncio.ensure_future(app(scope, receive, send))
+        await asyncio.wait_for(stream_opened.wait(), timeout=10)
         await asyncio.sleep(1.6)
         still_open = not call.done()
         call.cancel()
@@ -441,10 +552,12 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
 
 def test_reconnecting_to_an_ended_run_with_nothing_after_the_id_answers_204(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
+    """Reconnecting to an ended run with no later events answers 204 with no body."""
     service = _StreamingAppService(events=[])
     service.ingestion_operations = _Operations("succeeded")
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "9"})
 
     assert response.status_code == 204
@@ -453,11 +566,13 @@ def test_reconnecting_to_an_ended_run_with_nothing_after_the_id_answers_204(
 
 def test_an_ended_run_with_events_after_the_id_still_streams(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
+    """An ended run that still has events after the Last-Event-ID streams them."""
     events = [HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={}, seq=9)]
     service = _StreamingAppService(events=events)
     service.ingestion_operations = _Operations("succeeded")
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "8"})
 
     assert response.status_code == 200

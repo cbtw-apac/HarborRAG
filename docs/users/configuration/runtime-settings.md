@@ -84,6 +84,14 @@ settings once and stores them with the run as its `settings_revision`. Pausing,
 recovery and retries keep the root run's values, except that a `retry-failures` run
 uses the boot `ingestion.activity_timeout` and `ingestion.max_attempts`.
 
+A change to the connection itself leaves `settings_revision` as it is. The run's
+`connection_revision` shows that change: the connection's runs share it while its
+`config`, `advanced` settings and credentials stay the same, and the first run after a
+change to any of them has a new one. Another connection never shares it, even with the
+same settings. A new value behind the same secret reference, such as `env:JIRA_TOKEN`,
+does not change it. It is `null` for a `retry-failures` run, whose documents keep the
+connection version of the original run.
+
 ## Levels and precedence
 
 A level is `tenant`, `project:<project_id>` or
@@ -125,7 +133,8 @@ set; see
   `top_k`); the rerank model orders them and chat keeps the first `top_k`.
 - Results carry `rerank_score` in `metadata` (not in chat citations). `relevance` stays
   the lane's similarity, which `HARBORRAG_CHAT_RETRIEVAL_MIN_RELEVANCE` and the MCP
-  `score_threshold` compare against. A rerank provider error fails the retrieval.
+  `score_threshold` compare against. A rerank provider error fails the retrieval: while
+  the provider is down, HTTP chat answers `503 dependency_unavailable`.
 - `PATCH` and `harborrag settings import` refuse `true` with `422 validation_error`
   (`field = "retrieval.rerank"`) unless the catalog names a rerank model.
 - The API reads the rerank model at startup: recreate its container after you set or
@@ -159,10 +168,8 @@ between processing identities and reprocess the same documents repeatedly.
 
 ## Read and change settings over HTTP
 
-Calls need an API bearer token in `$TOKEN`; see
-[Configure API authentication](workspace-mode.md#configure-api-authentication). The dev
-stack's `env/.env.api` sets `HARBORRAG_AUTH_MODE=none`, a development-only mode that
-treats every request as an owner.
+Calls need a HarborRAG key in `$TOKEN`, on the dev stack too; see
+[Configure API authentication](workspace-mode.md#configure-api-authentication).
 
 `GET /v1/admin/settings?level=<level>` returns the overrides at the level;
 `effective=true` returns every key's `{value, origin}`. The `ETag` header carries the
@@ -183,7 +190,7 @@ effective value at the level; `to`: new override). A `null` value removes an ove
 
 | Status | Cause |
 | --- | --- |
-| `403 forbidden` | role too low: `PATCH /v1/admin/settings` needs `admin`; `GET /v1/admin/settings` needs `admin`, or `editor` for `connection:` levels; `GET /v1/admin/settings/schema` needs `editor` |
+| `403 forbidden` | role too low: `PATCH /v1/admin/settings` needs `admin`; `GET /v1/admin/settings` needs `admin`, or `ingestor` for `connection:` levels; `GET /v1/admin/settings/schema` needs `ingestor` |
 | `409 reindex_required` | the key applies as `reindex` |
 | `412 precondition_failed` | `If-Match` is stale: someone else changed settings first |
 | `422 validation_error` | no `If-Match` (`field = "If-Match"`); unknown key; wrong type or range; a `capture.file_types` entry outside the shared list; `chunking.overlap_tokens` at or above the effective `chunking.max_tokens`; key not allowed at the level; boot-only key; `retrieval.rerank: true` with no `rerank` section in the catalog; `?reindex=true`; malformed `level` |

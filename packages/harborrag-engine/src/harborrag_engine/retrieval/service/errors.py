@@ -1,8 +1,40 @@
-"""Translate storage faults into conditions a retrieval caller can act on."""
+"""Translate storage and model faults into conditions a retrieval caller can act on."""
 
 from __future__ import annotations
 
-from harborrag_core.contracts.errors import HarborCapabilityError, HarborNoIndexedContentError
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from harborrag_core.contracts.errors import (
+    HarborCapabilityError,
+    HarborNoIndexedContentError,
+    HarborUnavailableError,
+)
+from harborrag_core.models.errors import HarborModelError
+
+
+@contextmanager
+def model_outage_as_unavailable(model: str) -> Iterator[None]:
+    """Report an outage of a model that a search calls as an unavailable dependency.
+
+    A later try may not meet an outage: the provider is down, slow or rate limited, or no
+    deployment is healthy. Any other model failure, such as a refused key, passes unchanged.
+
+    Args:
+        model: Which model the block calls, such as ``embedding``.
+
+    Yields:
+        None: Control to the block that calls the model.
+
+    Raises:
+        HarborUnavailableError: The model is out. Only the cause holds the provider's text.
+    """
+    try:
+        yield
+    except HarborModelError as error:
+        if not error.retryable:
+            raise
+        raise HarborUnavailableError(f"the {model} model is unavailable") from error
 
 
 def no_indexed_content() -> HarborNoIndexedContentError:

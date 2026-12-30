@@ -1,4 +1,8 @@
-"""Summary projection: reads operations."""
+"""Summary projection reads: the cards and evidence a caller may see.
+
+Reads never queue summary work and never write, so they run under a read-only role. A
+card is shown only through the permission snapshots it depends on.
+"""
 
 from typing import Literal
 
@@ -25,31 +29,39 @@ from .topology.transactions import read_only_transaction
 
 
 class SummaryReadOperations(SummaryAuthority):
+    """The read half of the summary projection."""
+
+    @staticmethod
     def _binding_readable(
-        self,
         binding: SummaryBinding,
-        policy: object,
         acl: dict[tuple[Literal["source", "document"], str], ResolvedPermissionSnapshot],
         access: AccessContext,
-        tenant_id: str,
     ) -> bool:
+        """Whether ``access`` may read every permission snapshot the card depends on.
+
+        A card with no permission dependencies, such as one built under shared summary
+        processing, is readable by no caller until the graph filter replaces this check.
+        """
         deps = binding.manifest.permission_dependencies
-        if deps:
-            return all(
-                (value := acl.get((dep.resource_kind, dep.resource_id))) is not None
-                and value.revision == dep.revision
-                and value.can_read(access, now=utc_now())
-                for dep in deps
-            )
-        return (
-            access.corpus_mode == "tenant_shared"
-            and self._shared_processing.get(tenant_id)
-            == SummaryPolicy.model_validate(policy).processing_policy_revision
+        return bool(deps) and all(
+            (value := acl.get((dep.resource_kind, dep.resource_id))) is not None
+            and value.revision == dep.revision
+            and value.can_read(access, now=utc_now())
+            for dep in deps
         )
 
     async def retained_nodes(
         self, tenant_id: str, source_scope_id: str
     ) -> tuple[GraphNodeRecord, ...]:
+        """Return the graph nodes the summaries of one source scope are bound to.
+
+        Args:
+            tenant_id: Tenant of the source scope.
+            source_scope_id: Source scope whose bindings are read.
+
+        Returns:
+            The bound nodes, in no particular order.
+        """
         async with self._client.sessions() as session:
             rows = (
                 (
@@ -79,8 +91,15 @@ class SummaryReadOperations(SummaryAuthority):
         the tenant gate, the binding's own permission dependencies, and the active
         document versions the card was written over. A stale or unreadable binding
         yields no chunks rather than an unfiltered set.
-        """
 
+        Args:
+            tenant_id: Tenant the hits belong to; must be ``access``'s tenant.
+            node_keys: Node keys of the hits, at most 1000.
+            access: The caller.
+
+        Returns:
+            The chunks each servable hit may serve, by node key.
+        """
         if str(access.tenant_id) != tenant_id or not node_keys or len(node_keys) > 1000:
             return {}
         async with read_only_transaction(self._client) as session:
@@ -119,7 +138,7 @@ class SummaryReadOperations(SummaryAuthority):
                 scope = row["source_scope_id"]
                 if scope not in snapshots:
                     snapshots[scope] = await self._scope_snapshot(session, tenant_id, scope)
-                chunks = self._servable_entity_chunks(row, snapshots[scope], acl, access, tenant_id)
+                chunks = self._servable_entity_chunks(row, snapshots[scope], acl, access)
                 if chunks:
                     result[row["node_key"]] = chunks
             return result
@@ -130,10 +149,8 @@ class SummaryReadOperations(SummaryAuthority):
         snapshot: SummarySnapshot | None,
         acl: dict[tuple[Literal["source", "document"], str], ResolvedPermissionSnapshot],
         access: AccessContext,
-        tenant_id: str,
     ) -> tuple[str, ...]:
         """Return the entity's chunks, or nothing when any single check fails."""
-
         policy = row["policy"]
         if policy is None or snapshot is None:
             return ()
@@ -141,7 +158,7 @@ class SummaryReadOperations(SummaryAuthority):
         manifest = binding.manifest
         if manifest.kind != "SourceEntity" or not manifest.input_chunk_ids:
             return ()
-        if not self._binding_readable(binding, policy, acl, access, tenant_id):
+        if not self._binding_readable(binding, acl, access):
             return ()
         if any(
             snapshot.document_versions.get(key) != value
@@ -171,10 +188,25 @@ class SummaryReadOperations(SummaryAuthority):
         access: AccessContext,
         source_scopes: dict[str, str] | None = None,
     ) -> dict[str, SummaryView]:
+        """Return the summary view of each node the caller may read.
+
+        Reads never queue summary work. The worker's reconcile and backfill own that, and
+        a reader that wrote could not run under a read-only role. A card whose inputs were
+        retired is withheld, so they do not leak through old ancestor descriptions.
+
+        Args:
+            tenant_id: Tenant of the nodes; must be ``access``'s tenant.
+            node_keys: Nodes to describe, at most 1000.
+            access: The caller.
+            source_scopes: Source scope of each node without a binding, to show the ones
+                whose summaries are queued as pending.
+
+        Returns:
+            A view per bound node and per pending one. A card the caller may not read
+            gets an empty view.
+        """
         if str(access.tenant_id) != tenant_id or len(node_keys) > 1000:
             return {}
-        # Reads never queue summary work: the worker's reconcile and backfill own
-        # that, and a reader that wrote could not run under a read-only role.
         async with read_only_transaction(self._client) as session:
             state = await read_indexing_config(session, tenant_id)
             if state.config.prohibited:
@@ -212,7 +244,7 @@ class SummaryReadOperations(SummaryAuthority):
                 if row["policy"] is None:
                     continue
                 binding = SummaryBinding.model_validate(row["binding"])
-                if not self._binding_readable(binding, row["policy"], acl, access, tenant_id):
+                if not self._binding_readable(binding, acl, access):
                     continue
                 scope = row["source_scope_id"]
                 if scope not in snapshots:
@@ -238,7 +270,6 @@ class SummaryReadOperations(SummaryAuthority):
                     and binding.manifest.policy_fingerprint
                     == SummaryPolicy.model_validate(row["policy"]).fingerprint
                 )
-                # Retired inputs must not leak through old ancestor descriptions.
                 result[row["node_key"]] = SummaryView(
                     status="current" if current else "stale",
                     execution=row["execution"],

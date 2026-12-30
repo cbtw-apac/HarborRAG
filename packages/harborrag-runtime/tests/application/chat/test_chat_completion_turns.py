@@ -6,19 +6,22 @@ import asyncio
 
 import pytest
 
+from harborrag_adapters.models.runtime import HarborNoHealthyDeploymentError
 from harborrag_core.contracts.errors import ChatModelUnavailableError, HarborConflictError
-from harborrag_core.models.errors import HarborChatConnectionError
+from harborrag_core.models.errors import HarborChatConnectionError, HarborModelError
 from harborrag_runtime.application.chat import ChatApplicationService, ChatExecutionOptions
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.locks import ConversationTurnBusyError, SessionLocks
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
     FakeRuntime,
     FakeUsageRepository,
+    tenant_reader,
 )
 from harborrag_runtime.testing.chat_service_double import (
     ANSWER,
@@ -28,6 +31,9 @@ from harborrag_runtime.testing.chat_service_double import (
 )
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 TENANT = "ACME"
 READER = "reader-1"
@@ -53,7 +59,13 @@ async def _service(
                 ConversationIdentity(TENANT, READER, session_id, READER), project_id="demo"
             )
     catalog = FakeConnectionCatalog()
-    catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=4)
+    catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=4,
+    )
     retrieval = FakeRetrievalFacade(PASSAGES)
     runtime = FakeRuntime(chat, retrieval)
     kwargs: dict[str, object] = {
@@ -77,15 +89,15 @@ def _ask(service: ChatApplicationService, session_id: str):  # type: ignore[no-u
         "Who has Go experience?",
         tenant_id=TENANT,
         principal_id=READER,
-        options=ChatExecutionOptions(session_id=session_id, user_id=READER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id, user_id=READER),
     )
 
 
 @pytest.mark.asyncio
 async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
-    """Reject a concurrent request before the first answer arrives."""
+    """A second turn in a session that is answering is refused with a conflict."""
     hold = asyncio.Event()
-    chat = FakeChatFacade(answer=ANSWER, hold=hold)
+    chat = FakeChatFacade(ChatScript(answer=ANSWER, hold=hold))
     service, _, _ = await _service(chat)
 
     first = asyncio.create_task(_ask(service, "ses_a"))
@@ -102,9 +114,9 @@ async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
 
 @pytest.mark.asyncio
 async def test_another_session_answers_while_one_is_busy() -> None:
-    """Allow independent sessions to generate answers concurrently."""
+    """A busy session does not block a different session."""
     hold = asyncio.Event()
-    chat = FakeChatFacade(answer=ANSWER, hold=hold)
+    chat = FakeChatFacade(ChatScript(answer=ANSWER, hold=hold))
     service, _, _ = await _service(chat)
 
     first = asyncio.create_task(_ask(service, "ses_a"))
@@ -120,9 +132,9 @@ async def test_another_session_answers_while_one_is_busy() -> None:
 
 @pytest.mark.asyncio
 async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> None:
-    """Read project overrides again for every turn."""
+    """Each turn reads top-k from the session's project setting, so a change applies to the next turn."""
     provider = FakeConfigProvider({"project:demo": 2, "tenant": 7})
-    service, _, retrieval = await _service(FakeChatFacade(answer=ANSWER), provider)
+    service, _, retrieval = await _service(FakeChatFacade(ChatScript(answer=ANSWER)), provider)
 
     await _ask(service, "ses_a")
     first = retrieval.request.top_k  # type: ignore[union-attr]
@@ -136,8 +148,8 @@ async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["", "  "])
 async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer: str) -> None:
-    """Reject blank model output without storing an exchange."""
-    service, memory, _ = await _service(FakeChatFacade(answer=answer))
+    """An empty model answer raises the model-unavailable error and stores no messages."""
+    service, memory, _ = await _service(FakeChatFacade(ChatScript(answer=answer)))
 
     with pytest.raises(ChatModelUnavailableError):
         await _ask(service, "ses_a")
@@ -148,11 +160,11 @@ async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer
 
 @pytest.mark.asyncio
 async def test_another_worker_is_refused_through_the_shared_lease() -> None:
-    """Enforce session exclusion across workers sharing the same store."""
+    """A second worker sharing the memory store is refused by the session lease."""
     hold = asyncio.Event()
-    chat = FakeChatFacade(answer=ANSWER, hold=hold)
+    chat = FakeChatFacade(ChatScript(answer=ANSWER, hold=hold))
     first, memory, _ = await _service(chat)
-    second, _, _ = await _service(FakeChatFacade(answer=ANSWER), memory=memory)
+    second, _, _ = await _service(FakeChatFacade(ChatScript(answer=ANSWER)), memory=memory)
 
     turn = asyncio.create_task(_ask(first, "ses_a"))
     await asyncio.wait_for(chat.answering.wait(), timeout=2)
@@ -165,9 +177,21 @@ async def test_another_worker_is_refused_through_the_shared_lease() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
-    """Release the session after a provider error."""
-    chat = FakeChatFacade(HarborChatConnectionError("provider unreachable"), answer=ANSWER)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        HarborChatConnectionError("provider unreachable"),
+        HarborNoHealthyDeploymentError("no healthy deployment", retryable=True),
+    ],
+    ids=["down", "no-healthy-deployment"],
+)
+async def test_a_failed_turn_frees_the_session_for_the_next_one(failure: HarborModelError) -> None:
+    """A turn whose model is down reads as unavailable and releases the session.
+
+    Mutant killed: only the chat family caught, which misses the router's own error once a
+    provider has failed a few times, and HTTP answers it with a 500.
+    """
+    chat = FakeChatFacade(ChatScript(failure=failure, answer=ANSWER))
     service, memory, _ = await _service(chat)
 
     with pytest.raises(ChatModelUnavailableError):
@@ -188,7 +212,7 @@ async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -
     """Record usage received before a stream interruption."""
     usage = FakeUsageRepository()
     chat = FakeChatFacade(
-        answer=ANSWER, stream_failure=HarborChatConnectionError("dropped mid-stream")
+        ChatScript(answer=ANSWER, stream_failure=HarborChatConnectionError("dropped mid-stream"))
     )
     service, _, _ = await _service(chat, usage=usage)
 
@@ -196,7 +220,7 @@ async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -
         "Who has Go experience?",
         tenant_id=TENANT,
         principal_id=READER,
-        options=ChatExecutionOptions(session_id="ses_a", user_id=READER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id="ses_a", user_id=READER),
     )
     with pytest.raises(ChatModelUnavailableError):
         async for _ in events:
@@ -212,9 +236,9 @@ async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -
 
 @pytest.mark.asyncio
 async def test_an_empty_answer_still_records_what_its_model_calls_cost() -> None:
-    """Account for model calls even when their output was empty."""
+    """An empty answer still records usage for the scope check and the answer call."""
     usage = FakeUsageRepository()
-    service, _, _ = await _service(FakeChatFacade(answer=""), usage=usage)
+    service, _, _ = await _service(FakeChatFacade(ChatScript(answer="")), usage=usage)
 
     with pytest.raises(ChatModelUnavailableError):
         await _ask(service, "ses_a")

@@ -13,17 +13,26 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborImmutableFieldError,
+    HarborPreconditionFailedError,
+)
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.connection import Connection, ConnectionPutOutcome, ConnectionStatus
+from harborrag_core.domain.connection import (
+    KEPT_SOURCE_TYPE_REFUSAL,
+    Connection,
+    ConnectionPutOutcome,
+    ConnectionStatus,
+)
 from harborrag_core.domain.connection_paging import (
     connection_sort_key,
     decode_connection_cursor,
     encode_connection_cursor,
 )
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
-from harborrag_core.domain.job import Job, JobStatus
+from harborrag_core.domain.job import Job, JobStatus, would_reopen
 from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.domain.project import Project
@@ -39,6 +48,22 @@ def _in_scope(tenant_id: str, tenant_ids: frozenset[str] | None) -> bool:
     return tenant_ids is None or tenant_id in tenant_ids
 
 
+def _is_live(connection: Connection) -> bool:
+    """Whether reads show the connection; one deleted without purge is hidden."""
+    return connection.status != "deleted"
+
+
+def _live_copy(connection: Connection | None) -> Connection | None:
+    """Return a copy of ``connection`` for a read, or None when it is missing or deleted."""
+    return deepcopy(connection) if connection is not None and _is_live(connection) else None
+
+
+def _refuse_source_type_change(stored: Connection, connection: Connection) -> None:
+    """Refuse to revive a deleted connection as another source type, as SQL does."""
+    if stored.source_type != connection.source_type:
+        raise HarborImmutableFieldError(KEPT_SOURCE_TYPE_REFUSAL, field="source_type")
+
+
 @dataclass(slots=True)
 class FakeProjectRepository:
     """Dict-backed ProjectRepositoryPort for tests and local composition."""
@@ -49,6 +74,10 @@ class FakeProjectRepository:
         """Projects visible to ``tenant_ids`` (None: unrestricted), in insertion order."""
         return [p for p in self.projects.values() if _in_scope(p.tenant_id, tenant_ids)]
 
+    async def has_any(self) -> bool:
+        """Whether any project is stored."""
+        return bool(self.projects)
+
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """Project by id within ``tenant_ids``, or None."""
         project = self.projects.get(project_id)
@@ -58,6 +87,8 @@ class FakeProjectRepository:
 
     async def create(self, project: Project) -> Project:
         """Store a new project at version 1."""
+        if project.id in self.projects:
+            raise HarborConflictError(f"project {project.id!r} already exists")
         project.version = 1
         self.projects[project.id] = project
         return project
@@ -67,7 +98,9 @@ class FakeProjectRepository:
         stored = self.projects.get(project.id)
         if expected_version is not None and (stored is None or stored.version != expected_version):
             raise HarborPreconditionFailedError("project version does not match")
-        project.version = (stored.version if stored else 0) + 1
+        if stored is None:
+            raise HarborConflictError(f"project {project.id!r} no longer exists")
+        project.version = stored.version + 1
         self.projects[project.id] = project
         return project
 
@@ -82,17 +115,21 @@ class FakeProjectRepository:
 class FakeConnectionRepository:
     """Dict-backed ConnectionRepositoryPort mirroring the SQL adapter's rules.
 
-    Args:
-        connections: Stored connections by internal id.
+    A connection with status ``deleted`` stays stored but is hidden from every read
+    except a list of that status, and ``put`` revives it. ``put`` never writes over a
+    ``deleting`` connection, as SQL's status-guarded swap refuses to.
+
+    Attributes:
+        connections: Stored connections by internal id, deleted ones included.
         active_schedules: ``(tenant_id, project_id, connection_id)`` of each connection
-            with a schedule that is not paused; stands in for the schedules table.
+            with a schedule that is not paused, standing in for the schedules table.
     """
 
     connections: dict[str, Connection] = field(default_factory=dict)
     active_schedules: set[tuple[str, str, str]] = field(default_factory=set)
 
     def _find(self, tenant_id: str, project_id: str, connection_id: str) -> Connection | None:
-        """Return the stored connection with this public identity, if any."""
+        """Return the stored connection with this public identity, deleted or not."""
         return next(
             (
                 c
@@ -103,16 +140,9 @@ class FakeConnectionRepository:
             None,
         )
 
-    async def get(
-        self, *, tenant_id: str, project_id: str, connection_id: str
-    ) -> Connection | None:
-        """Connection by public identity, as a copy."""
-        found = self._find(tenant_id, project_id, connection_id)
-        return deepcopy(found) if found else None
-
-    async def get_by_source_key(self, *, tenant_id: str, source_key: str) -> Connection | None:
-        """Connection by ``source_key``, as a copy."""
-        found = next(
+    def _find_by_source_key(self, tenant_id: str, source_key: str) -> Connection | None:
+        """Return the stored connection holding ``source_key``, deleted or not."""
+        return next(
             (
                 c
                 for c in self.connections.values()
@@ -120,7 +150,16 @@ class FakeConnectionRepository:
             ),
             None,
         )
-        return deepcopy(found) if found else None
+
+    async def get(
+        self, *, tenant_id: str, project_id: str, connection_id: str
+    ) -> Connection | None:
+        """Connection by public identity, as a copy."""
+        return _live_copy(self._find(tenant_id, project_id, connection_id))
+
+    async def get_by_source_key(self, *, tenant_id: str, source_key: str) -> Connection | None:
+        """Connection by ``source_key``, as a copy."""
+        return _live_copy(self._find_by_source_key(tenant_id, source_key))
 
     async def get_by_id(
         self, connection_pk: str, *, tenant_ids: frozenset[str] | None
@@ -129,7 +168,7 @@ class FakeConnectionRepository:
         found = self.connections.get(connection_pk)
         if found is None or not _in_scope(found.tenant_id, tenant_ids):
             return None
-        return deepcopy(found)
+        return _live_copy(found)
 
     async def list(  # noqa: PLR0913 - mirrors the port's filters
         self,
@@ -151,7 +190,7 @@ class FakeConnectionRepository:
                 if _in_scope(c.tenant_id, tenant_ids)
                 and (project_id is None or c.project_id == project_id)
                 and (source_type is None or c.source_type == source_type)
-                and (status is None or c.status == status)
+                and (_is_live(c) if status is None else c.status == status)
                 and (scheduled is None or self._scheduled(c) == scheduled)
                 and (after is None or connection_sort_key(c) > after)
             ),
@@ -175,14 +214,15 @@ class FakeConnectionRepository:
         expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
-        """Create or overwrite with the SQL adapter's precondition semantics."""
+        """Create, revive or overwrite with the SQL adapter's precondition semantics."""
         stored = self._find(connection.tenant_id, connection.project_id, connection.connection_id)
-        if stored is None:
+        if stored is None or not _is_live(stored):
             if expected_version is not None or expected_status is not None:
                 raise HarborPreconditionFailedError("connection does not exist")
-            if await self.get_by_source_key(
-                tenant_id=connection.tenant_id, source_key=connection.source_key
-            ):
+            if stored is not None:
+                _refuse_source_type_change(stored, connection)
+                return self._overwrite(stored, connection), "created"
+            if self._find_by_source_key(connection.tenant_id, connection.source_key):
                 raise HarborConflictError("source_key is already used in this tenant")
             created = deepcopy(replace(connection, version=1))
             self.connections[created.id] = created
@@ -191,11 +231,17 @@ class FakeConnectionRepository:
             raise HarborPreconditionFailedError("connection already exists")
         if expected_version is not None and expected_version != stored.version:
             raise HarborPreconditionFailedError("connection version does not match")
-        if expected_status is not None:
-            if stored.status != expected_status or stored.id != connection.id:
-                raise HarborPreconditionFailedError("connection changed during the write")
-            if connection.status == expected_status:
-                connection = replace(connection, status_detail=stored.status_detail)
+        if stored.status == "deleting" or (
+            expected_status is not None
+            and (stored.status, stored.id) != (expected_status, connection.id)
+        ):
+            raise HarborPreconditionFailedError("connection changed during the write")
+        if expected_status is not None and connection.status == expected_status:
+            connection = replace(connection, status_detail=stored.status_detail)
+        return self._overwrite(stored, connection), "overwritten"
+
+    def _overwrite(self, stored: Connection, connection: Connection) -> Connection:
+        """Store ``connection`` over ``stored``, keeping its identity and creation stamps."""
         updated = deepcopy(
             replace(
                 connection,
@@ -207,7 +253,7 @@ class FakeConnectionRepository:
             )
         )
         self.connections[stored.id] = updated
-        return deepcopy(updated), "overwritten"
+        return deepcopy(updated)
 
     async def set_status(
         self,
@@ -228,10 +274,17 @@ class FakeConnectionRepository:
                 return True
         return False
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Drop the connection if present."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Drop the connection if present and, with ``only_from``, in one of those statuses."""
         found = self._find(tenant_id, project_id, connection_id)
-        if found is not None:
+        if found is not None and (only_from is None or found.status in only_from):
             del self.connections[found.id]
 
 
@@ -256,6 +309,11 @@ class FakeConnectionRevisionRepository:
             for (tenant, _), snapshot in self.revisions.items()
             if tenant == tenant_id and snapshot.source_key == source_key
         ]
+
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Drop the snapshots of one connection."""
+        for snapshot in await self.list_for_source(tenant_id=tenant_id, source_key=source_key):
+            del self.revisions[(tenant_id, snapshot.fingerprint)]
 
 
 @dataclass(slots=True)
@@ -288,7 +346,10 @@ class FakeJobRepository:
         return job
 
     async def save(self, job: Job) -> Job:
-        """Insert or overwrite a job."""
+        """Insert or overwrite a job, but never set a finished one back."""
+        stored = self.jobs.get(job.id)
+        if stored is not None and would_reopen(stored=stored.status, saved=job.status):
+            return stored
         self.jobs[job.id] = job
         return job
 
@@ -325,9 +386,11 @@ class FakeActivityRepository:
     async def list(
         self, limit: int = 50, *, tenant_ids: frozenset[str] | None
     ) -> list[ActivityEntry]:
-        """Newest entries within ``tenant_ids`` first."""
-        # Order by created_at timestamp to match SQL-backed repos and
-        # avoid surprises when tests seed out-of-order timestamps.
+        """Newest entries within ``tenant_ids`` first.
+
+        Sorts by ``created_at``, as the SQL repository does, so entries seeded out of
+        order still come back newest first.
+        """
         scoped = [e for e in self.entries if _in_scope(e.tenant_id, tenant_ids)]
         return sorted(scoped, key=lambda e: e.created_at, reverse=True)[:limit]
 
@@ -342,17 +405,24 @@ class FakePendingEffectRepository:
         """Record a failed side effect for later retry."""
         self.effects[effect.id] = effect
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain.
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Oldest-first pending effects after ``after``, for the recovery drain.
 
         Sorted by (created_at, id) rather than insertion/dict order to match
         SqlPendingEffectRepository.list_pending -- otherwise a test seeding
         effects out of timestamp order could pass here while the real drain
         would process them in a different sequence.
         """
-        return sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))[
-            :limit
-        ]
+        ordered = sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))
+        if after is not None:
+            ordered = [
+                effect
+                for effect in ordered
+                if (effect.created_at, effect.id) > (after.created_at, after.id)
+            ]
+        return ordered[:limit]
 
     async def complete(self, effect_id: str) -> None:
         """Drop the effect once its retry has succeeded; a no-op if already gone."""

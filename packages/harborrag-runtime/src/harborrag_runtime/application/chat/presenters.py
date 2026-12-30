@@ -24,7 +24,8 @@ def citation_data(result: RetrievalResult) -> dict[str, object]:
     if section:
         citation["section_path"] = section
     locator = metadata.get("citation_locator")
-    location = _citation_location(locator) or citation_uri(locator)
+    uri = locator.get("uri") if isinstance(locator, dict) else None
+    location = _citation_location(locator) or safe_citation_uri(uri)
     if location is not None:
         citation["location"] = location
     return citation
@@ -75,11 +76,6 @@ def _citation_location(value: object) -> str | None:
         ):
             return f"{label} {start}" if start == end else f"{label}s {start}–{end}"
     return None
-
-
-def citation_uri(value: object) -> str | None:
-    """Return the source page a citation locator names, or None when it is not safe to show."""
-    return safe_citation_uri(value.get("uri")) if isinstance(value, dict) else None
 
 
 def cited_results(

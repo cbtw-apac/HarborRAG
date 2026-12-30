@@ -521,7 +521,7 @@
     {
       "type": "stat",
       "title": "Stale schedules",
-      "description": "Unpaused schedules with no completed run in 26 hours: the Sync missed or stale alert.",
+      "description": "Unpaused schedules that missed their own period: the Sync missed or stale alert. Schedules that run less than weekly are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -532,7 +532,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "count((sum by (schedule_id) (increase(harborrag_temporal_scheduled_runs_total{outcome=~\"completed|partial\"}[26h])) == 0) and on (schedule_id) (harborrag_temporal_schedule_paused == 0)) or vector(0)",
+          "expr": "count(harborrag:schedule:stale) or vector(0)",
           "refId": "A",
           "legendFormat": "__auto",
           "exemplar": false,

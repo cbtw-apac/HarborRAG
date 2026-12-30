@@ -76,12 +76,12 @@ discovered -> admitted -> artifacts written -> projections verified -> active
 ## Retrieval path
 
 Retrieval does not run through Temporal. A request comes from the Python SDK, an MCP tool,
-or chat over HTTP or `harborrag chat`; neither the HTTP API nor the CLI has a retrieval
-command or route of its own. Every request follows the same direct path:
+`POST /v1/search`, or chat over HTTP or `harborrag chat`; the CLI has no search command of
+its own. Every request follows the same direct path:
 
 1. The entry point builds the query and the required access context.
-2. Under the default `source_acl` access mode, canonical document permissions produce an
-   allowlist that constrains vector ranking.
+2. The caller's access scope, the projects and sources its grants reach, filters the
+   candidates before vector ranking.
 3. The retrieval engine queries Qdrant in the dense, sparse or hybrid lane.
 4. Each candidate's `document_version_id` is checked against the active-version state in
    PostgreSQL.
@@ -97,12 +97,12 @@ The MCP `fetch_evidence` and `get_document_context` tools read both text and doc
 references from the immutable chunk artifacts. They recheck publication and permissions
 after resolving the references.
 
-Custom `TopologySearchPort` adapters must implement `readable_document_ids` for parent
-IDs. Apply the same tenant and access checks as `authorized_document_ids`, including
-retired documents for ID visibility only. Content release still requires an active version.
-An optional `DocumentIdentityLookup` on the snapshot reader resolves parents within the
-same tenant, connector and connection. If a lookup fails, the reader withholds unresolved
-IDs and keeps the available citation fields.
+The engine shows a parent ID only when the caller's grants cover the parent, which it checks
+with `AccessService.documents_in_scope`. A retired parent counts for ID visibility only:
+content release still requires an active version. An optional `DocumentIdentityLookup` on the
+snapshot reader resolves parents within the same tenant, connector and connection. If a
+lookup or the access check fails, the reader withholds the parent IDs it could not confirm
+and keeps the available citation fields.
 
 The central visibility check is:
 
@@ -115,10 +115,10 @@ It protects readers during reindex, republish, delayed cleanup and partial provi
 ## Graph scope
 
 The structural graph is deterministic. It holds document structure, containment, chunk
-relationships, and relationships a source declares explicitly. Graph tools walk those edges.
-`vector_search` accepts `observe_graph`, but it adds nothing in this release; see
-[`observe_graph` returns an empty
-observation](../../users/detailed-guides/mcp-server/README.md#observe_graph-returns-an-empty-observation).
+relationships, and relationships a source declares explicitly. Graph tools walk those edges,
+but the MCP server does not offer them in this release, and `vector_search` refuses graph
+options; see
+[Graph options are refused](../../users/detailed-guides/mcp-server/README.md#graph-options-are-refused).
 
 Semantic topology enrichment is opt-in per tenant and per source scope. It asks an LLM to
 extract entities and typed facts within a closed ontology, keeps the exact evidence for every
@@ -136,11 +136,12 @@ changes the authority model above.
   request sets `rerank=True`; the MCP `vector_search` tool does not. See [Rerank chat
   retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
-- Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
-  tool that imports them (the runtime function `import_permissions` in
-  `harborrag_runtime/topology/security_operations.py` has no operator entry point); a tenant
-  whose corpus is deliberately shared uses `tenant_shared` instead. See
-  [Shared corpus access](../../users/detailed-guides/mcp-server/server-operations.md#shared-corpus-access).
+- Connectors do not synchronize permission snapshots, and no command, route or tool imports
+  them (the runtime function `import_permissions` in
+  `harborrag_runtime/topology/security_operations.py` has no operator entry point). Searches
+  do not read those snapshots: the caller's grants decide what they return. A group that
+  should read a whole tenant gets a reader grant on the tenant. See
+  [Administer access](../../users/access-administration.md).
 - Cleanup and relationship repair can be eventually consistent after a safe publication.
 - Production identity, TLS, network isolation, secret delivery, backups, observability and
   capacity policy remain deployment responsibilities; see

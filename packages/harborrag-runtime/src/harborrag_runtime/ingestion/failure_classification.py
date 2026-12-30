@@ -7,6 +7,7 @@ from sqlalchemy.exc import TimeoutError as ConnectionPoolTimeoutError
 
 from harborrag_adapters.connectors.policies.network import BlockedDestinationError
 from harborrag_adapters.repositories.errors import (
+    HarborStorageAuthorizationError,
     HarborStorageConnectionError,
     HarborStorageRateLimitError,
     HarborStorageTimeoutError,
@@ -52,7 +53,8 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
 
     A connector request to a private address the operator has not allowed is
     ``destination_blocked`` and is not retried. A request a store rejects, such as a
-    Qdrant or S3 400, is ``storage_request_rejected`` and is not retried either.
+    Qdrant or S3 400, is ``storage_request_rejected``. Both rejected requests and
+    refused storage credentials are permanent configuration failures.
     """
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
@@ -82,6 +84,12 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
                 FailureCategory.INVALID_CONFIGURATION,
                 False,
                 DESTINATION_BLOCKED,
+            ),
+            (
+                HarborStorageAuthorizationError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "storage_authorization_failed",
             ),
             (
                 HarborStorageValidationError,

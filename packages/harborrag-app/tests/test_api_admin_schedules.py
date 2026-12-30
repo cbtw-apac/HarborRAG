@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from app_test_schedules import FakeScheduleService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
+from httpx import Response
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -65,24 +66,25 @@ _BODIES: dict[tuple[str, str], dict[str, Any]] = {
 
 @pytest.fixture
 def schedules() -> FakeScheduleService:
+    """The schedule service double that records each call."""
     return FakeScheduleService()
 
 
-def _app_settings() -> ApiSettings:
-    return ApiSettings(auth_mode="hmac", auth_secret=_SECRET, http_rate_default=1000)
-
-
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService, access: AccessFixture
+) -> Iterator[TestClient]:
+    """An ingestor's client of an app whose schedule service is ``schedules``."""
     service = MockAppService()
     service.schedule_service = schedules
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(_app_settings())) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+    settings = ApiSettings(http_rate_default=1000)
+    with TestClient(create_fastapi_app(settings)) as test_client:
+        test_client.headers.update(access.headers("acme.ingestor"))
         yield test_client
 
 
-def _error(response: Any) -> tuple[int, str]:
+def _error(response: Response) -> tuple[int, str]:
     return response.status_code, response.json()["error"]["code"]
 
 
@@ -99,13 +101,18 @@ def _path_of(schedule_id: str) -> str:
 
 @pytest.mark.parametrize(("method", "path"), _ROUTES)
 def test_a_reader_is_refused_before_the_service(
-    client: TestClient, schedules: FakeScheduleService, method: str, path: str
+    client: TestClient,
+    schedules: FakeScheduleService,
+    method: str,
+    path: str,
+    access: AccessFixture,
 ) -> None:
+    """A reader's key gets 403 on every schedule route, before the service is called."""
     response = client.request(
         method,
         path,
         json=_BODIES.get((method, path)),
-        headers={"Authorization": f"Bearer {_token('reader', ['acme'])}"},
+        headers=access.headers("acme.reader"),
     )
 
     assert _error(response) == (403, "forbidden")
@@ -115,6 +122,7 @@ def test_a_reader_is_refused_before_the_service(
 def test_listing_passes_the_filters_and_the_page(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
+    """The list route passes every filter, the limit and the cursor to the service."""
     _create(client)
 
     response = client.get(
@@ -149,31 +157,6 @@ def test_listing_passes_the_filters_and_the_page(
     }
 
 
-def test_list_returns_and_accepts_next_cursor(
-    client: TestClient, schedules: FakeScheduleService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first = _create(client)
-    second = _create(client, source_id="second")
-
-    async def page(tenant_id: str, query: ScheduleQuery) -> dict[str, Any]:
-        assert tenant_id == "acme"
-        assert query.limit == 1
-        return (
-            {"items": [first], "next_cursor": "next-page"}
-            if query.cursor is None
-            else {"items": [second], "next_cursor": None}
-        )
-
-    monkeypatch.setattr(schedules, "page", page)
-    response = client.get(_LIST, params={"limit": 1})
-    assert response.status_code == 200
-    assert response.json()["next_cursor"] == "next-page"
-    following = client.get(_LIST, params={"limit": 1, "cursor": response.json()["next_cursor"]})
-    assert following.status_code == 200
-    assert following.json()["items"][0]["schedule_id"] == second["schedule_id"]
-    assert following.json()["next_cursor"] is None
-
-
 @pytest.mark.parametrize(
     "params",
     [
@@ -185,6 +168,7 @@ def test_list_returns_and_accepts_next_cursor(
 def test_a_connection_ref_that_does_not_fit_is_refused(
     client: TestClient, schedules: FakeScheduleService, params: dict[str, str]
 ) -> None:
+    """A malformed or mismatched ``connection_ref`` fails on that field."""
     response = client.get(_LIST, params=params)
 
     assert _error(response) == (422, "validation_error")
@@ -267,6 +251,13 @@ def test_create_names_the_field_of_an_invalid_body(
     assert field in {item["field"] for item in response.json()["error"]["details"]}
 
 
+def test_a_tenant_the_key_check_refuses_stays_422_on_create(client: TestClient) -> None:
+    """Mutant killed: a 400 for every validation error, the key check's own included."""
+    response = client.post(_LIST, json=_SOURCE_BODY, headers={"X-Tenant-Id": "*"})
+
+    assert _error(response) == (422, "validation_error")
+
+
 def test_create_for_an_unknown_source_is_404(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
@@ -291,6 +282,31 @@ def test_list_filters_by_source_project_and_enabled(client: TestClient) -> None:
     assert listed(project_id="other") == [paused["schedule_id"]]
     assert listed(enabled="false") == [paused["schedule_id"]]
     assert listed(enabled="true") == [active["schedule_id"]]
+
+
+def test_list_returns_and_accepts_next_cursor(
+    client: TestClient, schedules: FakeScheduleService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _create(client)
+    second = _create(client, source_id="second")
+
+    async def page(tenant_id: str, query: ScheduleQuery) -> dict[str, Any]:
+        assert tenant_id == "acme"
+        assert query.limit == 1
+        return (
+            {"items": [first], "next_cursor": "next-page"}
+            if query.cursor is None
+            else {"items": [second], "next_cursor": None}
+        )
+
+    monkeypatch.setattr(schedules, "page", page)
+    response = client.get(_LIST, params={"limit": 1})
+    assert response.status_code == 200
+    assert response.json()["next_cursor"] == "next-page"
+    following = client.get(_LIST, params={"limit": 1, "cursor": response.json()["next_cursor"]})
+    assert following.status_code == 200
+    assert following.json()["items"][0]["schedule_id"] == second["schedule_id"]
+    assert following.json()["next_cursor"] is None
 
 
 def test_list_refuses_enabled_that_contradicts_state(client: TestClient) -> None:
@@ -399,6 +415,7 @@ def test_a_service_error_keeps_its_status_and_code(
     route: tuple[str, str],
     expected: tuple[int, str],
 ) -> None:
+    """Each schedule service error keeps its status, code and details."""
     schedules.error = error
     method, path = route
 
@@ -409,6 +426,7 @@ def test_a_service_error_keeps_its_status_and_code(
 
 
 def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None:
+    """A DELETE answers 204 with no body, and the schedule then reads as 404."""
     _create(client)
 
     deleted = client.delete(_PATH)
@@ -418,8 +436,9 @@ def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None
 
 
 def test_pause_records_the_reason_and_resume_clears_the_pause(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
+    """A pause records its reason and author; a resume clears the pause."""
     _create(client)
 
     paused = client.post(f"{_PATH}/pause", json={"reason": "Jira maintenance window"})
@@ -428,13 +447,16 @@ def test_pause_records_the_reason_and_resume_clears_the_pause(
     assert paused.status_code == 200
     assert paused.json()["state"] == "paused"
     assert paused.json()["paused"]["reason"] == "Jira maintenance window"
-    assert paused.json()["paused"]["by"] == "u_alex"
+    assert paused.json()["paused"]["by"] == access.principal_id("acme.ingestor")
     assert (resumed.status_code, resumed.json()["state"], resumed.json()["paused"]) == (
         200,
         "active",
         None,
     )
-    assert schedules.calls[-1].arguments == {"key": _KEY, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "actor": access.principal_id("acme.ingestor"),
+    }
     assert (paused.headers["ETag"], resumed.headers["ETag"]) == ('W/"rev-2"', 'W/"rev-3"')
 
 
@@ -465,18 +487,24 @@ def test_the_etag_of_a_pause_lets_the_next_patch_through(client: TestClient) -> 
 
 
 def test_pause_without_a_body_passes_no_reason(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
+    """A pause with no body passes no reason to the service."""
     _create(client)
 
     response = client.post(f"{_PATH}/pause")
 
     assert response.status_code == 200
     assert response.json()["state"] == "paused"
-    assert schedules.calls[-1].arguments == {"key": _KEY, "reason": None, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "reason": None,
+        "actor": access.principal_id("acme.ingestor"),
+    }
 
 
 def test_trigger_answers_202_with_the_run_acting_as_the_schedule(client: TestClient) -> None:
+    """A trigger answers 202 with the run's ``Location``, started by the schedule."""
     _create(client)
 
     response = client.post(f"{_PATH}/trigger")
@@ -496,7 +524,7 @@ def test_a_missing_token_is_401_on_every_route(
     service = MockAppService()
     service.schedule_service = schedules
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(_app_settings())) as anonymous:
+    with TestClient(create_fastapi_app(ApiSettings(http_rate_default=1000))) as anonymous:
         response = anonymous.request(method, path, json=_BODIES.get((method, path)))
 
     assert _error(response) == (401, "unauthenticated")
@@ -549,6 +577,7 @@ class _SlotWorker:
 def test_the_slot_worker_restarts_only_after_a_failure(
     monkeypatch: pytest.MonkeyPatch, outcomes: tuple[BaseException | None, ...], starts: int
 ) -> None:
+    """The slot worker restarts after a failure, and stops on a return or a missing SDK."""
     monkeypatch.setattr(api_app, "_SCHEDULE_SLOT_RESTART_INTERVAL_SECONDS", 0)
     worker = _SlotWorker(*outcomes)
 

@@ -21,6 +21,7 @@ from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.ports.usage import ModelUsageRecord
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.memory.messages import AnswerReader
 
 from .preparation import ChatTurnResources
 
@@ -63,8 +64,24 @@ class ScopeCheck:
     refusal: str | None = None
 
 
-async def scope_history(resources: ChatTurnResources, access: MemoryAccess) -> ScopeHistory:
-    """Return the session's last exchanges for the scope check; none for a one-off."""
+async def scope_history(
+    resources: ChatTurnResources, access: MemoryAccess, *, reader: AnswerReader
+) -> ScopeHistory:
+    """Return the session's last exchanges for the scope check; none for a one-off.
+
+    The read is the scope check's own, and a store failure propagates, so the check fails
+    closed. An answer withheld from ``reader`` is sent as ``""``. Its question is sent as
+    stored.
+
+    Args:
+        resources: The turn's ports.
+        access: The caller's own conversation key, with its session.
+        reader: The caller asking now, as a reader of stored answers.
+
+    Returns:
+        One ``user`` and ``assistant`` pair per exchange, oldest first, each side cut to
+        ``SCOPE_HISTORY_MAX_CHARS``.
+    """
     if access.session_id is None:
         return []
     turns = await resources.memory.recent(
@@ -76,10 +93,13 @@ async def scope_history(resources: ChatTurnResources, access: MemoryAccess) -> S
         ),
         limit=SCOPE_HISTORY_EXCHANGES,
     )
+    withheld = await reader.withheld(turns)
     return [
         {
             "user": turn.user_content[:SCOPE_HISTORY_MAX_CHARS],
-            "assistant": turn.assistant_content[:SCOPE_HISTORY_MAX_CHARS],
+            "assistant": ""
+            if turn in withheld
+            else turn.assistant_content[:SCOPE_HISTORY_MAX_CHARS],
         }
         for turn in turns
     ]
@@ -93,14 +113,16 @@ async def check_query_scope(  # noqa: PLR0913 - the check's inputs, then the cal
     history: ScopeHistory,
     model: str | None,
     trace_id: str | None = None,
+    key_id: str | None = None,
 ) -> ScopeCheck:
     """Ask the model whether a request is about indexed knowledge or the conversation.
 
     Makes the model call and nothing else that can fail before it, so a caller can treat
     the call as started once this is awaited. The call asks for at most
     ``SCOPE_CHECK_MAX_TOKENS``, because reasoning models can consume a smaller output budget
-    before producing even a one-field decision. Admission is a real model call even when rejected, so its usage is recorded
-    separately; the completion's cost scope remains answer generation, not admission.
+    before producing even a one-field decision. Admission is a real model call even when
+    rejected, so its usage is recorded separately. The completion's cost scope remains
+    answer generation, not admission.
 
     Args:
         resources: The turn's ports.
@@ -109,6 +131,7 @@ async def check_query_scope(  # noqa: PLR0913 - the check's inputs, then the cal
         history: The session's last exchanges, from ``scope_history``.
         model: The logical model; ``None`` is the default.
         trace_id: The request's trace id, put on the model call.
+        key_id: The public ID of the caller's key, put on the model call. Never the key.
 
     Returns:
         The model call, with the refusal text when the request is out of scope.
@@ -129,6 +152,7 @@ async def check_query_scope(  # noqa: PLR0913 - the check's inputs, then the cal
                 tenant_id=access.tenant_id,
                 user_id=access.user_id,
                 conversation_id=access.session_id,
+                key_id=key_id,
             ),
         ),
         prompt=ChatPrompt.QUERY_GATE,

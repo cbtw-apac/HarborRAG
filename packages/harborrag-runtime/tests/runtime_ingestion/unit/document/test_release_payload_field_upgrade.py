@@ -11,8 +11,9 @@ from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import SourceAdmissionDecision
 from harborrag_engine.ingestion import admission
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import (
     ReleaseResources,
     build_control_plane,

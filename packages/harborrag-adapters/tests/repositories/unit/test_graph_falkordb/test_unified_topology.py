@@ -7,14 +7,20 @@ import pytest
 from harborrag_adapters.repositories.graph.falkordb.unified_topology_builder import (
     UnifiedTopologyBuilder,
 )
-from harborrag_core.topology import EvidenceSpan
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS, SourceLabels
+from harborrag_core.topology import DocumentTopologyBuild, EvidenceSpan
 
 from .fakes import FakeFalkorDBClient
-from .test_topology import CONTEXT, repository, result
+from .test_topology import CONTEXT, LABELS, repository, result
 from .test_typed_topology import typed_build
 
+pytestmark = pytest.mark.unit
 
-def unified_build(*, repeated_support: bool = False):
+OTHER_LABELS = SourceLabels("tenant-1", "prj_other", "src_other")
+
+
+def unified_build(*, repeated_support: bool = False) -> DocumentTopologyBuild:
+    """Return the typed build as semantic-v6, with a second mention and claim if asked."""
     value = typed_build()
     mentions = tuple(
         mention.model_copy(
@@ -50,8 +56,9 @@ def unified_build(*, repeated_support: bool = False):
     )
 
 
-def readback(value):
-    rows = UnifiedTopologyBuilder().build(value, "tenant-1")
+def readback(value, labels=LABELS):
+    """Return the builder's rows and what the store reads back after writing them."""
+    rows = UnifiedTopologyBuilder().build(value, "tenant-1", labels=labels)
     chunk_fields = ("chunk_id", "name", "description")
     chunks = [{key: row[key] for key in chunk_fields} for row in rows.chunks]
     entities = [{"properties": deepcopy(row)} for row in rows.entities]
@@ -80,6 +87,7 @@ def readback(value):
 
 
 def test_builder_enriches_structural_chunks_and_describes_entities():
+    """Chunks take the generated description and each entity gets one described view."""
     rows, *_ = readback(unified_build())
     assert rows.chunks[0]["description"] == "Service dependency"
     assert {row["description"] for row in rows.entities} == {
@@ -92,6 +100,7 @@ def test_builder_enriches_structural_chunks_and_describes_entities():
 
 
 def test_builder_collapses_repeated_mentions_and_assertions_without_losing_support():
+    """Repeated mentions and claims become one edge each, with their support counted."""
     rows, *_ = readback(unified_build(repeated_support=True))
     assert len(rows.edges) == 3
     mentions = [row for row in rows.edges if row["relation_type"] == "MENTIONS"]
@@ -108,6 +117,7 @@ def test_builder_collapses_repeated_mentions_and_assertions_without_losing_suppo
 
 
 def test_builder_reports_conflicting_claims_without_inventing_qualifier_combinations():
+    """Opposite claims for one pair are counted as a conflict on the single edge."""
     value = unified_build()
     original = value.assertions[0]
     conflicting = original.model_copy(
@@ -125,7 +135,9 @@ def test_builder_reports_conflicting_claims_without_inventing_qualifier_combinat
         }
     )
     rows = UnifiedTopologyBuilder().build(
-        value.model_copy(update={"assertions": (*value.assertions, conflicting)}), "tenant-1"
+        value.model_copy(update={"assertions": (*value.assertions, conflicting)}),
+        "tenant-1",
+        labels=LABELS,
     )
     relation = next(row for row in rows.edges if row["relation_type"] == "RELATES")
 
@@ -138,11 +150,12 @@ def test_builder_reports_conflicting_claims_without_inventing_qualifier_combinat
 
 @pytest.mark.asyncio
 async def test_projection_writes_real_chunks_and_verifies_exact_consolidated_graph():
+    """The write enriches real chunks, and verify accepts exactly what was written."""
     value = unified_build(repeated_support=True)
     rows, chunks, entities, edges = readback(value)
     client = FakeFalkorDBClient()
     graph = repository(client)
-    await graph.write(value, context=CONTEXT)
+    await graph.write(value, labels=LABELS, context=CONTEXT)
     assert "record_key IS NOT NULL" in client.write_calls[0][0]
     chunk_statement, chunk_parameters = client.write_calls[1]
     assert "MATCH (chunk:KnowledgeNode:Chunk" in chunk_statement
@@ -166,22 +179,61 @@ async def test_projection_writes_real_chunks_and_verifies_exact_consolidated_gra
     assert sum("[r:MENTIONS" in statement for statement in statements) == 1
     assert sum("[r:RELATES" in statement for statement in statements) == 1
     client.read_results = [result(chunks), result([]), result(entities), result(edges)]
-    assert await graph.verify(value, context=CONTEXT)
+    assert await graph.verify(value, labels=LABELS, context=CONTEXT)
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_topology_rows_carry_labels_and_verify_compares_them():
+    """Entity rows and edge properties carry the labels, and verify checks them.
+
+    Kills the mutant that adds the labels in ``write`` only: verify would then compare
+    labelled rows with unlabelled ones, and every topology build would fail.
+    """
+    value = unified_build(repeated_support=True)
+    _, chunks, entities, edges = readback(value)
+    client = FakeFalkorDBClient()
+    graph = repository(client)
+
+    await graph.write(value, labels=LABELS, context=CONTEXT)
+
+    entity_rows = [
+        row
+        for statement, parameters in client.write_calls
+        if "TopologyRecord:Entity" in statement and "UNWIND" in statement
+        for row in parameters.get("rows", ())
+        if "properties" not in row
+    ]
+    edge_properties = [
+        row["properties"]
+        for _, parameters in client.write_calls
+        for row in parameters.get("rows", ())
+        if "properties" in row
+    ]
+    assert entity_rows and edge_properties
+    for row in (*entity_rows, *edge_properties):
+        assert {key: row[key] for key in LABEL_PAYLOAD_KEYS} == LABELS.payload()
+    client.read_results = [result(chunks), result([]), result(entities), result(edges)]
+    assert await graph.verify(value, labels=LABELS, context=CONTEXT)
+    client.read_results = [result(chunks), result([]), result(entities), result(edges)]
+    assert not await graph.verify(value, labels=OTHER_LABELS, context=CONTEXT)
 
 
 @pytest.mark.asyncio
 async def test_projection_detects_missing_description_and_parallel_edge_corruption():
+    """Verify fails on a chunk without description and on a duplicated edge."""
     value = unified_build()
     _, chunks, entities, edges = readback(value)
     chunks[0]["description"] = None
     edges.append(deepcopy(edges[0]))
     client = FakeFalkorDBClient()
     client.read_results = [result(chunks), result([]), result(entities), result(edges)]
-    assert not await repository(client).verify(value, context=CONTEXT)
+    assert not await repository(client).verify(value, labels=LABELS, context=CONTEXT)
 
 
 @pytest.mark.asyncio
 async def test_projection_detects_ambiguous_or_missing_leaf_structure_description():
+    """Verify fails when a table structure has two children instead of one."""
     value = unified_build()
     _, chunks, entities, edges = readback(value)
     structures = [
@@ -200,4 +252,4 @@ async def test_projection_detects_ambiguous_or_missing_leaf_structure_descriptio
         result(entities),
         result(edges),
     ]
-    assert not await repository(client).verify(value, context=CONTEXT)
+    assert not await repository(client).verify(value, labels=LABELS, context=CONTEXT)

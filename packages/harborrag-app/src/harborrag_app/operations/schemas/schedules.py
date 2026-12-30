@@ -11,7 +11,12 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel
+from harborrag_app.operations.schemas.common import (
+    ApiModel,
+    RouteQuery,
+    StorableConnectionRef,
+    StorableId,
+)
 from harborrag_app.operations.schemas.connections import ID_PATTERN
 
 ScheduleOperationName = Literal["start_ingestion"]
@@ -24,9 +29,9 @@ class ScheduleCreateRequest(ApiModel):
     The schedule's ``schedule_id`` is set by the server, derived from the source.
     """
 
-    project_id: str = Field(min_length=1, description="Project the source belongs to")
-    source_id: str = Field(
-        min_length=1, description="Connection in project_id whose ingestion each slot starts"
+    project_id: StorableId = Field(description="Project the source belongs to")
+    source_id: StorableId = Field(
+        description="The connection_id, in project_id, whose ingestion each slot starts"
     )
     cron: str = Field(
         min_length=1,
@@ -97,11 +102,13 @@ class SchedulePauseRequest(ApiModel):
     )
 
 
-class ScheduleListQuery(ApiModel):
+class ScheduleListQuery(RouteQuery):
     """Filters and paging for listing schedules."""
 
-    project_id: str | None = None
-    connection_ref: str | None = Field(None, description="Connection ref: project_id/connection_id")
+    project_id: StorableId | None = None
+    connection_ref: StorableConnectionRef | None = Field(
+        None, description="Connection ref: project_id/connection_id"
+    )
     operation: ScheduleOperationName | None = Field(
         None, description="The operation each slot calls"
     )
@@ -109,7 +116,7 @@ class ScheduleListQuery(ApiModel):
     due_before: AwareDatetime | None = Field(
         None, description="Only schedules whose next_run_at is earlier"
     )
-    source_id: str | None = Field(
+    source_id: StorableId | None = Field(
         None, description="Only schedules of this source; with project_id, one project's source"
     )
     enabled: bool | None = Field(
@@ -150,7 +157,11 @@ class ScheduleSlotOut(BaseModel):
     outcome: Literal["started", "skipped", "queued"]
     reason: (
         Literal[
-            "already_running", "disabled_by_setting", "connection_deleting", "reference_not_found"
+            "already_running",
+            "disabled_by_setting",
+            "connection_deleting",
+            "reference_not_found",
+            "start_failed",
         ]
         | None
     ) = Field(

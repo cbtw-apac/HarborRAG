@@ -19,7 +19,7 @@ if TYPE_CHECKING:
         GraphSubgraphQuery,
         GraphTripletQuery,
     )
-    from harborrag_core.security import AccessContext
+    from harborrag_core.security import AccessContext, AccessScope
     from harborrag_runtime.chat import ChatPrompt
     from harborrag_runtime.sdk import (
         ExecutionMode,
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AccessContext",
+    "AccessScope",
     "ChatPrompt",
     "Document",
     "ExecutionMode",
@@ -72,6 +73,7 @@ __all__ = [
 
 _EXPORT_MODULES = {
     "AccessContext": "harborrag_core.security",
+    "AccessScope": "harborrag_core.security",
     "ChatPrompt": "harborrag_runtime.chat",
     "Document": "harborrag_core",
     "GraphDirection": "harborrag_core.retrieval",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from uuid import uuid4
 
 from bootstrap import (
     dependency_available,
@@ -18,12 +19,14 @@ from harborrag_adapters.repositories.vector.qdrant import (
     QdrantVectorConfig,
     QdrantVectorRepository,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import (
     VectorIndexRecord,
     VectorIndexSpec,
     VectorSearchQuery,
 )
+from harborrag_core.security import AccessScope
 
 
 def _qdrant_url() -> str:
@@ -36,8 +39,9 @@ def _qdrant_url() -> str:
 async def _run() -> tuple[str, str]:
     suffix = probe_suffix()
     collection = env("HARBOR_SMOKE_QDRANT_COLLECTION", "repository_probe")
-    point_id = f"point-{suffix}"
+    point_id = str(uuid4())
     context = StorageOperationContext.system(tenant_id=f"smoke-{suffix}")
+    labels = SourceLabels(str(context.tenant_id), "smoke-project", "smoke-source")
     backend = QdrantVectorRepository(
         QdrantVectorConfig(
             instance_name="smoke",
@@ -52,20 +56,20 @@ async def _run() -> tuple[str, str]:
             VectorIndexSpec(index_name=collection, dimension=3),
             context=context,
         )
-        await backend.upsert(
+        await backend.upsert_records(
             collection,
             [
                 VectorIndexRecord(
                     id=point_id,
                     tenant_id=context.tenant_id,
                     vector=[1.0, 0.0, 0.0],
-                    payload={"smoke_test": True},
+                    payload={"smoke_test": True, **labels.payload()},
                 )
             ],
             context=context,
         )
         try:
-            loaded = await backend.get(collection, [point_id], context=context)
+            loaded = await backend.get_records(collection, [point_id], context=context)
             if [point.id for point in loaded] != [point_id]:
                 raise AssertionError("Qdrant point did not round-trip")
             results = await backend.search(
@@ -74,12 +78,13 @@ async def _run() -> tuple[str, str]:
                     vector=[1.0, 0.0, 0.0],
                     top_k=1,
                 ),
+                access=AccessScope.whole_tenant(context.tenant_id),
                 context=context,
             )
             if not results or results[0].id != point_id:
                 raise AssertionError("Qdrant search did not return the smoke point")
         finally:
-            await backend.delete(collection, [point_id], context=context)
+            await backend.delete_records(collection, [point_id], context=context)
             await backend.delete_index(collection, context=context)
     return collection, point_id
 

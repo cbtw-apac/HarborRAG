@@ -13,6 +13,7 @@ from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
 from harborrag_core.security.citation_links import safe_citation_locator
 
 from .contracts import RetrievalPolicy
+from .errors import model_outage_as_unavailable
 from .payload import optional_text, section_path
 from .validation import required_text, required_text_values
 
@@ -22,7 +23,12 @@ logger = logging.getLogger("harborrag.engine.retrieval.service.result_loader")
 
 
 class EvidenceResultLoader:
-    """Materialize bounded evidence results without adding repository authority."""
+    """Materialize bounded evidence results without adding repository authority.
+
+    Args:
+        embed_client: Client that embeds the query text.
+        policy: Retrieval policy naming the embedding model and its dimensions.
+    """
 
     def __init__(
         self,
@@ -34,18 +40,29 @@ class EvidenceResultLoader:
         self._policy = policy
 
     async def dense_vector(self, query: str) -> tuple[float, ...]:
-        """Embed ``query`` as a non-cacheable query vector."""
-        response = await self._embed.aembed(
-            request=HarborEmbedRequest(
-                inputs=(query,),
-                logical_model=self._policy.embedding_model,
-                dimensions=self._policy.embedding_dimensions,
-                purpose=EmbeddingPurpose.QUERY,
-                normalize=self._policy.normalize_embeddings,
-                cacheable=False,
-                sensitive=True,
-            )
+        """Embed ``query`` as a non-cacheable query vector.
+
+        Args:
+            query: The question to search for.
+
+        Returns:
+            The vector, with the policy's number of dimensions.
+
+        Raises:
+            HarborUnavailableError: The embedding model is down, slow or rate limited, so a
+                later try may succeed.
+        """
+        request = HarborEmbedRequest(
+            inputs=(query,),
+            logical_model=self._policy.embedding_model,
+            dimensions=self._policy.embedding_dimensions,
+            purpose=EmbeddingPurpose.QUERY,
+            normalize=self._policy.normalize_embeddings,
+            cacheable=False,
+            sensitive=True,
         )
+        with model_outage_as_unavailable("embedding"):
+            response = await self._embed.aembed(request=request)
         value = response.embeddings[0].value
         if not isinstance(value, tuple):
             raise ValueError("retrieval requires a float query embedding")
@@ -64,7 +81,7 @@ class EvidenceResultLoader:
 
         async def load(candidate: VectorSearchResult) -> RetrievalResult:
             async with load_limit:
-                return self.result(candidate)
+                return self.result(candidate, storage_hosts=self._policy.object_store_hosts)
 
         loaded = await asyncio.gather(
             *(load(candidate) for candidate in candidates),
@@ -90,14 +107,19 @@ class EvidenceResultLoader:
         return results, failures
 
     @staticmethod
-    def result(candidate: VectorSearchResult) -> RetrievalResult:
+    def result(
+        candidate: VectorSearchResult, *, storage_hosts: frozenset[str] = frozenset()
+    ) -> RetrievalResult:
         """Build a retrieval result from a candidate's payload.
 
         Older evidence payloads predate the provenance fields, so those keys are
         always present, empty when absent, to keep the public metadata shape stable.
+        The citation locator keeps only what ``safe_citation_locator`` lets through, so no
+        signature, credential or object-store link reaches a caller.
 
         Args:
             candidate: Vector search hit whose payload holds the evidence.
+            storage_hosts: Hosts whose links no citation may show.
 
         Returns:
             The evidence text, scores and public metadata.
@@ -113,7 +135,9 @@ class EvidenceResultLoader:
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),
-            "citation_locator": safe_citation_locator(payload.get("citation_locator")),
+            "citation_locator": safe_citation_locator(
+                payload.get("citation_locator"), storage_hosts=storage_hosts
+            ),
             "quality_score": payload.get("quality_score"),
             "raw_score": candidate.raw_score,
             "retrieval_source": "qdrant-authoritative",

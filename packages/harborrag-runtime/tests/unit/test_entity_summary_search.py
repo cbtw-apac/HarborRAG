@@ -26,12 +26,17 @@ from harborrag_runtime.topology.entity_summary_index import (
 PROFILE = ContextualIndexProfile(model="embed", dimension=2, deployment_revision="r1")
 CONTEXT = StorageOperationContext.system("DEFAULT")
 
+pytestmark = pytest.mark.unit
+
 
 class Embed:
+    """An embedding client that returns one fixed vector per input, recording each text."""
+
     def __init__(self):
         self.texts: list[str] = []
 
     async def aembed(self, request):
+        """Record the inputs and embed each as ``(1.0, 0.0)``."""
         self.texts.extend(request.inputs)
         return HarborEmbedResponse(
             embeddings=tuple(
@@ -57,16 +62,20 @@ class Vectors:
         self.specs: list[str] = []
 
     async def index_exists(self, name, *, context):
+        """Return whether the index holds any record map."""
         return name in self.records
 
     async def ensure_index(self, spec, *, context):
+        """Record the spec and create its empty index."""
         self.specs.append(spec.index_name)
         self.records.setdefault(spec.index_name, {})
 
     async def upsert_records(self, index_name, records, *, context):
+        """Store the records by ID."""
         self.records.setdefault(index_name, {}).update({row.id: row for row in records})
 
     async def get_records(self, index_name, ids, *, context):
+        """Return the stored records among ``ids``."""
         return [
             self.records.get(index_name, {})[key]
             for key in ids
@@ -74,22 +83,26 @@ class Vectors:
         ]
 
     async def delete_records(self, index_name, ids, *, context):
+        """Record and remove the records of ``ids``."""
         self.deleted.extend(ids)
         for key in ids:
             self.records.get(index_name, {}).pop(key, None)
 
     async def scan_records(self, index_name, *, limit, cursor, filters=None, context):
+        """Return every record, of the filter's source scopes when one is given."""
         rows = list(self.records.get(index_name, {}).values())
         if filters is not None:
             wanted = {condition.value for condition in filters.must}
             rows = [row for row in rows if row.payload.get("source_scope_id") in wanted]
         return VectorIndexScanPage(records=rows, next_cursor=None)
 
-    async def search(self, query, *, context):
+    async def search(self, query, *, access, context):
+        """Return the canned hits, whatever the query and access."""
         return list(self.hits)
 
 
 def binding(node_key: str, chunks=("chunk-1",)) -> SummaryBinding:
+    """Return the accepted summary binding of ``node_key`` over ``chunks``."""
     card = SummaryCard(
         description="Payments service runbook, reviewed in the second pass.",
         topics=("deployment",),
@@ -135,6 +148,7 @@ async def test_publication_is_idempotent_and_removes_entities_the_scope_lost():
 
 @pytest.mark.asyncio
 async def test_another_scopes_points_survive_this_scopes_prune():
+    """Pruning one scope leaves another scope's entity points in place."""
     vectors, embed = Vectors(), Embed()
     index = EntitySummaryIndex(vectors, embed, PROFILE)
     await index.publish("DEFAULT", "other", (binding("node-other"),))
@@ -144,25 +158,31 @@ async def test_another_scopes_points_survive_this_scopes_prune():
 
 
 def test_the_embedded_text_repeats_the_facets_a_query_would_name():
+    """The embedded text holds the description and each facet as a query would name it."""
     text = entity_embedding_text(binding("node-a"))
     assert "reviewed in the second pass" in text
     assert "stage: round 2" in text
 
 
 class Summaries:
+    """A summary authority that releases fixed evidence, recording each request."""
+
     def __init__(self, evidence):
         self.evidence = evidence
         self.asked: list[tuple[str, ...]] = []
 
     async def entity_evidence(self, tenant_id, node_keys, *, access):
+        """Record the node keys and return the released evidence."""
         self.asked.append(node_keys)
         return self.evidence
 
     async def views(self, *args, **kwargs):  # pragma: no cover - unused here
+        """Return no views."""
         return {}
 
 
 def evidence_record(chunk: str) -> VectorIndexRecord:
+    """Return the evidence point of ``chunk``."""
     return VectorIndexRecord(
         id=DocumentIdentityBuilder().point_id(chunk_id=chunk),
         tenant_id="DEFAULT",
@@ -178,6 +198,7 @@ def evidence_record(chunk: str) -> VectorIndexRecord:
 
 
 def entity_hit(node_key: str) -> VectorSearchResult:
+    """Return the entity-index hit of ``node_key``."""
     point = entity_point_id("DEFAULT", node_key, PROFILE.entity_fingerprint)
     return VectorSearchResult(
         id=point,
@@ -194,6 +215,7 @@ def entity_hit(node_key: str) -> VectorSearchResult:
 
 @pytest.mark.asyncio
 async def test_an_entity_hit_contributes_the_chunks_the_authority_released():
+    """An entity hit adds the evidence chunks the authority released for it."""
     chunk = "chunk-1"
     vectors = Vectors(
         records={
@@ -235,6 +257,7 @@ async def test_a_missing_index_or_absent_vector_degrades_to_plain_chunk_retrieva
 
 
 def test_the_entity_index_is_its_own_collection():
+    """The entity index is a collection of its own, apart from the parent index."""
     assert PROFILE.entity_index_name.startswith("entity-v2-")
     assert PROFILE.entity_index_name != PROFILE.parent_index_name
     assert PROFILE.entity_fingerprint != PROFILE.parent_fingerprint

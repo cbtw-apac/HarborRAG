@@ -1,4 +1,8 @@
-"""Resolve the summary model without requiring an accepted extraction build."""
+"""Summary projection wiring for the source scopes of one tenant.
+
+The summary model resolves without an accepted extraction build. Shared summary processing
+applies only to the tenant the process runs in.
+"""
 
 from dataclasses import dataclass
 
@@ -10,7 +14,6 @@ from harborrag_adapters.repositories.object_store import (
 )
 from harborrag_adapters.topology import default_extraction_profile
 from harborrag_core.ports.storage import VectorRepositoryPort
-from harborrag_core.security import AccessContext
 from harborrag_core.summaries import SummaryFacet, SummaryLease, SummaryPolicy
 from harborrag_core.topology.budget import IndexingBudgetLimits
 from harborrag_core.topology.config import TenantIndexingConfig
@@ -28,20 +31,29 @@ from .summary_service import SummaryProjectionService
 
 @dataclass(frozen=True)
 class SummaryRuntimeFactory:
+    """Build the summary policy, generator, entity index and projection service of a tenant.
+
+    Attributes:
+        settings: Runtime settings, including the shared summary processing approval.
+        control: Control-plane database the summaries and topology repositories live in.
+        reader: Reader of the immutable artifacts a summary reads.
+        writer: Writer of the artifacts a summary produces.
+        vectors: Vector repository that makes accepted cards search entry points. Without
+            it, or without ``embed``, cards are read-time only.
+        embed: Embedder for the card points, required together with ``vectors``.
+    """
+
     settings: RuntimeSettings
     control: IngestionControlPlaneDatabase
     reader: ImmutableArtifactReader
     writer: ImmutableArtifactWriter
-    # Both are required before an accepted card can also be a search entry point.
-    # Without them the projection still runs; its cards are read-time only.
     vectors: VectorRepositoryPort | None = None
     embed: Embedder | None = None
 
     def policy(
         self, tenant_id: str | None = None, source_scope_id: str | None = None
     ) -> SummaryPolicy:
-        """The policy one scope runs under: tenant-wide settings plus its own facets."""
-
+        """Return the policy one scope runs under, the tenant settings plus its own facets."""
         policy = build_summary_policy(self.settings)
         if self.settings.summary_processing_allowed and tenant_id == self.settings.tenant_id:
             policy = policy.model_copy(
@@ -55,8 +67,7 @@ class SummaryRuntimeFactory:
     def _scope_settings(
         self, tenant_id: str | None, source_scope_id: str | None
     ) -> tuple[tuple[SummaryFacet, ...], int]:
-        """The scope's facets and the tenant's card concurrency, from config/graph/build.yaml."""
-
+        """Return the scope's facets and the tenant's card concurrency from graph build."""
         concurrency = int(SummaryPolicy.model_fields["max_concurrency"].default)
         if tenant_id is None:
             return (), concurrency
@@ -91,6 +102,13 @@ class SummaryRuntimeFactory:
         )
 
     async def synchronize(self, tenant_id: str) -> None:
+        """Configure every known source scope of the tenant, and the tenant card.
+
+        A scope gets a policy when parent summaries are on, the tenant is not prohibited
+        and the scope is allowed. With shared summary processing approved for this process's
+        tenant, the allowed scopes are those with a published document. Otherwise they are
+        the enabled graph-build sources, or every known scope when graph build names none.
+        """
         config = GraphBuildConfig.from_settings(self.settings)
         tenant = next((value for value in config.tenants if value.tenant_id == tenant_id), None)
         scopes = set(await self.control.summaries.source_scope_ids(tenant_id))
@@ -98,14 +116,7 @@ class SummaryRuntimeFactory:
             scopes.update(value.source_scope_id for value in tenant.sources)
         enabled = self.settings.topology_parent_enabled and not (tenant and tenant.prohibited)
         if self.settings.summary_processing_allowed and tenant_id == self.settings.tenant_id:
-            allowed = set(
-                await self.control.topology.allowed_source_scope_ids(
-                    tenant_id,
-                    access=AccessContext.system(tenant_id).model_copy(
-                        update={"corpus_mode": "tenant_shared"}
-                    ),
-                )
-            )
+            allowed = set(await self.control.topology.published_source_scope_ids(tenant_id))
         elif tenant:
             allowed = {value.source_scope_id for value in tenant.sources if value.enabled}
         else:
@@ -124,6 +135,21 @@ class SummaryRuntimeFactory:
         )
 
     def generator(self, lease: SummaryLease) -> ConfiguredDescriptionGenerator:
+        """Build the description generator for a leased scope, pinned to the summary model.
+
+        The explicit summary model chooses the rollup pin, independently of extraction
+        prompt revisions.
+
+        Args:
+            lease: The scope lease, with the policy it was granted under.
+
+        Returns:
+            A generator that writes the scope's cards.
+
+        Raises:
+            ValueError: The model configuration changed since the lease was granted, so the
+                policy must be synchronized before a retry.
+        """
         catalog = HarborChatClientConfig.from_file(self.settings.model_config_path)
         if (
             self.policy(lease.tenant_id, lease.source_scope_id).fingerprint
@@ -131,7 +157,6 @@ class SummaryRuntimeFactory:
         ):
             raise ValueError("summary model configuration changed; synchronize policy before retry")
         profile = default_extraction_profile(catalog, self.settings.topology_parent_model)
-        # Explicit model chooses the rollup pin, independently of extraction prompt revisions.
         settings = self.settings.model_copy(update={"topology_parent_model": profile.model})
         return ConfiguredDescriptionGenerator(
             settings,
@@ -142,8 +167,7 @@ class SummaryRuntimeFactory:
         )
 
     def entity_index(self) -> EntitySummaryIndex | None:
-        """Build the searchable entity product only when it is enabled and wired."""
-
+        """Build the searchable entity index, or None unless it is enabled and wired."""
         if (
             not self.settings.summary_entity_index_enabled
             or self.vectors is None
@@ -153,6 +177,7 @@ class SummaryRuntimeFactory:
         return EntitySummaryIndex(self.vectors, self.embed, build_contextual_profile(self.settings))
 
     def service(self) -> SummaryProjectionService:
+        """Build the projection service that turns leased scopes into cards."""
         loader = SummaryInputLoader(self.control.summaries, self.reader, self.writer, self.settings)
         return SummaryProjectionService(
             self.control.summaries,

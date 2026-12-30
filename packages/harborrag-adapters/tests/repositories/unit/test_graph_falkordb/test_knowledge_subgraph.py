@@ -1,3 +1,5 @@
+"""Subgraph expansion one hop per round trip from a single resolved start node."""
+
 from __future__ import annotations
 
 import pytest
@@ -14,14 +16,19 @@ from harborrag_core.schemas.storage import StorageOperationContext
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
 from .test_knowledge import nodes, relation, repository
 
+pytestmark = pytest.mark.unit
+
+READABLE = GraphAccessScope(document_ids=("document-1",))
+
 
 @pytest.mark.asyncio
 async def test_expand_subgraph_walks_one_hop_at_a_time_instead_of_variable_length() -> None:
-    """A single MATCH ...-[*1..max_depth]-... forces the engine to enumerate nearly every
-    walk up to max_depth before it can sort and LIMIT, which times out on a densely
-    connected tenant long before max_depth reaches its upper bound. Expanding one hop per
-    round trip bounds every query to a single-hop pattern from an already-known frontier,
-    so cost scales with max_nodes rather than with max_depth."""
+    """Expand one hop per round trip so cost scales with max_nodes, not max_depth.
+
+    A single ``MATCH ...-[*1..max_depth]-...`` enumerates nearly every walk up to
+    max_depth before it can sort and LIMIT, which times out on a densely connected
+    tenant. One round trip resolves the start, then one reads the single level allowed.
+    """
     client = FakeFalkorDBClient()
     document, section = nodes()
     client.read_results = [
@@ -33,11 +40,12 @@ async def test_expand_subgraph_walks_one_hop_at_a_time_instead_of_variable_lengt
     ]
 
     result = await repository(client).expand_subgraph(
-        GraphSubgraphQuery(start_node="node-document", max_depth=1, max_nodes=10),
+        GraphSubgraphQuery(
+            start_node="node-document", max_depth=1, max_nodes=10, access_scope=READABLE
+        ),
         context=StorageOperationContext.system("tenant-1"),
     )
 
-    # start resolution, then one round trip for the single level max_depth allows.
     assert len(client.read_calls) == 2
     for statement, _ in client.read_calls:
         assert "*1.." not in statement
@@ -48,6 +56,7 @@ async def test_expand_subgraph_walks_one_hop_at_a_time_instead_of_variable_lengt
 
 @pytest.mark.asyncio
 async def test_expand_subgraph_stops_once_max_nodes_is_reached() -> None:
+    """Query no further level once max_nodes is reached, whatever max_depth allows."""
     client = FakeFalkorDBClient()
     document, section = nodes()
     client.read_results = [
@@ -59,20 +68,23 @@ async def test_expand_subgraph_stops_once_max_nodes_is_reached() -> None:
     ]
 
     result = await repository(client).expand_subgraph(
-        GraphSubgraphQuery(start_node="node-document", max_depth=5, max_nodes=2),
+        GraphSubgraphQuery(
+            start_node="node-document", max_depth=5, max_nodes=2, access_scope=READABLE
+        ),
         context=StorageOperationContext.system("tenant-1"),
     )
 
-    # max_nodes is reached after the first level, so no further levels are queried even
-    # though max_depth=5 would otherwise allow up to 4 more round trips.
     assert len(client.read_calls) == 2
     assert len(result.nodes) == 2
     assert result.truncated is True
 
 
 def _colliding_title_nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
-    """Two distinct nodes that collide on toLower(title), the resolution tier a
-    start_node value falls back to when it matches neither node_key nor logical_id."""
+    """Return two nodes whose lower-cased titles collide.
+
+    A start_node value falls back to the title tier when it matches neither node_key
+    nor logical_id.
+    """
     base = {
         "node_kind": KnowledgeNodeKind.STRUCTURE,
         "entity_type": GraphEntityType.SECTION,
@@ -90,9 +102,11 @@ def _colliding_title_nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
 
 @pytest.mark.asyncio
 async def test_expand_subgraph_resolves_start_node_to_a_single_row() -> None:
-    """Each start-resolution tier must constrain its node_key/logical_id/title match
-    to exactly one row via ORDER BY + LIMIT 1, not LIMIT $max_nodes: max_nodes bounds the
-    traversal frontier, not how many candidate start nodes get seeded into it."""
+    """Cut each start-resolution tier to one row with ORDER BY and LIMIT 1.
+
+    ``max_nodes`` bounds the traversal frontier, not how many candidate start nodes
+    seed it, so the tier must not use ``LIMIT $max_nodes``.
+    """
     client = FakeFalkorDBClient()
     node_a, _node_b = _colliding_title_nodes()
     client.read_results = [
@@ -101,12 +115,7 @@ async def test_expand_subgraph_resolves_start_node_to_a_single_row() -> None:
     ]
 
     result = await repository(client).expand_subgraph(
-        GraphSubgraphQuery(
-            start_node="Ops",
-            max_depth=1,
-            max_nodes=10,
-            access_scope=GraphAccessScope(document_ids=("document-1",)),
-        ),
+        GraphSubgraphQuery(start_node="Ops", max_depth=1, max_nodes=10, access_scope=READABLE),
         context=StorageOperationContext.system("tenant-1"),
     )
 
@@ -120,9 +129,11 @@ async def test_expand_subgraph_resolves_start_node_to_a_single_row() -> None:
 
 @pytest.mark.asyncio
 async def test_expand_subgraph_rejects_multiple_start_row_matches() -> None:
-    """If the start-resolution query ever returns more than one row (e.g. the ORDER BY +
-    LIMIT 1 constraint above regresses), expand_subgraph must fail loudly instead of
-    silently seeding the BFS frontier with every colliding node."""
+    """Fail loudly when start resolution returns more than one row.
+
+    Seeding the frontier with every colliding node would hide a regression of the
+    ORDER BY and LIMIT 1 cut.
+    """
     client = FakeFalkorDBClient()
     node_a, node_b = _colliding_title_nodes()
     client.read_results = [
@@ -134,6 +145,6 @@ async def test_expand_subgraph_rejects_multiple_start_row_matches() -> None:
 
     with pytest.raises(AssertionError):
         await repository(client).expand_subgraph(
-            GraphSubgraphQuery(start_node="Ops", max_depth=1, max_nodes=10),
+            GraphSubgraphQuery(start_node="Ops", max_depth=1, max_nodes=10, access_scope=READABLE),
             context=StorageOperationContext.system("tenant-1"),
         )

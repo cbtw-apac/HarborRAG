@@ -51,7 +51,7 @@ any command builds a service. The kernel modules every command shares:
 | `bodies.py` | Body files (`-f`, `-` for stdin) merged with flags, validated into the request model; `--secret-prompt` |
 | `paging.py` | `--limit`, `--cursor` and `--all` |
 | `tenant_guard.py` | The question before a write into a tenant with no data, and before a deletion |
-| `local_mode.py` | The local-mode principal, `cli:<os-user>` with role `owner` in every tenant |
+| `local_mode.py` | The local-mode principal, `cli:<os-user>` with role `owner` in the tenant the command acts in |
 | `follow.py` | `--wait` and `--watch`: reads a run every 5 seconds until it ends; a read that fails reports the error with the run's ID and how to re-attach |
 | `inline_run.py` | `ingestions start --inline`: runs the pipeline in this process without Temporal |
 | `environment.py` | Loads the checkout's `env/` files and refuses writes to the local SQLite control database |
@@ -75,7 +75,8 @@ One module per command group in `commands/`:
 | `harborrag settings` | `schema`, `get`, `set`, `import`, `export` | `commands/settings.py` |
 | `harborrag chat` | none | `commands/chat.py` |
 | `harborrag doctor` | none | `commands/doctor.py`, `doctor/` |
-| `harborrag auth keys` | `create`, `list`, `revoke`; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_keys.py` |
+| `harborrag auth bootstrap-admin` | none; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_bootstrap.py` |
+| `harborrag auth keys` | `list`, `revoke`; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_keys.py` |
 | `harborrag source`, `harborrag ingest` (hidden) | the old names | `commands/legacy.py` |
 
 The legacy stubs accept any arguments, `--help` and `-h` included, print the command that
@@ -148,14 +149,12 @@ The loading is in `environment.py`:
   in-cluster hostnames and at the API's own control-plane DSN, which a host CLI cannot
   reach. From the checkout's `env/.env.database`, the CLI reads only the MinIO root pair
   (the host reaches the same MinIO on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
-  uncommented `HARBORRAG_CONTROL_DB_URL` line, with the `HARBORRAG_SECRETS_ENCRYPTION_KEY`
-  that database's secrets are stored under. The `POSTGRES_*` values select the database
-  only for `auth keys`, which also takes `HARBORRAG_ENV` from `env/.env.api`. From the
-  checkout's `env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
-  `HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, so `chat` reads the
-  corpus in the mode the API does; blank values are skipped. The tenant is the last
-  default before `DEFAULT`, below `--tenant`, an exported `HARBORRAG_TENANT_ID` and the
-  profile, and is never exported to the process environment.
+  uncommented `HARBORRAG_CONTROL_DB_URL` line, with the
+  `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
+  `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
+  it reads only `HARBORRAG_TENANT_ID`, and a blank value is skipped. That tenant is the
+  last default before `DEFAULT`, below `--tenant`, an exported `HARBORRAG_TENANT_ID` and
+  the profile, and is never exported to the process environment.
 - `DATABASE_ENV_FILE` and `API_ENV_FILE` name other files for those selected keys and are
   honoured in any directory.
 
@@ -208,7 +207,8 @@ control database.
 
 Logs go to stderr at `WARNING` by default. While an operation runs, `invoke.py` holds
 the CLI's log records back, prints them after a success and drops them after a failure,
-so a failure's stderr is its error report alone, as over HTTP. Set
+so a failure's stderr is its error report alone, as over HTTP. `acl canary-reset` prints
+them after a failure too, because they give key IDs its error report leaves out. Set
 `HARBORRAG_LOG_LEVEL=INFO` or `DEBUG` to turn the hold off; `DEBUG` also prints the
 cause and traceback of a failure as it happens. Disable color with either form:
 
@@ -243,14 +243,12 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
 | `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; tenant graphs take their names from `HARBORRAG_STORAGE_NAMESPACE_PREFIX` |
-| `HARBORRAG_CORPUS_ACCESS_MODE` | `source_acl` | Whether chat retrieval reads the shared corpus or the caller's source permissions; the shipped `env-example/.env.api.example` sets `tenant_shared`, and a checkout's CLI reads it from `env/.env.api` |
-| `HARBORRAG_CORPUS_SHARED_TENANT_ID` | unset | Tenant whose retrieval reads the shared corpus in `tenant_shared` mode |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
-From a checkout, `chat` reads only the two corpus-mode lines and the tenant line of
-`env/.env.api` (the file named by `API_ENV_FILE`), where an exported variable outranks the
-file; see [Ask a grounded
-question](../../../../../docs/users/cli-reference/README.md#ask-a-grounded-question).
+From a checkout the CLI reads only the tenant line of `env/.env.api`, or of the file
+`API_ENV_FILE` names, and an exported variable outranks it. The CLI refuses to start while
+a removed shared-tenant corpus setting is set in its environment; see
+[Run from a repository checkout](../../../../../docs/users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `chat` reads its passages from the same object store the worker wrote them to. The
 Compose worker uses `http://minio:9000` on the shared Docker network, while the CLI on

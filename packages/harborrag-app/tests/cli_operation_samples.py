@@ -39,7 +39,6 @@ from harborrag_app.operations.schemas.ingestions import (
     FailureRetryAccepted,
     IngestionPage,
 )
-from harborrag_app.operations.schemas.me import MeOut, MePrincipal
 from harborrag_app.operations.schemas.schedules import ScheduleOut, SchedulePage
 from harborrag_app.operations.schemas.settings import (
     SettingChangeOut,
@@ -110,6 +109,7 @@ _CONNECTION = ConnectionOut(
     connection_id="jira-main",
     source_type="jira",
     connection_ref=_REF,
+    source_id="src_jira_main",
     name="Jira main",
     credentials={
         "method": "api_token",
@@ -151,6 +151,7 @@ _INGESTION = IngestionOut(
     error_category=None,
     triggered_by=TriggeredByOut(principal_type="user", principal_id="cli:alex"),
     settings_revision="rev_3",
+    connection_revision=f"connection-{'0' * 32}",
     workflow_id="harborrag-source:ing_1",
     run_id="ing_1",
     trace_id="0" * 32,
@@ -233,12 +234,6 @@ _ANSWER = ChatCompletionResponse(
 )
 
 SAMPLES: Mapping[str, object] = {
-    "me": MeOut(
-        principal=MePrincipal(principal_type="user", principal_id="cli:alex", name="cli:alex"),
-        tenant_id="DEFAULT",
-        tenants=["*"],
-        role="owner",
-    ),
     "list_projects": ProjectPage(items=[_PROJECT], next_cursor=None),
     "get_project": Tagged(_PROJECT, _ETAG),
     "put_project": Saved(_PROJECT, _ETAG, created=True),

@@ -15,9 +15,10 @@ Typical usage example:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -29,6 +30,8 @@ from opentelemetry.trace import Status, StatusCode
 from harborrag_core.observability.log_events import root_cause
 
 from .span_failures import ERROR_TYPE_ATTRIBUTE, record_failure, record_failure_code
+
+logger = logging.getLogger("harborrag.mcp.telemetry")
 
 TOOL_ATTRIBUTE = "mcp.tool"
 TENANT_ATTRIBUTE = "harborrag.tenant_id"
@@ -69,8 +72,12 @@ class ToolCallStatus(StrEnum):
 class AuthFailureReason(StrEnum):
     """Why the MCP server refused a request's bearer token.
 
-    ``REJECTED_BEARER`` covers unknown, revoked and expired keys, and a key store
-    that could not be reached; the server's WARNING log tells them apart.
+    ``REJECTED_BEARER`` covers malformed, unknown, wrong, revoked and expired keys.
+    ``VERIFIER_ERROR`` counts a check that failed in an unexpected way. It is a fault of the
+    server, which refuses the bearer too and logs the error's type. A permission store that
+    cannot be read rejects no bearer. A well-formed key then opens its session, its calls
+    answer unavailable, and the server logs a WARNING. A key turned away because too many
+    checks were waiting is told to retry and counts as none.
     """
 
     MISSING_BEARER = "missing_token"
@@ -88,11 +95,14 @@ class ToolCallObservation:
         status: How the call ended. Left at ``ERROR`` when the call raises.
         result: The tool's result object, when it returned one.
         error: The exception the call raised, when it raised one.
+        tenant_id: The tenant the call reads, as known when the call ends. It labels the
+            call's metrics and span, ``none`` when unknown.
     """
 
     status: ToolCallStatus = ToolCallStatus.ERROR
     result: Mapping[str, object] | None = None
     error: BaseException | None = None
+    tenant_id: str | None = None
 
     def succeed(self, result: Mapping[str, object], *, status: ToolCallStatus) -> None:
         """Record the result the tool returned and how it ended."""
@@ -161,28 +171,29 @@ class McpTelemetry:
 
         Args:
             tool: The tool's registered name.
-            tenant_id: The tenant the call reads, when known. It labels the
-                call's metrics, ``none`` when unknown.
+            tenant_id: The tenant the call reads, as known when the call starts. The
+                caller may change it on the observation before the block ends.
 
         Yields:
             ToolCallObservation: The observation the caller fills in before the block ends.
         """
-        observation = ToolCallObservation()
+        observation = ToolCallObservation(tenant_id=tenant_id)
         started = perf_counter()
         with self._tracer.start_as_current_span(
             f"mcp.tool.{tool}", record_exception=False, set_status_on_exception=False
         ) as span:
             span.set_attribute(TOOL_ATTRIBUTE, tool)
-            if tenant_id:
-                span.set_attribute(TENANT_ATTRIBUTE, tenant_id)
             try:
                 yield observation
             except BaseException as error:
                 observation.error = error
                 raise
             finally:
-                labels = {"tool": tool, "tenant": tenant_id or UNKNOWN_TENANT}
-                self._record(labels, observation, perf_counter() - started, span)
+                if observation.tenant_id:
+                    span.set_attribute(TENANT_ATTRIBUTE, observation.tenant_id)
+                labels = {"tool": tool, "tenant": observation.tenant_id or UNKNOWN_TENANT}
+                with _failures_logged():
+                    self._record(labels, observation, perf_counter() - started, span)
 
     def record_auth_failure(self, reason: AuthFailureReason) -> None:
         """Count one refused bearer token.
@@ -190,7 +201,8 @@ class McpTelemetry:
         Args:
             reason: Why the token was refused.
         """
-        self._auth_failures.add(1, {"reason": reason.value})
+        with _failures_logged():
+            self._auth_failures.add(1, {"reason": reason.value})
 
     def _record(
         self,
@@ -224,6 +236,20 @@ class McpTelemetry:
             self._incomplete.add(1, {**labels, "reason": reason})
         for reason, count in _rejected_counts(result).items():
             self._rejected.add(count, {**labels, "reason": reason})
+
+
+@contextmanager
+def _failures_logged() -> Iterator[None]:
+    """Log a failure to record by its error type only, then let the call carry on.
+
+    Catches every ``Exception`` because an instrument can fail in any way, and a failed
+    recording must never change a call's answer or cost it its audit line.
+    """
+    try:
+        yield
+    except Exception as error:  # noqa: BLE001
+        with suppress(Exception):
+            logger.warning("mcp_telemetry_failed", extra={"error_type": type(error).__name__})
 
 
 @cache

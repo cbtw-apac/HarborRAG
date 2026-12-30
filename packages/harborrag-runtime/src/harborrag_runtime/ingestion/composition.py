@@ -32,7 +32,12 @@ from harborrag_runtime.composition.connection_stores import ConnectionStores
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.errors import RuntimeConnectionError
 
-from .connections import ConnectionHealth, ConnectionResolver, ConnectorPool
+from .connections import (
+    ConnectionHealth,
+    ConnectionResolver,
+    ConnectorPool,
+    SourceLabelResolver,
+)
 from .maintenance.relation_repair import GraphRelationRepairService
 from .maintenance.retention import RetiredVersionPurgeService
 from .observability import IngestionTelemetry
@@ -86,6 +91,9 @@ class IngestionRuntime:
         telemetry: Ingestion metrics.
         connection_health: Health of the configured connections.
         connection_resolver: Resolves connection snapshots for a run.
+        source_labels: Resolves a connection's access labels; the same resolver
+            ``connection_resolver`` uses. ``None`` on a runtime built without a
+            connection store.
         connection_stores: Stores behind connection records.
         retention: Retired-version purge; ``None`` keeps hand-built runtimes (tests,
             embedders) free of the purge.
@@ -114,6 +122,7 @@ class IngestionRuntime:
     telemetry: IngestionTelemetry
     connection_health: ConnectionHealth = field(default_factory=lambda: ConnectionHealth(None))
     connection_resolver: ConnectionResolver | None = None
+    source_labels: SourceLabelResolver | None = None
     connection_stores: ConnectionStores | None = None
     retention: RetiredVersionPurgeService | None = None
     resource_targets: Mapping[str, str] = field(default_factory=dict)

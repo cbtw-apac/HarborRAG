@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from harborrag_core.chunking import ConnectorType
+from harborrag_core.contracts.errors import SourceLabelsInvalidError, SourceMappingError
 from harborrag_core.domain.document import Document
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (
@@ -39,7 +40,10 @@ from harborrag_engine.ingestion.maintenance.reindex_plan import (
 )
 from harborrag_engine.ingestion.release.dependencies import DocumentReleaseDependencies
 from harborrag_engine.ingestion.release.lifecycle import DocumentVersionLifecycle
-from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import (
+    DocumentReleaseRequest,
+    stored_document_labels,
+)
 from harborrag_engine.ingestion.release.pipeline import DocumentStagePipeline
 
 from .reindex_reuse import ChunkReuseCoordinator
@@ -51,7 +55,7 @@ logger = logging.getLogger("harborrag.engine.ingestion.maintenance.reindex")
 class ReindexRequest:
     """Select stale active documents for a connector-free reprojection.
 
-    Args:
+    Attributes:
         reindex_job_id: Identifier of the reindex job; must not be blank.
         tenant_id: Tenant that owns the documents; must not be blank.
         processing: Processing profile the reindexed versions are built under.
@@ -139,9 +143,13 @@ class DocumentReindexService:
     async def run(self, request: ReindexRequest) -> ReindexJob:
         """Reindex the stale active documents of a tenant without calling a connector.
 
-        A failing document is logged and counted; the others still run. A document that
-        only the next scan of its source can update is skipped without counting toward
-        the limit, so any number of them leaves room for the documents after them.
+        A failing document is logged and counted; the others still run. A document whose
+        row holds no labels fails and keeps its active version. A document that only the
+        next scan of its source can update is skipped without counting toward the limit,
+        so any number of them leaves room for the documents after them.
+
+        Args:
+            request: The job, its tenant, the target processing profile and its scope.
 
         Returns:
             The finished reindex job with its progress counts.
@@ -218,7 +226,7 @@ class DocumentReindexService:
                 },
             )
             counts.failures += 1
-            counts.last_error_code = f"reindex-{type(error).__name__.lower()}"
+            counts.last_error_code = _reindex_error_code(error)
 
     async def _reindex_document(
         self,
@@ -246,6 +254,9 @@ class DocumentReindexService:
             raise ValueError("canonical source identity does not match document")
         current_processing = processing_profile_from_canonical(canonical)
         reindex_plan = ReindexPlan.between(current_processing, request.processing)
+        labels = await stored_document_labels(
+            self._dependencies.control.document_versions, document_id
+        )
         fingerprints = active.fingerprints.model_copy(
             update={"processing_fingerprint": target_processing_fingerprint}
         )
@@ -268,6 +279,7 @@ class DocumentReindexService:
             document_version_id=document_version_id,
             source_identity=source_identity,
             fingerprints=fingerprints,
+            labels=labels,
         )
         prepared = await self._pipeline.preparation.prepare_canonical(
             tenant_id=request.tenant_id,
@@ -288,6 +300,7 @@ class DocumentReindexService:
             admission=AdmissionSnapshot(source_version=source_version_from_document(canonical)),
             processing=request.processing,
             force_reprocess=True,
+            labels=labels,
         )
         if not reindex_plan.rebuild_chunks:
             await self._reuse.reuse_chunks_and_representations(
@@ -301,6 +314,13 @@ class DocumentReindexService:
             prepared,
         )
         return bool(outcome.published)
+
+
+def _reindex_error_code(error: Exception) -> str:
+    """Return a label error's own code, else ``reindex-<error class>``."""
+    if isinstance(error, SourceLabelsInvalidError | SourceMappingError):
+        return error.error_code
+    return f"reindex-{type(error).__name__.lower()}"
 
 
 def source_identity_from_canonical(document: Document) -> SourceIdentity:

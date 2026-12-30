@@ -1,3 +1,5 @@
+"""Chat telemetry events: their lifecycle, privacy, failure isolation and ownership."""
+
 from __future__ import annotations
 
 import hashlib
@@ -40,6 +42,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 
 
 def test_request_lifecycle_captures_identity_usage_and_safe_defaults() -> None:
+    """A request sends hashed identities, allow-listed metadata and usage, and no content."""
     sink = RecordingTelemetry()
     privacy = PrivacyConfig(metadata_allowlist=frozenset({"collection_name"}))
     invocation = FakeInvocation([response_dict()])
@@ -90,6 +93,7 @@ def test_request_lifecycle_captures_identity_usage_and_safe_defaults() -> None:
 
 @pytest.mark.asyncio
 async def test_async_request_dispatches_start_and_completion() -> None:
+    """An async request dispatches its start, cache and completion events in order."""
     sink = RecordingTelemetry()
     client = async_client(
         _config(),
@@ -108,6 +112,7 @@ async def test_async_request_dispatches_start_and_completion() -> None:
 
 
 def test_prompt_and_response_content_are_redacted_and_bounded() -> None:
+    """Logged prompts and answers are redacted by field and cut to the configured length."""
     sink = RecordingTelemetry()
     privacy = PrivacyConfig(
         log_inputs=True,
@@ -139,6 +144,7 @@ def test_prompt_and_response_content_are_redacted_and_bounded() -> None:
 
 
 def test_tool_calls_capture_names_and_redact_json_arguments() -> None:
+    """Tool calls keep their names, and secrets in their JSON arguments are redacted."""
     sink = RecordingTelemetry()
     raw = response_dict(None, finish_reason="tool_calls")
     raw["choices"][0]["message"]["tool_calls"] = [
@@ -170,6 +176,7 @@ def test_tool_calls_capture_names_and_redact_json_arguments() -> None:
 
 
 def test_retry_deployment_and_model_fallback_events_are_distinct() -> None:
+    """A retry, a deployment failover and a model fallback each emit their own event."""
     sink = RecordingTelemetry()
     invocation = FakeInvocation(
         [
@@ -197,6 +204,7 @@ def test_retry_deployment_and_model_fallback_events_are_distinct() -> None:
 
 
 def test_cache_events_report_miss_then_hit() -> None:
+    """A cacheable request reports a miss, then a hit on the repeated request."""
     sink = RecordingTelemetry()
     invocation = FakeInvocation([response_dict("cached")])
     client = sync_client(_config(cache=True), backend=invocation, telemetry=_dispatcher(sink))
@@ -213,6 +221,13 @@ def test_cache_events_report_miss_then_hit() -> None:
 
 
 def test_errors_are_sanitized_before_dispatch() -> None:
+    """A provider error reaches sinks as its type and status code only.
+
+    Outputs are not logged by default, and an error's message can echo the prompt.
+
+    Kills: the error's message kept when outputs are not logged, which sends a message that
+    can quote the prompt to every sink.
+    """
     sink = RecordingTelemetry()
     client = sync_client(
         _config(),
@@ -224,12 +239,35 @@ def test_errors_are_sanitized_before_dispatch() -> None:
         client.chat([HarborChatMessage.user("hello")])
 
     error = _event(sink, TelemetryEventType.REQUEST_ERROR).error
+    assert error == {"type": "HarborChatProviderError", "status_code": None}
+
+
+def test_logged_outputs_keep_the_sanitized_error_message() -> None:
+    """With outputs logged, a provider error keeps its sanitized message and details.
+
+    Kills: the provider's own message kept in place of its summary, which can quote the
+    prompt; that message also kept unredacted, which sends the key it echoes to every sink;
+    the error cut to its type and status code even when outputs are logged.
+    """
+    sink = RecordingTelemetry()
+    client = sync_client(
+        _config(),
+        backend=FakeInvocation([RuntimeError("api_key=top-secret")]),
+        telemetry=_dispatcher(sink, PrivacyConfig(log_outputs=True)),
+    )
+
+    with pytest.raises(HarborChatProviderError):
+        client.chat([HarborChatMessage.user("hello")])
+
+    error = _event(sink, TelemetryEventType.REQUEST_ERROR).error
     assert error is not None
     assert "top-secret" not in str(error)
-    assert "provider request failed" in str(error).lower()
+    assert error["message"] == "RuntimeError: provider request failed"
+    assert error["deployment"] == "primary-0"
 
 
 def test_stream_events_include_first_token_and_completion() -> None:
+    """A stream reports its first token, each chunk and its completion, without content."""
     sink = RecordingTelemetry()
     raw = FakeSyncStream([stream_chunk("hello"), stream_chunk(finish_reason="stop")])
     client = sync_client(
@@ -257,6 +295,7 @@ def test_stream_events_include_first_token_and_completion() -> None:
 
 
 def test_stream_errors_emit_stream_and_request_failure_events() -> None:
+    """A stream that fails emits both the stream and the request failure events."""
     sink = RecordingTelemetry()
     raw = FakeSyncStream([stream_chunk("hello"), ConnectionError("disconnected")])
     client = sync_client(
@@ -275,6 +314,7 @@ def test_stream_errors_emit_stream_and_request_failure_events() -> None:
 
 
 def test_stream_event_suppression_retains_first_token_latency() -> None:
+    """With chunk events off, the completion still carries the first token latency."""
     sink = RecordingTelemetry()
     dispatcher = TelemetryDispatcher(
         [sink], config=ObservabilityConfig(include_stream_events=False)
@@ -303,8 +343,9 @@ def test_stream_event_suppression_retains_first_token_latency() -> None:
     ],
 )
 def test_telemetry_failures_are_isolated_unless_strict(
-    mode: TelemetryFailureMode, raises: bool
+    mode: TelemetryFailureMode, *, raises: bool
 ) -> None:
+    """A failing sink is only logged, unless the failure mode is strict."""
     invocation = FakeInvocation([response_dict()])
     config = ObservabilityConfig(failure_mode=mode)
     dispatcher = TelemetryDispatcher(
@@ -329,8 +370,9 @@ def test_telemetry_failures_are_isolated_unless_strict(
     ],
 )
 def test_client_respects_injected_telemetry_ownership(
-    ownership: ResourceOwnership, closed: bool
+    ownership: ResourceOwnership, *, closed: bool
 ) -> None:
+    """A client closes injected telemetry only when it owns it."""
     sink = RecordingTelemetry()
     client = sync_client(
         _config(),

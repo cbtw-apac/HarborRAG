@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from runtime_ingestion.connection_support import project_row
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
@@ -177,7 +178,10 @@ async def deployment(tmp_path: Path) -> AsyncIterator[_Deployment]:
         "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
     )
     connection_settings = _ConnectionSettings()
-    plane = replace(fake_control_plane([], FakeSecrets()), config=connection_settings)
+    plane = replace(
+        fake_control_plane([project_row(tenant_id=_TENANT, project_id="demo")], FakeSecrets()),
+        config=connection_settings,
+    )
     await plane.connections.put(_connection())
     control = IngestionControlPlaneDatabase(
         SQLAlchemyDBClient(

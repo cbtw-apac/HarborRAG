@@ -1,80 +1,84 @@
-"""Pick the tenant a request acts in.
+"""The tenant a request names, through ``X-Tenant-Id`` or ``?tenant_id``.
 
-The tenant comes from the credential. A credential that holds several tenants
-names one with ``X-Tenant-Id``; a wildcard credential without the header acts
-in the tenant ``HARBORRAG_TENANT_ID`` names, which the API keeps in
-``app.state.default_tenant_id``.
+Naming no tenant means the key's own. Whether the caller may act in the named tenant is
+the key check's decision, never this module's. ``?tenant_id`` is read from the request,
+not declared as a parameter: a second query parameter would stop FastAPI from expanding a
+route's query model into its fields. ``openapi.py`` documents it on every ``/v1``
+operation instead, with ``tenant_query_parameter``. Both values are checked here, where
+the field that carried the tenant is known, so a refusal can name it. The header's
+128-character limit is documented but not enforced by FastAPI.
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Header, Request
+from pydantic import WithJsonSchema
 
-from harborrag_app.operations.errors import TenantForbiddenError, TenantRequiredError
-from harborrag_app.operations.principal import Principal
+from harborrag_app.operations.schemas.common import TENANT_QUERY_PARAMETER
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_runtime.scheduling.validation import TENANT_PATTERN
+from harborrag_core.domain.validation import MAX_TENANT_ID_LENGTH
+from harborrag_core.schemas.ids import TenantId
+from harborrag_engine.security.access_admin_inputs import check_tenant_id
 
-from .dependencies import get_principal
+TENANT_HEADER = "X-Tenant-Id"
+_TENANT_QUERY_DESCRIPTION = "Tenant to act in, as X-Tenant-Id; both must agree when both are sent"
+
+_DocumentedTenant = Annotated[
+    str, WithJsonSchema({"type": "string", "maxLength": MAX_TENANT_ID_LENGTH})
+]
+"""A tenant string whose schema shows the limit that ``requested_tenant`` checks."""
 
 TenantHeader = Annotated[
-    str | None,
-    Header(
-        alias="X-Tenant-Id",
-        description="Tenant to act in, when the credential holds several",
-        max_length=128,
-    ),
+    _DocumentedTenant | None,
+    Header(alias=TENANT_HEADER, description="Tenant to act in; the key's own tenant when absent"),
 ]
 
-_MALFORMED_TENANT = (
-    "X-Tenant-Id must be 1 to 128 letters, digits, '.', '_' or '-', "
-    "beginning with a letter or digit"
-)
 
+def requested_tenant(request: Request, x_tenant_id: TenantHeader = None) -> TenantId | None:
+    """Return the tenant the request names, or ``None`` when it names none.
 
-def tenant_header(
-    request: Request,
-    principal: Annotated[Principal, Depends(get_principal)],
-    x_tenant_id: TenantHeader = None,
-) -> str | None:
-    """Return the tenant ``X-Tenant-Id`` names, or the credential's only one.
+    An empty value names nothing. A repeated ``tenant_id`` counts with its last value,
+    as FastAPI reads a declared parameter. Each value must pass ``check_tenant_id`` as
+    sent, and a refusal has the text MCP gives. So an ID no tenant can have, such as ``*``,
+    a padded one or one holding a NUL, never reaches the key check. The error names the
+    header when both values are malformed.
 
-    A wildcard credential without the header gets the configured default tenant.
+    Args:
+        request: The request, whose ``tenant_id`` query parameter is read.
+        x_tenant_id: The ``X-Tenant-Id`` header.
 
     Returns:
-        The tenant, or ``None`` when the credential holds several and sent no header.
+        The named tenant, a well-formed ID that may not exist.
 
     Raises:
-        TenantForbiddenError: The header names a tenant the credential does not hold.
-        HarborValidationError: The header is not a tenant ID any store accepts. A
-            wildcard credential holds every tenant, so the grant alone lets one through.
+        HarborValidationError: The header or the query parameter is not a tenant ID, or
+            they name different tenants. ``details["field"]`` names the one at fault.
     """
-    if x_tenant_id:
-        if not principal.can_access_tenant(x_tenant_id):
-            raise TenantForbiddenError()
-        if TENANT_PATTERN.fullmatch(x_tenant_id) is None:
-            raise HarborValidationError(_MALFORMED_TENANT, {"field": "X-Tenant-Id"})
-        return x_tenant_id
-    if "*" in principal.tenant_ids:
-        return str(request.app.state.default_tenant_id)
-    if len(principal.tenant_ids) == 1:
-        return next(iter(principal.tenant_ids))
-    return None
+    header = x_tenant_id or None
+    query = request.query_params.get(TENANT_QUERY_PARAMETER) or None
+    for field, value in ((TENANT_HEADER, header), (TENANT_QUERY_PARAMETER, query)):
+        if value is not None:
+            check_tenant_id(TenantId(value), field=field)
+    if header is not None and query is not None and header != query:
+        raise HarborValidationError(
+            "X-Tenant-Id and tenant_id disagree", {"field": TENANT_QUERY_PARAMETER}
+        )
+    named = header or query
+    return None if named is None else TenantId(named)
 
 
-def resolve_tenant(tenant: Annotated[str | None, Depends(tenant_header)]) -> str:
-    """Return the tenant this request acts in.
-
-    Raises:
-        TenantForbiddenError: The header names a tenant the credential does not hold.
-        TenantRequiredError: The credential holds several tenants and sent no header.
-    """
-    if tenant is None:
-        raise TenantRequiredError("the credential holds several tenants; send X-Tenant-Id")
-    return tenant
-
-
-TenantDependency = Annotated[str, Depends(resolve_tenant)]
-OptionalTenantDependency = Annotated[str | None, Depends(tenant_header)]
+def tenant_query_parameter() -> dict[str, object]:
+    """Return the OpenAPI entry of ``?tenant_id``, as FastAPI renders a declared one."""
+    return {
+        "name": TENANT_QUERY_PARAMETER,
+        "in": "query",
+        "required": False,
+        "schema": {
+            "anyOf": [{"type": "string", "maxLength": MAX_TENANT_ID_LENGTH}, {"type": "null"}],
+            "description": _TENANT_QUERY_DESCRIPTION,
+            "title": "Tenant Id",
+        },
+        "description": _TENANT_QUERY_DESCRIPTION,
+    }

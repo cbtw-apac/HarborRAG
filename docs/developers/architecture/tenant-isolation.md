@@ -26,14 +26,14 @@ request must still use tenant-scoped repository operations.
 | --- | --- |
 | Explicit tenant scope in the CLI, SDK, HTTP API and MCP tools | Implemented |
 | `AccessContext` carrying principal and tenant through runtime and repository operations | Implemented |
-| API roles and tenant grants; development mode can run without authentication | Implemented |
+| HarborRAG keys on every `/v1` route, with roles and tenant grants | Implemented |
 | Tenant-specific MCP tool policy in `config/mcp/server.yaml` | Implemented |
 | Separate Qdrant collections and FalkorDB graph per tenant | Implemented |
 | Tenant in object keys and in ingestion documents, versions, sources and runs | Implemented |
 | Tenant-owned projects, connections, members, activity, jobs and settings | Implemented |
-| Read access inside a tenant (`source_acl` or `tenant_shared`) | Implemented |
+| Read access inside a tenant, by the scope of the caller's grants | Implemented |
 | [Per-tenant chat models](../../users/chat/models.md#per-tenant-models), opt-in with `HARBORRAG_CHAT_TENANT_CATALOGS_ENABLED` | Implemented |
-| OIDC/JWKS authentication (`oidc` is reserved; the API fails closed if it is selected) | Not provided |
+| OIDC/JWKS authentication | Not provided |
 | Workspace profiles, such as a `.harbor` or `.harborrag` directory searched from the current directory, or `harborrag workspace use engineering` | Not provided |
 | Automatic merging of user, repository, environment and tenant configuration files | Not provided |
 | Per-tenant parser, embedding or rerank catalogs, process environment variables or secret-manager sessions | Not provided |
@@ -72,7 +72,7 @@ object / state stores     telemetry metadata
 | --- | --- |
 | `principal_id` | Required, non-empty caller identity, up to 255 characters. |
 | `tenant_id` | Required `TenantId`, used as the operational data boundary. |
-| `corpus_mode` | `source_acl` (default) or `tenant_shared`; see [Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant). |
+| `scope` | The part of the tenant the principal may read, an `AccessScope` built from its grants; `None` reads nothing. See [Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant). |
 
 Create one after authentication and tenant authorization, and pass the same context
 through SDK ingestion, vector retrieval and graph retrieval. Do not rebuild it from

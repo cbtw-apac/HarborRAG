@@ -1,3 +1,5 @@
+"""Chat turns record their outcome and citation check as OpenTelemetry metrics."""
+
 from __future__ import annotations
 
 import contextlib
@@ -20,15 +22,22 @@ from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.observability.chat_telemetry import ChatTelemetry
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
+    tenant_reader,
 )
 
 pytestmark = pytest.mark.unit
 
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
+
 IDENTITY = ConversationIdentity("ACME", "svc-1", "session-1", "alice@example.com")
-OPTIONS = ChatExecutionOptions(session_id="session-1", user_id="alice@example.com")
+OPTIONS = ChatExecutionOptions(
+    access=READER_ACCESS, session_id="session-1", user_id="alice@example.com"
+)
 PASSAGE = RetrievalResult(
     id="chk_1",
     text="Alex Example writes Python.",
@@ -71,7 +80,8 @@ def _turn_statuses(points: dict[str, list[Any]]) -> dict[str, int]:
 
 @pytest.mark.asyncio
 async def test_an_empty_answer_ends_the_turn_as_an_error_without_a_citation_check() -> None:
-    points = await _turn_points(FakeChatFacade(answer=""))
+    """An empty answer records an error turn and no citation check."""
+    points = await _turn_points(FakeChatFacade(ChatScript(answer="")))
 
     assert _turn_statuses(points) == {"error": 1}
     assert "harborrag.chat.citation.checks" not in points
@@ -79,7 +89,8 @@ async def test_an_empty_answer_ends_the_turn_as_an_error_without_a_citation_chec
 
 @pytest.mark.asyncio
 async def test_an_answer_records_its_citation_check() -> None:
-    points = await _turn_points(FakeChatFacade(answer="Alex writes Python [1]."))
+    """An answer records an ok turn and a passing citation check."""
+    points = await _turn_points(FakeChatFacade(ChatScript(answer="Alex writes Python [1].")))
 
     assert _turn_statuses(points) == {"ok": 1}
     assert [dict(p.attributes) for p in points["harborrag.chat.citation.checks"]] == [
@@ -99,6 +110,7 @@ async def test_an_answer_records_its_citation_check() -> None:
 async def test_a_failed_turn_is_refused_only_when_the_caller_can_fix_it(
     failure: Exception, status: str
 ) -> None:
-    points = await _turn_points(FakeChatFacade(failure=failure))
+    """A failed turn is recorded as refused only when the caller can fix it, else as an error."""
+    points = await _turn_points(FakeChatFacade(ChatScript(failure=failure)))
 
     assert _turn_statuses(points) == {status: 1}

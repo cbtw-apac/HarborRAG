@@ -38,10 +38,12 @@ it to copying templates by hand. Each service reads these files:
   database and secrets encryption key.
 - **MCP:** The launcher takes the database name and its own read-only Postgres and MinIO
   passwords from `.env.database`. It uses `HARBORRAG_ENV` from `.env.api` so it accepts
-  reader keys issued in the same environment.
+  HarborRAG keys issued in the same environment. A stdio server takes its key,
+  `HARBORRAG_MCP_API_KEY`, from the environment of the client that runs the launcher,
+  and no other MCP container receives it.
 - **CLI:** From `.env.database` it takes MinIO credentials, the local source root, and an
-  uncommented control database URL with its encryption key. From `.env.api` it takes the
-  two corpus-access settings and the default tenant. See
+  uncommented control database URL with its encryption key. From `.env.api` it takes only
+  the default tenant. See
   [CLI checkout configuration](../../users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` in `env/.env.database` encrypts stored connector credentials
@@ -68,9 +70,10 @@ When upgrading an existing checkout:
   existing protected `env/.env.database` before the next start.
 - `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by setting the passwords of the
   read-only accounts the MCP server connects with, once the API has migrated the database and
-  so created the `harborrag_mcp` role and its grants. It writes `POSTGRES_MCP_PASSWORD` and
-  `MINIO_MCP_PASSWORD` to `env/.env.database` when they are blank, sets the role's password,
-  and creates or refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
+  so created the `harborrag_mcp` and `harborrag_search` roles and their grants. It writes
+  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `MINIO_MCP_PASSWORD` to
+  `env/.env.database` when they are blank, sets both roles' passwords, and creates or
+  refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
   runs the same step on its own, for a stack you started another way; see
   [Read-only database and object-store accounts](../../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 - Monitoring uses a separate `env/.env.monitoring`. Create it with
@@ -161,11 +164,14 @@ dependency-install layer while `uv.lock` and the package metadata are unchanged,
 rebuilds do not reinstall libraries.
 
 The API binds to `127.0.0.1:8000` by default. Override `HARBORRAG_API_BIND_ADDRESS` or
-`HARBORRAG_API_PORT` when you need another local binding. The local container's internal
-wildcard listener is acknowledged by `HARBORRAG_ALLOW_INSECURE_DEV=true`, which is safe only
-while the published address stays on loopback. Configure HMAC authentication before using a
-non-loopback published address. Authentication and CORS values belong in the ignored
-`env/.env.api`.
+`HARBORRAG_API_PORT` when you need another local binding. The container listens on a
+wildcard address internally, so keep the published address on loopback. Every `/v1` route
+needs a HarborRAG key, on the local stack too: issue the first one with
+`harborrag auth bootstrap-admin` (see
+[Upgrade from 2.0.1 to 2.1.0](../../users/upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin)).
+The API refuses to start while `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` is set in
+`env/.env.api`, so remove them from a file copied from an older template. CORS values
+belong in the ignored `env/.env.api`.
 
 The API's ops port `9465`, which serves `/metrics`, is published on loopback only. `dev.sh api`
 and `dev.sh up` generate the metrics scrape token, `HARBORRAG_METRICS_SCRAPE_TOKEN`, in
@@ -399,10 +405,10 @@ message `no project found. …`; with `-t` or `-o table` it prints
 
 A command that calls an operation also needs the service settings: `HARBORRAG_CONTROL_DB_URL`,
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` and the store endpoints the container can reach, here in
-an environment file of your own, `cli.env`, and `env/.env.models` for chat. The container is
-not a checkout, so it reads no corpus-mode lines and `chat` runs on the default `source_acl`;
-add `HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID` to `cli.env`, with
-the API's values, to answer from the shared corpus:
+an environment file of your own, `cli.env`, and `env/.env.models` for chat. `chat` reads as
+the local operator, a reader of the whole tenant it acts in. It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
+`HARBORRAG_ENV` is `dev`, the image's default, and through `HARBORRAG_ACCESS_DB_URL`, which
+`cli.env` must then set, with `staging` or `prod`:
 
 ```bash
 mkdir -p cli-project && touch cli-project/harborrag.yaml
@@ -425,8 +431,9 @@ port on `127.0.0.1` only. The container starts only while `HARBORRAG_ENV` is `de
 Compose default, because its listener beyond loopback and its plaintext links to the data
 services are development-only acknowledgements. The wrapper runs
 `harborrag-mcp --http --preflight` before it starts the server, so a missing setting is one
-line and not a restart loop. Remote MCP needs TLS and a production JWT/JWKS verifier, and
-the local container command intentionally does not provide it.
+line and not a restart loop. Remote MCP needs TLS at a reverse proxy and
+`HARBORRAG_MCP_AUTH_MODE=api_key`, and the local container command intentionally does not
+provide TLS.
 
 The MCP image records the commit it was built from in its
 `org.opencontainers.image.revision` label. The wrapper passes it when it builds, compares it
@@ -463,3 +470,21 @@ deployment-specific authorization policy, TLS and network policy, secret deliver
 restore, resource limits, alert thresholds, and end-to-end tests against their chosen source
 systems. Review the [runtime reliability boundary](../architecture/runtime-reliability.md)
 before choosing worker, retry, timeout, retention and recovery policy.
+
+### Limit refused requests at the reverse proxy
+
+HarborRAG limits the requests of each caller, but some refused requests never count towards
+a limit, so no HarborRAG limit slows down a client that keeps sending them:
+
+- **HTTP API.** A `/v1` request counts once its key, tenant and role checks pass. A missing
+  or bad key (`401`), a role that is too low (`403`) and a tenant the key does not reach
+  (`404`) never count. After the checks every request counts, even one that then fails, such
+  as a `404` for an unknown passage. See
+  [Request rates and concurrency](../../users/chat/limits.md#request-rates-and-concurrency).
+- **MCP server.** A request to `/mcp` or `/api/tools` counts once its credential is verified,
+  so a refused tool call counts too. A missing or bad key (`401`) never counts, and neither
+  does any request to `/api/config`, `/healthz` or the status page. See
+  [Request limits](../../users/detailed-guides/mcp-server/server-operations.md#request-limits).
+
+Limit requests per client address at the reverse proxy in front of both services. Callers
+behind one shared address share that limit, so set it above what they need together.

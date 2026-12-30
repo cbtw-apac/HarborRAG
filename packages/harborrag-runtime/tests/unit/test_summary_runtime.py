@@ -1,6 +1,7 @@
 """Runtime wiring for independently scheduled summary projection."""
 
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -30,17 +31,24 @@ from harborrag_runtime.topology.summary_factory import SummaryRuntimeFactory
 from harborrag_runtime.topology.summary_inputs import SummaryInputLoader
 from harborrag_runtime.topology.summary_policy import build_summary_policy
 
+pytestmark = pytest.mark.unit
 
-def _authority(control):
+
+def _authority(control: object) -> Callable[..., AbstractAsyncContextManager[object]]:
+    """Return a stand-in for ``connect_topology_authority`` that yields ``control``."""
+
     @asynccontextmanager
-    async def connect(*_args, **_kwargs):
+    async def connect(*_args: object, **_kwargs: object) -> AsyncIterator[object]:
         yield control
 
     return connect
 
 
 @pytest.mark.asyncio
-async def test_summary_factory_initializes_and_synchronizes_managed_policy(monkeypatch):
+async def test_summary_factory_initializes_and_synchronizes_managed_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A graph-build tenant configures indexing and gets a policy only for its enabled scopes."""
     tenant = GraphBuildTenantConfig(
         tenant_id="managed",
         mode="llm",
@@ -85,7 +93,10 @@ async def test_summary_factory_initializes_and_synchronizes_managed_policy(monke
 
 
 @pytest.mark.asyncio
-async def test_summary_factory_synchronizes_discovered_scopes_without_yaml_tenant(monkeypatch):
+async def test_summary_factory_synchronizes_discovered_scopes_without_yaml_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tenant graph build does not name gets a policy for every discovered scope."""
     monkeypatch.setattr(
         summary_factory.GraphBuildConfig,
         "from_settings",
@@ -112,7 +123,190 @@ async def test_summary_factory_synchronizes_discovered_scopes_without_yaml_tenan
     ]
 
 
-def test_summary_factory_pins_generator_policy_and_composes_service(monkeypatch):
+SHARED_TENANT = "DEFAULT"
+PUBLISHED_SCOPES = ("scope-engineering", "scope-finance")
+
+
+def _shared_processing(
+    monkeypatch: pytest.MonkeyPatch,
+    config: GraphBuildConfig,
+    discovered: tuple[str, ...],
+    *,
+    settings: RuntimeSettings | None = None,
+) -> tuple[SummaryRuntimeFactory, SimpleNamespace, SimpleNamespace, SummaryPolicy]:
+    """Build a factory with shared summary processing approved for ``DEFAULT``, unless told.
+
+    Its topology double holds only ``published_source_scope_ids``, which answers
+    ``PUBLISHED_SCOPES`` for any tenant, so a call to any other topology read fails.
+    ``settings`` replaces the approved settings, for a worker without the approval.
+    """
+    monkeypatch.setattr(summary_factory.GraphBuildConfig, "from_settings", lambda _settings: config)
+    policy = SummaryPolicy(model_fingerprint="model")
+    monkeypatch.setattr(summary_factory, "build_summary_policy", lambda *_args: policy)
+    summaries = SimpleNamespace(
+        source_scope_ids=AsyncMock(return_value=discovered),
+        configure=AsyncMock(),
+        allow_shared_processing=Mock(),
+    )
+    topology = SimpleNamespace(
+        published_source_scope_ids=AsyncMock(return_value=PUBLISHED_SCOPES),
+        configure_indexing=AsyncMock(),
+    )
+    settings = settings or RuntimeSettings(
+        tenant_id=SHARED_TENANT,
+        topology_parent_enabled=True,
+        summary_processing_allowed=True,
+        summary_processing_revision="approved-v2",
+    )
+    factory = SummaryRuntimeFactory(
+        settings, SimpleNamespace(summaries=summaries, topology=topology), Mock(), Mock()
+    )
+    return factory, summaries, topology, policy
+
+
+def _configured_scopes(summaries: SimpleNamespace) -> dict[str, SummaryPolicy | None]:
+    """Map each configured source scope to its policy, or to ``None`` when it is disabled."""
+    return {
+        call.args[1]: call.args[2]
+        for call in summaries.configure.await_args_list
+        if call.args[1] != "@tenant"
+    }
+
+
+def _one_enabled_source(tenant_id: str) -> GraphBuildConfig:
+    """Return a graph build where ``tenant_id`` enables ``scope-engineering`` only."""
+    return GraphBuildConfig(
+        tenants=[
+            GraphBuildTenantConfig(
+                tenant_id=tenant_id,
+                mode="llm",
+                sources=[
+                    GraphBuildSourceConfig(source_scope_id="scope-engineering"),
+                    GraphBuildSourceConfig(source_scope_id="scope-finance", enabled=False),
+                ],
+            )
+        ]
+    )
+
+
+def _approved(policy: SummaryPolicy) -> SummaryPolicy:
+    """Return ``policy`` under the revision of the shared processing approval."""
+    return policy.model_copy(update={"processing_policy_revision": "approved-v2"})
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_shared_summary_processing_enables_every_scope_with_an_active_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every published scope of the approved tenant runs under the approval's revision.
+
+    Behaviour is kept from the corpus-mode query this read replaced, which listed the
+    same scopes.
+
+    Kills: the factory reading another topology method than the published scopes; the
+    published scopes ignored, so the approval enables nothing.
+    """
+    factory, summaries, topology, policy = _shared_processing(
+        monkeypatch, GraphBuildConfig(), discovered=PUBLISHED_SCOPES
+    )
+
+    await factory.synchronize(SHARED_TENANT)
+
+    topology.published_source_scope_ids.assert_awaited_once_with(SHARED_TENANT)
+    assert _configured_scopes(summaries) == {
+        "scope-engineering": _approved(policy),
+        "scope-finance": _approved(policy),
+    }
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_shared_summary_processing_skips_scopes_without_an_active_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A known or declared scope with no published document stays disabled.
+
+    Kills: every discovered or declared scope enabled, published or not.
+    """
+    config = GraphBuildConfig(
+        tenants=[
+            GraphBuildTenantConfig(
+                tenant_id=SHARED_TENANT,
+                mode="llm",
+                sources=[GraphBuildSourceConfig(source_scope_id="scope-planned")],
+            )
+        ]
+    )
+    factory, summaries, _, policy = _shared_processing(
+        monkeypatch, config, discovered=(*PUBLISHED_SCOPES, "scope-archive")
+    )
+
+    await factory.synchronize(SHARED_TENANT)
+
+    assert _configured_scopes(summaries) == {
+        "scope-archive": None,
+        "scope-engineering": _approved(policy),
+        "scope-finance": _approved(policy),
+        "scope-planned": None,
+    }
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_shared_summary_processing_never_applies_to_another_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another tenant keeps its own graph-build switches and gets neither approval nor scopes.
+
+    Kills: the tenant check dropped from the approval, its revision or the published scopes.
+    """
+    factory, summaries, topology, policy = _shared_processing(
+        monkeypatch, _one_enabled_source("OTHER"), discovered=()
+    )
+
+    await factory.initialize("OTHER")
+    await factory.synchronize("OTHER")
+
+    summaries.allow_shared_processing.assert_not_called()
+    topology.published_source_scope_ids.assert_not_awaited()
+    assert _configured_scopes(summaries) == {"scope-engineering": policy, "scope-finance": None}
+    assert policy.processing_policy_revision is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_own_tenant_without_the_approval_gets_no_shared_processing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker's own tenant without the approval keeps its graph-build switches.
+
+    Its scopes then run on permission snapshots, as the approval is not granted.
+
+    Kills: the approval term dropped from ``initialize``, which grants shared processing
+    without the operator's approval; dropped from ``synchronize``, which enables every
+    published scope, disabled sources included; dropped from ``policy``, which stamps the
+    approval's revision on the tenant's cards.
+    """
+    factory, summaries, topology, policy = _shared_processing(
+        monkeypatch,
+        _one_enabled_source(SHARED_TENANT),
+        discovered=(),
+        settings=RuntimeSettings(tenant_id=SHARED_TENANT, topology_parent_enabled=True),
+    )
+
+    await factory.initialize(SHARED_TENANT)
+    await factory.synchronize(SHARED_TENANT)
+
+    summaries.allow_shared_processing.assert_not_called()
+    topology.published_source_scope_ids.assert_not_awaited()
+    assert _configured_scopes(summaries) == {"scope-engineering": policy, "scope-finance": None}
+
+
+def test_summary_factory_pins_generator_policy_and_composes_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The generator is pinned to the summary model and refuses a changed model configuration."""
     settings = RuntimeSettings(topology_parent_model="summary-model")
     factory = SummaryRuntimeFactory(settings, Mock(), Mock(), Mock())
     policy = SummaryPolicy(model_fingerprint="model")
@@ -153,7 +347,10 @@ def test_summary_factory_pins_generator_policy_and_composes_service(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_connect_summaries_builds_store_and_initializes_factory(monkeypatch):
+async def test_connect_summaries_builds_store_and_initializes_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connecting summaries opens the object store, initializes the factory and closes the store."""
     settings = RuntimeSettings()
     effective = settings.model_copy(update={"summary_task_queue": "effective"})
     config = Mock()
@@ -184,7 +381,10 @@ async def test_connect_summaries_builds_store_and_initializes_factory(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_summary_administration_operations_delegate_to_composed_ports(monkeypatch):
+async def test_summary_administration_operations_delegate_to_composed_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each summary administration operation delegates to the composed repository or service."""
     settings = RuntimeSettings()
     summaries = SimpleNamespace(
         status=AsyncMock(return_value=("ready",)),
@@ -232,7 +432,10 @@ async def test_summary_administration_operations_delegate_to_composed_ports(monk
 
 
 @pytest.mark.asyncio
-async def test_summary_temporal_adapters_are_loaded_on_demand(monkeypatch):
+async def test_summary_temporal_adapters_are_loaded_on_demand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Temporal client and the summary watcher are imported only when they are used."""
     from harborrag_runtime.temporal import connection
     from harborrag_runtime.topology import summary_worker
 
@@ -251,7 +454,10 @@ async def test_summary_temporal_adapters_are_loaded_on_demand(monkeypatch):
     watch.assert_awaited_once_with(client, factory, "tenant")
 
 
-def test_summary_policy_loads_catalog_only_when_not_supplied(monkeypatch):
+def test_summary_policy_loads_catalog_only_when_not_supplied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The summary policy reads the model catalog only when the caller supplies none."""
     settings = RuntimeSettings()
     catalog = object()
     loaded = Mock(return_value=catalog)
@@ -275,7 +481,10 @@ def test_summary_policy_loads_catalog_only_when_not_supplied(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_derived_factory_opens_resources_lazily_for_cleanup(monkeypatch):
+async def test_derived_factory_opens_resources_lazily_for_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cleanup opens the vector store only when there are records to delete."""
     vectors = SimpleNamespace(connect=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(derived_factory, "build_vector_repository", lambda _settings: vectors)
     cleaner = SimpleNamespace(delete=AsyncMock(return_value=2))
@@ -294,7 +503,8 @@ async def test_derived_factory_opens_resources_lazily_for_cleanup(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_derived_factory_composes_enabled_enrichment(monkeypatch):
+async def test_derived_factory_composes_enabled_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enabled enrichment composes its coordinator and closes every resource it opened."""
     settings = RuntimeSettings(
         topology_derived_enabled=True,
         topology_parent_enabled=True,
@@ -373,7 +583,8 @@ async def test_derived_factory_composes_enabled_enrichment(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_derived_factory_rejects_missing_canonical_inputs():
+async def test_derived_factory_rejects_missing_canonical_inputs() -> None:
+    """Derived enrichment reports disabled, and refuses a build without its canonical inputs."""
     disabled = DerivedRuntimeFactory(RuntimeSettings(), Mock(), Mock(), Mock(), Mock())
     assert await disabled.complete("tenant", "build") == {
         "contextual": "disabled",
@@ -403,6 +614,7 @@ async def test_derived_factory_rejects_missing_canonical_inputs():
 
 
 def _summary_lease() -> SummaryLease:
+    """Return a one-minute lease on ``tenant/scope`` under a plain policy."""
     return SummaryLease(
         tenant_id="tenant",
         source_scope_id="scope",
@@ -414,7 +626,8 @@ def _summary_lease() -> SummaryLease:
 
 
 @pytest.mark.asyncio
-async def test_summary_input_loader_builds_empty_source_and_rejects_changed_manifests():
+async def test_summary_input_loader_builds_empty_source_and_rejects_changed_manifests() -> None:
+    """An empty source gets a source card, and inputs that changed since the snapshot are refused."""
     repository = SimpleNamespace(
         source_documents=AsyncMock(return_value=[]),
         retained_nodes=AsyncMock(return_value=()),
@@ -456,7 +669,8 @@ async def test_summary_input_loader_builds_empty_source_and_rejects_changed_mani
         await loader.load(lease, current)
 
 
-def test_summary_input_loader_merges_only_stable_in_scope_nodes():
+def test_summary_input_loader_merges_only_stable_in_scope_nodes() -> None:
+    """A node of another owner is refused, one of another scope is skipped, one stays per key."""
     lease = _summary_lease()
 
     def node(owner="tenant", scope="scope", title="Source"):

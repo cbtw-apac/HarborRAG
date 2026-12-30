@@ -15,7 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
 
-from harborrag_app.api.auth.access import require_role
+from harborrag_app.api.auth.access import StreamRecheckDependency
 from harborrag_app.api.capacity_dependency import require_api_capacity
 from harborrag_app.api.dependencies import (
     OperationsDependency,
@@ -23,9 +23,10 @@ from harborrag_app.api.dependencies import (
     ScopeDependency,
 )
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
+from harborrag_app.api.sse import bounded_sse_frames, rechecked_frames, with_heartbeat
 from harborrag_app.api.v1.admin.dependencies import error_responses
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
+from harborrag_app.operations.schemas.common import StorableId
 from harborrag_app.operations.schemas.connections import IngestionOut, IngestionStartRequest
 from harborrag_app.operations.schemas.ingestions import (
     IngestionDocumentPage,
@@ -37,6 +38,8 @@ from harborrag_app.operations.schemas.ingestions import (
 from harborrag_core.contracts.events import HarborEvent, event_prefix
 
 HEARTBEAT_SECONDS = 15.0
+_LARGEST_EVENT_SEQ = 2**31 - 1
+"""The largest sequence the event store's column holds; the driver refuses a larger one."""
 _SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 router = APIRouter(
@@ -70,7 +73,6 @@ or 409 -- documenting them would only mislead callers.
     summary="Start an ingestion",
     responses=error_responses(409, 422, 501),
     **route_kwargs("start_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["start_ingestion"].role))],
 )
 async def start_ingestion(
     operations: OperationsDependency,
@@ -88,7 +90,6 @@ async def start_ingestion(
     "",
     responses=LIST_ERROR_RESPONSES,
     **route_kwargs("list_ingestions"),
-    dependencies=[Depends(require_role(OPERATIONS["list_ingestions"].role))],
 )
 async def list_ingestions(
     operations: OperationsDependency,
@@ -103,10 +104,9 @@ async def list_ingestions(
     "/{ingestion_id}",
     responses=ERROR_RESPONSES,
     **route_kwargs("get_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["get_ingestion"].role))],
 )
 async def get_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """One ingestion run of the tenant."""
     return await operations.get_ingestion(scope, ingestion_id)
@@ -116,10 +116,9 @@ async def get_ingestion(
     "/{ingestion_id}/documents",
     responses=ERROR_RESPONSES,
     **route_kwargs("list_ingestion_documents"),
-    dependencies=[Depends(require_role(OPERATIONS["list_ingestion_documents"].role))],
 )
 async def list_ingestion_documents(
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     query: Annotated[IngestionDocumentQuery, Query()],
@@ -132,13 +131,13 @@ async def list_ingestion_documents(
     "/{ingestion_id}/events",
     responses=ERROR_RESPONSES,
     **route_kwargs("stream_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["stream_ingestion"].role))],
 )
 async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and header
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     context: ResponseContextDependency,
+    recheck: StreamRecheckDependency,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse | Response:
     """Replay a run's stored events, then tail it live (SSE), until ``run.completed``.
@@ -147,7 +146,9 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     ``: ping`` frames flow while the run is quiet, and the stream's own deadline
     (``api_stream_timeout_seconds``) ends it with an in-band ``error`` event,
     ``deadline_exceeded``. Nothing here waits on the first event, so the request-level
-    deadline never cuts a quiet stream.
+    deadline never cuts a quiet stream. The key check runs again at least every
+    ``access_cache_ttl_seconds``. Once it fails, or the run's events can no longer be read,
+    one ``error`` event ends the stream.
 
     A run that has ended is read first: its events come from the store alone, so that wait is
     bounded, and a reconnect with nothing left after ``Last-Event-ID`` answers ``204``, which
@@ -174,7 +175,7 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     return StreamingResponse(
         with_heartbeat(
             bounded_sse_frames(
-                _frames(),
+                rechecked_frames(_frames(), recheck=recheck),
                 timeout_seconds=max(deadline - loop.time(), 0.001),
                 error_message="Ingestion event stream exceeded its server deadline",
             ),
@@ -186,13 +187,14 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
 
 
 def _parse_after_seq(last_event_id: str | None) -> int | None:
+    """Return the event sequence a client resumes after, ``None`` for one no event can have."""
     if last_event_id is None:
         return None
     try:
         sequence = int(last_event_id)
-        return sequence if sequence >= 0 else None
     except ValueError:
         return None
+    return sequence if 0 <= sequence <= _LARGEST_EVENT_SEQ else None
 
 
 def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:
@@ -205,10 +207,9 @@ def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:
     "/{ingestion_id}/pause",
     responses=ERROR_RESPONSES,
     **route_kwargs("pause_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["pause_ingestion"].role))],
 )
 async def pause_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Pause a run; 409 when its status does not allow it."""
     return await operations.pause_ingestion(scope, ingestion_id)
@@ -218,10 +219,9 @@ async def pause_ingestion(
     "/{ingestion_id}/resume",
     responses=ERROR_RESPONSES,
     **route_kwargs("resume_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["resume_ingestion"].role))],
 )
 async def resume_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Resume a run; 409 when its status does not allow it."""
     return await operations.resume_ingestion(scope, ingestion_id)
@@ -231,10 +231,9 @@ async def resume_ingestion(
     "/{ingestion_id}/cancel",
     responses=ERROR_RESPONSES,
     **route_kwargs("cancel_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["cancel_ingestion"].role))],
 )
 async def cancel_ingestion(
-    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+    ingestion_id: StorableId, operations: OperationsDependency, scope: ScopeDependency
 ) -> IngestionOut:
     """Cancel a run; 409 when its status does not allow it."""
     return await operations.cancel_ingestion(scope, ingestion_id)
@@ -244,10 +243,9 @@ async def cancel_ingestion(
     "/{ingestion_id}/retry-failures",
     responses=ERROR_RESPONSES,
     **route_kwargs("retry_ingestion_failures"),
-    dependencies=[Depends(require_role(OPERATIONS["retry_ingestion_failures"].role))],
 )
 async def retry_ingestion_failures(  # noqa: PLR0913 - the route's dependencies and body
-    ingestion_id: str,
+    ingestion_id: StorableId,
     operations: OperationsDependency,
     scope: ScopeDependency,
     response: Response,

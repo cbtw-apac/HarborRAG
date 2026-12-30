@@ -17,16 +17,23 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
     FakeUsageRepository,
+    tenant_reader,
 )
 
 pytestmark = pytest.mark.unit
 
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
+
 IDENTITY = ConversationIdentity("ACME", "svc-1", "session-1", "alice@example.com")
-OPTIONS = ChatExecutionOptions(session_id="session-1", user_id="alice@example.com")
+OPTIONS = ChatExecutionOptions(
+    access=READER_ACCESS, session_id="session-1", user_id="alice@example.com"
+)
 
 
 def _service(
@@ -35,7 +42,7 @@ def _service(
     usage: FakeUsageRepository | None = None,
     cost: float | None = None,
 ) -> ChatApplicationService:
-    runtime = FakeRuntime(FakeChatFacade(cost=cost), FakeRetrievalFacade())
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(cost=cost)), FakeRetrievalFacade())
     return ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type]
         RuntimeSettings(),
@@ -106,6 +113,7 @@ async def test_usage_totals_are_readable_per_tenant_and_per_user() -> None:
 async def test_a_usage_repository_failure_does_not_fail_the_turn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A failing usage repository is logged and the turn still answers."""
     memory = await _session()
     usage = FakeUsageRepository(RuntimeError("ledger unavailable"))
 
@@ -119,6 +127,7 @@ async def test_a_usage_repository_failure_does_not_fail_the_turn(
 
 @pytest.mark.asyncio
 async def test_a_deployment_with_no_usage_ledger_still_answers() -> None:
+    """Without a usage ledger the turn answers and reports no cost."""
     memory = await _session()
 
     response = await _complete(_service(memory))
@@ -130,7 +139,6 @@ async def test_a_deployment_with_no_usage_ledger_still_answers() -> None:
 @pytest.mark.asyncio
 async def test_a_conversation_is_owned_by_the_user_not_the_credential() -> None:
     """The same principal acting for a different person sees a different session."""
-
     memory = await _session()
     service = _service(memory)
 
@@ -139,5 +147,7 @@ async def test_a_conversation_is_owned_by_the_user_not_the_credential() -> None:
             "Hello",
             tenant_id="ACME",
             principal_id="svc-1",
-            options=ChatExecutionOptions(session_id="session-1", user_id="bob@example.com"),
+            options=ChatExecutionOptions(
+                access=READER_ACCESS, session_id="session-1", user_id="bob@example.com"
+            ),
         )

@@ -13,9 +13,12 @@ from harborrag_runtime.application.chat import ChatApplicationService, ChatExecu
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime, tenant_reader
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 
 class _BrokenAppendMemory(InMemoryConversationMemory):
@@ -37,7 +40,6 @@ async def test_an_exchange_the_store_refuses_fails_the_turn_without_logging_the_
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The completion id must be in history, so an unstored answer is not returned."""
-
     memory = _BrokenAppendMemory()
     identity = ConversationIdentity("ACME", "reader-1", "session-1", "reader-1")
     await memory.create(identity)
@@ -51,7 +53,9 @@ async def test_an_exchange_the_store_refuses_fails_the_turn_without_logging_the_
             "Secret question text",
             tenant_id="ACME",
             principal_id="reader-1",
-            options=ChatExecutionOptions(session_id="session-1", user_id="reader-1"),
+            options=ChatExecutionOptions(
+                access=READER_ACCESS, session_id="session-1", user_id="reader-1"
+            ),
         )
 
     assert "Secret question text" not in caplog.text
@@ -59,6 +63,7 @@ async def test_an_exchange_the_store_refuses_fails_the_turn_without_logging_the_
 
 @pytest.mark.asyncio
 async def test_an_answered_turn_is_stored_once_under_the_completion_id() -> None:
+    """An answered turn is stored once, keyed by the completion ID."""
     memory = InMemoryConversationMemory()
     identity = ConversationIdentity("ACME", "reader-1", "session-1", "reader-1")
     await memory.create(identity)
@@ -68,7 +73,9 @@ async def test_an_answered_turn_is_stored_once_under_the_completion_id() -> None
         "Hello",
         tenant_id="ACME",
         principal_id="reader-1",
-        options=ChatExecutionOptions(session_id="session-1", user_id="reader-1", trace_id="a" * 32),
+        options=ChatExecutionOptions(
+            access=READER_ACCESS, session_id="session-1", user_id="reader-1", trace_id="a" * 32
+        ),
     )
 
     question, answer = await memory.recent_messages(identity, limit=10)

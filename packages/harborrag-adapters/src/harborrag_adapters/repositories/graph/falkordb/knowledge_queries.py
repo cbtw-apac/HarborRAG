@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.knowledge_mapping import (
@@ -37,27 +39,35 @@ from harborrag_core.retrieval import (
 )
 from harborrag_core.storage import StorageOperationContext
 
-# Mirrors the Field(ge=..., le=...) bounds on GraphPathQuery/GraphSubgraphQuery in
-# harborrag_core.retrieval.graph. traverse() is reached without one of those query models,
-# so TraversalBounds below re-states the same envelope for that path.
 MIN_TRAVERSAL_DEPTH = 1
 MAX_TRAVERSAL_DEPTH = 8
 MIN_TRAVERSAL_NODES = 1
 MAX_TRAVERSAL_NODES = 5_000
 
-# How many matching triplets a read may collect before ordering them; see search_triplets.
 TRIPLET_SCAN_LIMIT = 500
+"""How many matching triplets a read may collect before ordering them; see search_triplets."""
 
 
 @dataclass(frozen=True, slots=True)
 class TraversalBounds:
-    """Envelope for one bounded traversal, validated on construction."""
+    """Envelope for one bounded traversal, validated on construction.
+
+    The limits mirror the ``Field(ge=..., le=...)`` bounds of ``GraphPathQuery`` and
+    ``GraphSubgraphQuery``. ``traverse`` is reached without one of those query models,
+    so this restates the same envelope for it.
+
+    Attributes:
+        max_depth: Most relations on one walked path.
+        max_nodes: Most nodes returned.
+        direction: ``outgoing``, ``incoming`` or ``both``.
+    """
 
     max_depth: int
     max_nodes: int
     direction: str
 
     def __post_init__(self) -> None:
+        """Reject a depth or node bound outside the traversal envelope."""
         if not MIN_TRAVERSAL_DEPTH <= self.max_depth <= MAX_TRAVERSAL_DEPTH:
             raise ValueError(
                 f"graph traversal depth must be between "
@@ -75,10 +85,26 @@ async def traverse(
     start_node_key: str,
     *,
     bounds: TraversalBounds,
+    access: Mapping[str, Any],
     context: StorageOperationContext,
 ) -> KnowledgeGraphTraversal:
-    """Traverse a bounded graph without exposing provider node IDs."""
+    """Traverse a bounded graph without exposing provider node IDs.
 
+    A path is read only when every node and relation on it passes ``access_predicate``,
+    so the walk never steps through a record the caller may not read.
+
+    Args:
+        database: Client of the tenant's graph.
+        start_node_key: Node the walk starts from.
+        bounds: Depth, node and direction bounds of the walk.
+        access: ``access_parameters`` of the caller's scope, built before ``database``
+            was opened.
+        context: Storage context of the tenant whose graph is read.
+
+    Returns:
+        The nodes and relations of the walked paths, shortest first, up to
+        ``bounds.max_nodes`` nodes.
+    """
     max_depth, max_nodes, direction = bounds.max_depth, bounds.max_nodes, bounds.direction
     if not start_node_key.strip():
         raise ValueError("graph traversal start_node_key must be non-empty")
@@ -93,10 +119,12 @@ async def traverse(
           AND start.node_key = $start_node_key
           AND start.graph_schema_version = $graph_schema_version
           AND all(node IN nodes(path) WHERE node.tenant_id = $tenant_id
-                  AND node.graph_schema_version = $graph_schema_version)
+                  AND node.graph_schema_version = $graph_schema_version
+                  AND {access_predicate("node")})
           AND all(relation IN relationships(path)
                   WHERE relation.tenant_id = $tenant_id
-                    AND relation.graph_schema_version = $graph_schema_version)
+                    AND relation.graph_schema_version = $graph_schema_version
+                    AND {access_predicate("relation")})
         RETURN nodes(path) AS path_nodes,
                relationships(path) AS path_relations
         ORDER BY size(path_relations)
@@ -107,6 +135,7 @@ async def traverse(
             "graph_schema_version": GRAPH_SCHEMA_VERSION,
             "start_node_key": start_node_key,
             "path_limit": path_limit + 1,
+            **access,
         },
     )
     return build_knowledge_traversal(rows, max_nodes=max_nodes, path_limit=path_limit)
@@ -133,9 +162,9 @@ async def search_triplets(
     at ``TRIPLET_SCAN_LIMIT`` before ordering: sorting every CONTAINS edge of a project
     with 156k issues to return ten of them timed out, so the relation_id order is exact
     whenever the matches fit under the cap and covers the first ``TRIPLET_SCAN_LIMIT``
-    otherwise, which ``truncated`` then reports.
+    otherwise, which ``truncated`` then reports. The scan cap is at least ``limit + 1``,
+    so a cut scan always reports truncation.
     """
-
     anchors: dict[str, str | None] = {"subject": None, "object": None}
     for role, selector in (("subject", query.subject), ("object", query.object)):
         if selector is None:
@@ -162,7 +191,6 @@ async def search_triplets(
             **access_parameters(query.access_scope),
         },
     )
-    # The scan cap is at least limit + 1, so a cut scan always reports truncation.
     return GraphTripletResult(
         triplets=tuple(KnowledgeGraphMapper.triplet(row) for row in rows[: query.limit]),
         truncated=len(rows) > query.limit,
@@ -170,8 +198,7 @@ async def search_triplets(
 
 
 def _triplet_anchor(anchors: dict[str, str | None]) -> str | None:
-    """The bound endpoint to start from; the subject wins when both are known."""
-
+    """Return the bound endpoint to start from; the subject wins when both are known."""
     return next((role for role in ("subject", "object") if anchors[role] is not None), None)
 
 
@@ -184,7 +211,6 @@ def _triplet_statement(query: GraphTripletQuery, *, anchor: str | None) -> str:
     for every type with few or no edges; scanning the edge index of the type and reading
     its endpoints with startNode/endNode costs only the edges of that type.
     """
-
     relation_type = (
         f":{RELATION_IDENTIFIERS[query.predicate]}" if query.predicate is not None else ""
     )
@@ -235,7 +261,6 @@ async def find_paths(
     context: StorageOperationContext,
 ) -> GraphPathResult:
     """Return bounded explicit paths without exposing provider node IDs."""
-
     return await AnchoredPathSearch(database).find(query, context=context)
 
 
@@ -255,8 +280,11 @@ async def expand_subgraph(
     match from an already-known frontier, so total work scales with max_nodes rather than
     with max_depth, and "closest node first" falls out of the level order for free instead
     of needing an ORDER BY over the full search space.
-    """
 
+    Each level looks up its frontier, then hops behind a ``WITH``. In one MATCH the
+    planner preferred the indexed ``related.tenant_id`` equality, scanned every node in
+    the tenant and traversed back to the frontier, and timed out at level two.
+    """
     tenant_id = str(context.tenant_id)
     relationship_types = [item.value for item in query.relationship_types]
     left, right = GraphTraversalSyntax.arrows(query.direction)
@@ -280,9 +308,6 @@ async def expand_subgraph(
             break
         remaining = max(query.max_nodes - len(nodes), 1)
         level_limit = path_limit_for(remaining)
-        # The WITH between the frontier lookup and the hop is load-bearing: in one MATCH
-        # the planner preferred the indexed related.tenant_id equality, scanned every node
-        # in the tenant and traversed back to the frontier, and timed out at level two.
         rows = await read_retrieval_rows(
             database,
             f"""

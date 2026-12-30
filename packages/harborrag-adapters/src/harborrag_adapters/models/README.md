@@ -198,6 +198,9 @@ client = ChatClientFactory.create(
 - The privacy defaults turn off prompt and response logging, hash tenant and user
   identifiers, keep only allowlisted metadata, redact credential-shaped fields and
   bound logged content. Content logging must be switched on in each family.
+- Chat observations carry `key_id`, the public ID of the caller's key and never the key.
+  The LiteLLM Proxy metadata carries it too. A policy that sets its own
+  `metadata_allowlist` must add `key_id` to see it.
 
 Request metadata carries the correlation and isolation fields:
 

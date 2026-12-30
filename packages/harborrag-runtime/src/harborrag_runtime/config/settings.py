@@ -2,14 +2,14 @@
 
 pydantic-settings is a required dependency of this package, and this module is
 imported eagerly, by ``execution`` and by ``sdk.configuration`` among others.
-Warnings name a setting, never its value.
+Warnings and refusals name a setting, never its value.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import re
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
@@ -23,7 +23,7 @@ from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.ingestion.limits import MAX_BATCH_SIZE, MAX_DOCUMENT_CONCURRENCY
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.log_events import log_event
-from harborrag_core.security import ALL_TENANTS, RemoteTransportPolicy, corpus_mode_for_tenant
+from harborrag_core.security import RemoteTransportPolicy
 from harborrag_core.storage import (
     DEFAULT_STORAGE_NAMESPACE_PREFIX,
     STORAGE_NAMESPACE_PREFIX_PATTERN,
@@ -33,8 +33,6 @@ from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 
 if TYPE_CHECKING:
     from harborrag_runtime.config.parsers import ParserCatalog
-
-_SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 logger = logging.getLogger("harborrag.runtime.config")
 
@@ -56,7 +54,22 @@ With ``extra="ignore"`` a stale one would otherwise vanish without a word, and t
 stores it used to separate would silently share one namespace.
 """
 _warned_removed_environment: set[str] = set()
-"""Removed variables already warned about: settings are built many times per process."""
+"""Removed variables already warned about, since settings are built many times per process."""
+_ENVIRONMENT_PREFIX = "HARBORRAG_"
+"""Prefix of every variable the settings read, which a field name follows."""
+REMOVED_ACCESS_VARIABLES: tuple[str, ...] = (
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
+)
+"""Variables of the removed shared-tenant corpus access. A value in either refuses the start."""
+REMOVED_AUTH_VARIABLES: tuple[str, ...] = ("HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET")
+"""Variables of the API's removed JWT and unauthenticated modes. A value stops the API's start."""
+MCP_KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
+"""Variable that chose the MCP server's removed key file. Only ``MCP_KEY_STORE`` is accepted."""
+MCP_KEY_STORE = "postgres"
+"""The one key store left, which a 2.0 deployment may still name."""
+MCP_READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
+"""Variable that bound the MCP owner token to a tenant. A value stops the MCP server's start."""
 
 _REDIS_TRANSPORT = RemoteTransportPolicy(
     service="Redis",
@@ -86,11 +99,106 @@ def is_blank_secret(value: SecretStr | None) -> bool:
     return value is None or not value.get_secret_value().strip()
 
 
+def variables_with_a_value(names: Iterable[str], environ: Mapping[str, str]) -> list[str]:
+    """Return the variables that ``environ`` gives a value, whatever case it spells them in.
+
+    The settings read their variables in any case, so a guard that looks one up by its exact
+    name misses a lowercase line. A blank value, such as Compose's empty default, counts as
+    unset.
+
+    Args:
+        names: Variables to look for, in upper case.
+        environ: A process environment or the values of an env file.
+
+    Returns:
+        The names found, in the order of ``names``.
+    """
+    present = {name.upper() for name, value in environ.items() if value.strip()}
+    return [name for name in names if name in present]
+
+
+def removed_mcp_variables(environ: Mapping[str, str]) -> list[str]:
+    """Return the removed MCP server settings that ``environ`` gives a refused value.
+
+    Args:
+        environ: A process environment or the values of an env file.
+
+    Returns:
+        ``MCP_KEY_STORE_VARIABLE`` when any spelling of it names another store than
+        ``MCP_KEY_STORE``, then ``MCP_READER_TENANT_VARIABLE`` when it has any value.
+    """
+    other_stores = {
+        name: value for name, value in environ.items() if value.strip() != MCP_KEY_STORE
+    }
+    return [
+        *variables_with_a_value((MCP_KEY_STORE_VARIABLE,), other_stores),
+        *variables_with_a_value((MCP_READER_TENANT_VARIABLE,), environ),
+    ]
+
+
+def reject_removed_access_variables(environ: Mapping[str, str]) -> None:
+    """Refuse to start while a removed shared-tenant access variable has a value.
+
+    A name matches in any case and a blank value counts as unset, as ``variables_with_a_value``
+    reads them. The message names every variable that is set by its canonical name, in
+    sorted order, and the upgrade guide section to follow. It never holds a value.
+
+    Args:
+        environ: The process environment.
+
+    Raises:
+        ValueError: A variable in ``REMOVED_ACCESS_VARIABLES`` has a non-blank value.
+    """
+    names = sorted(variables_with_a_value(REMOVED_ACCESS_VARIABLES, environ))
+    if not names:
+        return
+    verb, pronoun = ("was", "it") if len(names) == 1 else ("were", "them")
+    raise ValueError(
+        f"{', '.join(names)} {verb} removed in 2.1.0; tenant access now comes only from "
+        f"group grants. Unset {pronoun}; see 'Remove the shared-tenant settings' in the "
+        "2.1.0 upgrade guide"
+    )
+
+
+def reject_removed_access_values(values: Mapping[object, object]) -> None:
+    """Refuse a removed access setting passed by code or set in the environment.
+
+    Each key stands for its variable, ``HARBORRAG_`` plus the key in any case, so a settings
+    argument or an SDK ``runtime:`` key is refused like the variable. A key that already has
+    the prefix, such as a line of the file ``_env_file`` names, stands for itself. A blank
+    or ``None`` value counts as unset and never hides a variable that holds a value. One
+    message names every removed setting found in ``values`` or in the process environment.
+
+    A file in the directory ``_secrets_dir`` names is not checked. The settings read only
+    the files named for their fields there, so ``values`` never holds a removed one.
+
+    Args:
+        values: Settings passed by code, keyed by settings field name or variable name.
+
+    Raises:
+        ValueError: A removed access setting has a non-blank value.
+    """
+    passed = {
+        name: text
+        for name, text in (
+            (_variable_name(key), "" if value is None else str(value))
+            for key, value in values.items()
+        )
+        if name in REMOVED_ACCESS_VARIABLES and text.strip()
+    }
+    reject_removed_access_variables({**os.environ, **passed})
+
+
+def _variable_name(key: object) -> str:
+    """Return the variable a settings key stands for, whether or not it has the prefix."""
+    return _ENVIRONMENT_PREFIX + str(key).upper().removeprefix(_ENVIRONMENT_PREFIX)
+
+
 class RuntimeSettings(BaseSettings):
     """Environment-driven settings for runtime composition."""
 
     model_config = SettingsConfigDict(
-        env_prefix="HARBORRAG_", extra="ignore", hide_input_in_errors=True
+        env_prefix=_ENVIRONMENT_PREFIX, extra="ignore", hide_input_in_errors=True
     )
 
     env: Literal["dev", "staging", "prod"] = Field(
@@ -103,9 +211,6 @@ class RuntimeSettings(BaseSettings):
         max_length=128,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
-    corpus_access_mode: Literal["source_acl", "tenant_shared"] = "source_acl"
-    # One tenant ID, or ``*`` to share the corpus of every tenant a caller names.
-    corpus_shared_tenant_id: str | None = None
     summary_processing_allowed: bool = False
     summary_processing_revision: str = Field(default="v1", min_length=1, max_length=128)
     control_db_url: SecretStr = SecretStr("sqlite+aiosqlite:///./harborrag_control.db")
@@ -119,6 +224,15 @@ class RuntimeSettings(BaseSettings):
         ),
     )
     control_db_max_overflow: int = Field(default=32, ge=0, le=200)
+    access_db_url: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Read-only login for permission lookups. Required outside dev, where the "
+            "access composition refuses to open without it; dev falls back to control_db_url."
+        ),
+    )
+    access_lookup_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    access_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     secrets_encryption_key: SecretStr | None = None
     secrets_encryption_key_file: Path | None = None
     temporal_target: str = "localhost:7233"
@@ -216,6 +330,15 @@ class RuntimeSettings(BaseSettings):
     falkordb_max_cached_tenants: int = Field(default=64, ge=1, le=10000)
     falkordb_ssl: bool = False
     falkordb_max_connections: int = Field(default=32, ge=1, le=1000)
+    falkordb_operation_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "Time allowed for one FalkorDB command on an open connection, and the time "
+            "limit of each graph label read. A large tenant raises it; FalkorDB's "
+            "TIMEOUT_MAX, when set, must be 0 or at least this value in milliseconds."
+        ),
+    )
     graph_relation_repair_concurrency: int = Field(default=8, ge=1, le=1000)
     retired_version_retention_days: int | None = Field(
         default=30,
@@ -247,6 +370,7 @@ class RuntimeSettings(BaseSettings):
     sparse_b: float = Field(default=0.75, ge=0, le=1)
     sparse_fixed_avg_len: float = Field(default=256.0, gt=0)
     retrieval_dense_weight: float = Field(default=0.7, ge=0, le=1)
+    retrieval_over_fetch_factor: int = Field(default=3, ge=1, le=10)
     chat_retrieval_top_k: int = Field(default=5, ge=1, le=50)
     chat_retrieval_graph_search: bool = False
     chat_retrieval_min_relevance: float = Field(
@@ -360,26 +484,42 @@ class RuntimeSettings(BaseSettings):
     @model_validator(mode="after")
     def _warn_removed_environment(self) -> RuntimeSettings:
         """Warn once per process about each removed variable the environment still sets."""
-        for name, hint in _REMOVED_ENVIRONMENT.items():
-            if name not in os.environ or name in _warned_removed_environment:
+        for name in variables_with_a_value(_REMOVED_ENVIRONMENT, os.environ):
+            if name in _warned_removed_environment:
                 continue
             _warned_removed_environment.add(name)
-            log_event(logger, "config.removed_setting_ignored", level=logging.WARNING, hint=hint)
+            log_event(
+                logger,
+                "config.removed_setting_ignored",
+                level=logging.WARNING,
+                hint=_REMOVED_ENVIRONMENT[name],
+            )
         return self
 
     @model_validator(mode="before")
     @classmethod
     def reject_renamed_tenant_variable(cls, data: object) -> object:
         """Refuse a process that still sets the removed HARBORRAG_INGESTION_TENANT_ID."""
-        if os.environ.get("HARBORRAG_INGESTION_TENANT_ID"):
+        if variables_with_a_value(("HARBORRAG_INGESTION_TENANT_ID",), os.environ):
             raise ValueError("HARBORRAG_INGESTION_TENANT_ID was renamed to HARBORRAG_TENANT_ID")
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_access_settings(cls, data: object) -> object:
+        """Refuse a removed access setting from the environment or from code.
+
+        The environment is read directly, because the settings drop unknown variables
+        before validation. Arguments are read from ``data`` before they are dropped too.
+        """
+        reject_removed_access_values(data if isinstance(data, Mapping) else {})
         return data
 
     @model_validator(mode="after")
     def _require_explicit_qdrant_grpc_port(self) -> RuntimeSettings:
         """Refuse a moved Qdrant REST port while gRPC would still dial the default port.
 
-        The message names neither the URL nor its port: what parses as a port can be
+        The message names neither the URL nor its port. What parses as a port can be
         a fragment of an unencoded password.
         """
         if (
@@ -401,43 +541,15 @@ class RuntimeSettings(BaseSettings):
             )
         return self
 
-    @field_validator("corpus_shared_tenant_id")
-    @classmethod
-    def validate_corpus_shared_tenant_id(cls, value: str | None) -> str | None:
-        """Accept one tenant ID or ``*``; an empty value means no shared tenant."""
-        if not value:
-            return None
-        if value != ALL_TENANTS and _SHARED_TENANT.fullmatch(value) is None:
-            raise ValueError(
-                "HARBORRAG_CORPUS_SHARED_TENANT_ID must be one tenant ID or "
-                f"'{ALL_TENANTS}' for every tenant"
-            )
-        return value
-
     @model_validator(mode="after")
     def validate_secret_urls(self) -> RuntimeSettings:
-        """Refuse corpus, control-database and remote-transport settings that do not fit.
+        """Refuse control-database and remote-transport settings that do not fit.
 
         The secrets encryption key is required only by the process that opens the
         control-plane secret store: ``CompositionRoot.production`` enforces it for any
         non-SQLite database. Reader-only processes such as the MCP server share these
         settings but never decrypt a stored secret, so they are not asked for the key.
         """
-        if self.corpus_access_mode == "tenant_shared" and not self.corpus_shared_tenant_id:
-            raise ValueError(
-                "HARBORRAG_CORPUS_SHARED_TENANT_ID is required for tenant_shared access"
-            )
-        if self.summary_processing_allowed and self.corpus_access_mode != "tenant_shared":
-            raise ValueError(
-                "shared summary processing requires HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared"
-            )
-        if self.summary_processing_allowed and (
-            corpus_mode_for_tenant(
-                self.corpus_access_mode, self.corpus_shared_tenant_id, self.tenant_id
-            )
-            != "tenant_shared"
-        ):
-            raise ValueError("shared summary processing tenant must match the configured corpus")
         control_db_url = self.control_db_url.get_secret_value().lower()
         is_sqlite_control_db = control_db_url.startswith("sqlite")
         if self.env != "dev" and is_sqlite_control_db:

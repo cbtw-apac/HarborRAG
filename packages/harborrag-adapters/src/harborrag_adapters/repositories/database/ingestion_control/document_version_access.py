@@ -1,4 +1,4 @@
-"""Read document identities and versions and restore retained versions for replay."""
+"""SQL reads of documents and their versions, and the restore of versions for a replay."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from harborrag_core.ingestion import (
     DocumentVersionSnapshot,
     DocumentVersionState,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 
 from .document_version_mapping import replay_state_from_row, snapshot_from_row
@@ -33,7 +34,11 @@ from .schema import (
 
 
 class DocumentVersionReader:
-    """Resolve published and durable document-version views."""
+    """Resolve published and durable document-version views.
+
+    Args:
+        client: Connected client of the control-plane database.
+    """
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
         """Use the control plane's session factory for version reads."""
@@ -43,7 +48,7 @@ class DocumentVersionReader:
         self,
         document_ids: Sequence[str],
     ) -> dict[str, ActiveDocumentVersion]:
-        """Return the active version of each published document in the batch."""
+        """Return the active version of each document that has one."""
         if not document_ids:
             return {}
         async with self._client.sessions() as session:
@@ -60,6 +65,35 @@ class DocumentVersionReader:
                 )
                 for row in result.mappings().all()
                 if row["active_document_version_id"] is not None
+            }
+
+    async def document_labels(self, document_ids: Sequence[str]) -> dict[str, SourceLabels]:
+        """Read the labels of the listed documents in one SELECT over ``documents``.
+
+        Rows whose ``project_id`` or ``source_id`` is NULL are filtered out in SQL.
+        """
+        if not document_ids:
+            return {}
+        async with self._client.sessions() as session:
+            result = await session.execute(
+                select(
+                    DOCUMENTS.c.document_id,
+                    DOCUMENTS.c.tenant_id,
+                    DOCUMENTS.c.project_id,
+                    DOCUMENTS.c.source_id,
+                ).where(
+                    DOCUMENTS.c.document_id.in_(tuple(document_ids)),
+                    DOCUMENTS.c.project_id.is_not(None),
+                    DOCUMENTS.c.source_id.is_not(None),
+                )
+            )
+            return {
+                required_text(row, "document_id"): SourceLabels(
+                    required_text(row, "tenant_id"),
+                    required_text(row, "project_id"),
+                    required_text(row, "source_id"),
+                )
+                for row in result.mappings().all()
             }
 
     async def document_identities(
@@ -119,7 +153,7 @@ class DocumentVersionReader:
         self,
         document_version_id: str,
     ) -> DocumentVersionSnapshot | None:
-        """Return the stored snapshot of any version, including a retired one."""
+        """Return a version, or ``None`` when it is unknown."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS).where(
@@ -133,7 +167,7 @@ class DocumentVersionReader:
         self,
         document_id: str,
     ) -> DocumentVersionSnapshot | None:
-        """Return the published snapshot or ``None`` for an unpublished document."""
+        """Return a document's active version, or ``None`` when none is active."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS)
@@ -216,6 +250,12 @@ class DocumentVersionReader:
         connection_id: str | None,
         source_item_ids: Sequence[str],
     ) -> tuple[RowMapping, ...]:
+        """Return the active source rows of the given source items, in a stable order.
+
+        One document can carry a ``source_items`` row per scope that discovered it. They
+        agree on identity and differ only in descriptor, so the duplicates are ordered by
+        connection and scope to keep the title stable across repair runs.
+        """
         if not source_item_ids:
             return ()
         filters = [
@@ -239,9 +279,6 @@ class DocumentVersionReader:
                 )
                 .join(SOURCE_ITEMS, SOURCE_ITEMS.c.document_id == DOCUMENTS.c.document_id)
                 .where(*filters)
-                # One document can carry a source_items row per scope that discovered it.
-                # They agree on identity and differ only in descriptor, so order the
-                # duplicates to keep the title this returns stable across repair runs.
                 .order_by(DOCUMENTS.c.connection_id, SOURCE_ITEMS.c.source_scope_id)
             )
             return tuple(result.mappings().all())
@@ -289,7 +326,12 @@ class DocumentVersionReader:
 
 
 class DocumentVersionReplay:
-    """Restore replayable versions without replacing immutable artifacts."""
+    """Restore replayable versions without replacing immutable artifacts.
+
+    Args:
+        client: Connected client of the control-plane database.
+        reader: Reader of the versions it restores.
+    """
 
     def __init__(
         self,
@@ -301,7 +343,14 @@ class DocumentVersionReplay:
         self._reader = reader
 
     async def prepare(self, document_version_id: str) -> DocumentVersionState:
-        """Restore a replayable version and cancel outstanding cleanup under a row lock."""
+        """Restore a failed, retired or purged version and cancel its cleanup.
+
+        A finished cleanup is cancelled too, without a reason code: it says nothing about
+        the points the replay writes. A purge or a running cleanup is transient, so those
+        raise ``HarborUnavailableError`` and the retried replay succeeds once they finish. A
+        purged version has no artifacts left, so it restores to PENDING and the same
+        deterministic version ID is rebuilt from the source again.
+        """
         async with self._client.sessions.begin() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS)
@@ -313,11 +362,7 @@ class DocumentVersionReplay:
                 raise HarborNotFoundError(f"document version does not exist: {document_version_id}")
             current = DocumentVersionState(row["status"])
             if current == DocumentVersionState.PURGING:
-                # Transient: once the purge finishes the version is PURGED, and the
-                # retried replay rebuilds it from the source.
                 raise HarborUnavailableError("document version is being purged")
-            # A PURGED version has no artifacts left, so it restores to PENDING and
-            # the same deterministic version id is rebuilt from the source again.
             if current not in {
                 DocumentVersionState.FAILED,
                 DocumentVersionState.RETIRED,
@@ -326,7 +371,6 @@ class DocumentVersionReplay:
                 return current
             cleanup = await self._locked_cleanup(session, document_version_id)
             if cleanup is not None and cleanup["status"] == CleanupJobState.RUNNING.value:
-                # Transient, like a purge: retrying after the cleanup finishes succeeds.
                 raise HarborUnavailableError("document version cleanup is currently running")
             restored = replay_state_from_row(row)
             now = utc_now()
@@ -335,10 +379,7 @@ class DocumentVersionReplay:
                 .where(DOCUMENT_VERSIONS.c.document_version_id == document_version_id)
                 .values(status=restored.value, updated_at=now)
             )
-            if cleanup is not None and cleanup["status"] in {
-                CleanupJobState.PENDING.value,
-                CleanupJobState.FAILED.value,
-            }:
+            if cleanup is not None:
                 await session.execute(
                     update(PROJECTION_CLEANUP_JOBS)
                     .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup["cleanup_job_id"])
@@ -352,7 +393,7 @@ class DocumentVersionReplay:
             return restored
 
     async def resume_failed(self, document_version_id: str) -> DocumentVersionState:
-        """Prepare a failed version for replay or return its unchanged state."""
+        """Restore a failed version for a replay; any other version keeps its state."""
         snapshot = await self._reader.get_version(document_version_id)
         if snapshot is None:
             raise HarborNotFoundError(f"document version does not exist: {document_version_id}")

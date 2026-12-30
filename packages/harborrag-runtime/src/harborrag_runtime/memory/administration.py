@@ -27,6 +27,7 @@ from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.ports.control_plane import PendingEffectRepositoryPort
 from harborrag_core.ports.conversation import MAX_CONVERSATION_PAGE_LIMIT, ConversationIdentity
 from harborrag_core.ports.memory import MemoryOwner, MemoryQuery, MemoryScope
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE
 
 from .erasure import SESSION_ERASURE, MemoryErasureJournal, stored_owner
 
@@ -235,7 +236,7 @@ class MemoryAdministrationService:
                 exist.
         """
         if owner.session_id is None or owner.principal_id is None:
-            raise HarborNotFoundError("Conversation session was not found")
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         identity = ConversationIdentity(
             owner.tenant_id,
             owner.principal_id,
@@ -243,7 +244,7 @@ class MemoryAdministrationService:
             owner.user_id or owner.principal_id,
         )
         if not await self._conversations.exists(identity):
-            raise HarborNotFoundError("Conversation session was not found")
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         effect_id = await self._erasure.begin(
             SESSION_ERASURE,
             owner,
@@ -356,6 +357,10 @@ class MemoryAdministrationService:
         A session whose memories could not be purged is still listed for the next
         erasure. Deleted sessions leave the listing, so each pass reads its first
         page again until a pass deletes nothing.
+
+        Args:
+            tenant_id: The tenant the sessions belong to.
+            user_id: The end user whose sessions are deleted.
 
         Returns:
             The session memories purged, and the ids of the sessions deleted.

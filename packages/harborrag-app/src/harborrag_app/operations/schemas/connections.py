@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, WithJsonSchema
 from pydantic.json_schema import JsonDict
 
-from harborrag_app.operations.schemas.common import ApiModel
+from harborrag_app.operations.schemas.common import ApiModel, StorableId, StorableText
 
 SourceTypeName = Literal["jira", "confluence", "sharepoint", "local_file", "github"]
 ConnectionStatusName = Literal["active", "needs_reauth", "error", "deleting"]
@@ -91,7 +91,7 @@ class ConnectionWriteRequest(ApiModel):
     """``PUT`` body: everything about one connection, config replaced as a whole."""
 
     source_type: SourceTypeName = Field(description="Required on create; can't change later")
-    name: str | None = Field(
+    name: StorableText | None = Field(
         default=None,
         min_length=1,
         max_length=255,
@@ -117,7 +117,7 @@ class ConnectionTestRequest(ApiModel):
     """``test`` body: form values to check before saving them."""
 
     source_type: SourceTypeName
-    name: str | None = Field(default=None, min_length=1, max_length=255)
+    name: StorableText | None = Field(default=None, min_length=1, max_length=255)
     credentials: dict[str, CredentialValueIn] = Field(
         default_factory=dict, description=_CREDENTIALS_HELP, json_schema_extra=_CREDENTIALS_SCHEMA
     )
@@ -137,7 +137,7 @@ class ConnectionTestRequest(ApiModel):
 class IngestionStartRequest(ApiModel):
     """``POST /v1/admin/ingestions`` body: the connection to ingest and how."""
 
-    project_id: str = Field(min_length=1, max_length=128, description="The connection's project")
+    project_id: StorableId = Field(description="The connection's project")
     connection_id: str = Field(pattern=ID_PATTERN, description="The connection to ingest")
     mode: Literal["incremental", "force"] = Field(
         default="incremental",
@@ -160,8 +160,8 @@ class IngestionStartRequest(ApiModel):
 class ProjectWriteRequest(ApiModel):
     """``PUT`` body of a project."""
 
-    project_name: str = Field(min_length=1, max_length=255)
-    project_description: str | None = Field(default=None, max_length=2000)
+    project_name: StorableText = Field(min_length=1, max_length=255)
+    project_description: StorableText | None = Field(default=None, max_length=2000)
 
 
 class LastIngestionOut(BaseModel):
@@ -173,7 +173,7 @@ class LastIngestionOut(BaseModel):
 
 
 class ConnectionStatsOut(BaseModel):
-    """Counts the stores answer cheaply; null where they cannot."""
+    """Counts the stores answer cheaply, null where they cannot."""
 
     documents: int | None
     chunks: int | None
@@ -191,9 +191,12 @@ class ConnectionOut(BaseModel):
     connection_ref: str = Field(
         description="project_id/connection_id; used in filters, documents and keys"
     )
+    source_id: str = Field(description="Source ID that access grants name")
     name: str
     credentials: dict[str, CredentialValueOut] = Field(
-        description="Fields from the source type's auth schema. Secret fields read back as SecretStatus."
+        description=(
+            "Fields from the source type's auth schema. Secret fields read back as SecretStatus."
+        )
     )
     config: dict[str, Any] = Field(description="What to sync, per the source type's config_schema")
     advanced: dict[str, Any] = Field(
@@ -274,7 +277,19 @@ class IngestionOut(BaseModel):
     )
     triggered_by: TriggeredByOut
     settings_revision: str = Field(
-        description="Fingerprint of the connection snapshot the run reads; empty before it starts"
+        description="Revision of the runtime settings the run pinned when it started, such as "
+        "rev_4. Changing the connection does not change it; connection_revision shows that. A "
+        "run that pinned no settings repeats its connection_revision here, or is empty "
+        "without one"
+    )
+    connection_revision: str | None = Field(
+        description="Identifies the connection version the run used. Runs of one "
+        "connection that used the same config, advanced settings and credentials share it, and "
+        "a change to any of them gives the next run a new one. A new value behind the same "
+        "secret reference, such as an env: name, does not. Two connections never share one, "
+        "even with the same settings. It is a digest, not the connection's ETag. null when "
+        "the run recorded none, such as a retry, whose documents keep the connection version "
+        "of the original run"
     )
     workflow_id: str
     run_id: str
@@ -381,7 +396,7 @@ class PreviewOut(BaseModel):
 
 
 class ConnectionTestOut(BaseModel):
-    """The checks run against a connection; nothing is stored."""
+    """The checks run against a connection, which store nothing."""
 
     ok: bool
     checks: list[CheckOut]
@@ -409,7 +424,9 @@ class JobAcceptedOut(BaseModel):
 class ProjectOut(BaseModel):
     """A project inside the tenant."""
 
-    project_id: str = Field(pattern=ID_PATTERN, description="Chosen by you; unique in the tenant")
+    project_id: str = Field(
+        description="Chosen by you, or kept from an imported file; unique in the tenant"
+    )
     tenant_id: str
     project_name: str
     project_description: str | None

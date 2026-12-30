@@ -1,4 +1,13 @@
+"""Graph search keeps only records of active document versions, and its queries stay bounded.
+
+The search tests are skipped while graph search is closed under ACL. Their repository
+doubles answer a missing access scope that the graph store refuses, so they cannot show
+what an accepted scope returns until the graph filter lands.
+"""
+
 from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 
 import pytest
 
@@ -22,9 +31,13 @@ from harborrag_core.retrieval import (
 )
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval import AuthoritativeGraphSearch
+from harborrag_engine.testing.retrieval_fakes import GRAPH_SEARCH_CLOSED_REASON
+
+pytestmark = pytest.mark.unit
 
 
 def node(version: str) -> GraphNodeRecord:
+    """Return the document version node of ``version`` of document ``document-1``."""
     return GraphNodeRecord(
         node_key=f"node-{version}",
         node_kind=KnowledgeNodeKind.DOCUMENT_VERSION,
@@ -39,6 +52,7 @@ def node(version: str) -> GraphNodeRecord:
 
 
 def triplet(version: str) -> GraphTriplet:
+    """Return the link from ``version``'s node to its section, all owned by that version."""
     subject = node(version)
     object_node = GraphNodeRecord(
         node_key=f"section-{version}",
@@ -68,20 +82,38 @@ def triplet(version: str) -> GraphTriplet:
 
 
 class Repository:
+    """Graph store double that answers an active and a retired version of one document.
+
+    Attributes:
+        query: The last triplet query it was asked, or ``None`` before the first.
+    """
+
+    query: GraphTripletQuery | None
+
     def __init__(self) -> None:
         self.query = None
 
-    async def search_triplets(self, query, *, context):
+    async def search_triplets(
+        self, query: GraphTripletQuery, *, context: StorageOperationContext
+    ) -> GraphTripletResult:
+        """Record ``query`` and return the active and the retired triplet."""
+        del context
         self.query = query
         return GraphTripletResult(
             triplets=(triplet("version-active"), triplet("version-retired")),
         )
 
-    async def find_paths(self, query, *, context):
+    async def find_paths(
+        self, query: GraphPathQuery, *, context: StorageOperationContext
+    ) -> GraphPathResult:
+        """Return no path."""
         del query, context
         return GraphPathResult(paths=())
 
-    async def expand_subgraph(self, query, *, context):
+    async def expand_subgraph(
+        self, query: GraphSubgraphQuery, *, context: StorageOperationContext
+    ) -> KnowledgeGraphTraversal:
+        """Return the nodes and relations of the active and the retired version."""
         del query, context
         active = triplet("version-active")
         stale = triplet("version-retired")
@@ -92,7 +124,12 @@ class Repository:
 
 
 class ActiveVersions:
-    async def active_versions(self, document_ids):
+    """Active version reader double in which ``version-active`` is document-1's version."""
+
+    async def active_versions(
+        self, document_ids: Sequence[str]
+    ) -> Mapping[str, ActiveDocumentVersion]:
+        """Return the active version of ``document-1``, the only document asked for."""
         assert tuple(document_ids) == ("document-1",)
         return {
             "document-1": ActiveDocumentVersion(
@@ -103,7 +140,12 @@ class ActiveVersions:
 
 
 class StableRepository(Repository):
-    async def search_triplets(self, query, *, context):
+    """Graph store double whose only triplet links a tenant to its data source."""
+
+    async def search_triplets(
+        self, query: GraphTripletQuery, *, context: StorageOperationContext
+    ) -> GraphTripletResult:
+        """Return the tenant to data source triplet, which belongs to no document."""
         del query, context
         tenant = GraphNodeRecord(
             node_key="tenant-1-key",
@@ -139,13 +181,20 @@ class StableRepository(Repository):
 
 
 class NoActiveVersions:
-    async def active_versions(self, document_ids):
+    """Active version reader double that is never asked about a document."""
+
+    async def active_versions(
+        self, document_ids: Sequence[str]
+    ) -> Mapping[str, ActiveDocumentVersion]:
+        """Return no version, and refuse to be asked about any document."""
         assert tuple(document_ids) == ()
         return {}
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_triplet_search_rejects_retired_projection_records() -> None:
+    """A retired version's triplet is dropped and counted stale, from a widened request."""
     repository = Repository()
     search = AuthoritativeGraphSearch(repository, ActiveVersions())  # type: ignore[arg-type]
 
@@ -156,11 +205,14 @@ async def test_triplet_search_rejects_retired_projection_records() -> None:
 
     assert [item.predicate.relation_id for item in result.triplets] == ["relation-version-active"]
     assert result.diagnostics.stale_count == 1
+    assert repository.query is not None
     assert repository.query.limit == 4
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_subgraph_removes_stale_nodes_and_relations() -> None:
+    """A subgraph keeps only the active version's nodes and relations."""
     search = AuthoritativeGraphSearch(Repository(), ActiveVersions())  # type: ignore[arg-type]
 
     result = await search.subgraph(
@@ -173,8 +225,10 @@ async def test_subgraph_removes_stale_nodes_and_relations() -> None:
     assert result.diagnostics.stale_count == 2
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_stable_tenant_and_source_nodes_are_visible_without_document_versions() -> None:
+    """A tenant to source triplet is kept without asking for any document version."""
     search = AuthoritativeGraphSearch(StableRepository(), NoActiveVersions())  # type: ignore[arg-type]
 
     result = await search.triplets(
@@ -188,6 +242,7 @@ async def test_stable_tenant_and_source_nodes_are_visible_without_document_versi
 
 
 def test_graph_query_contracts_reject_unbounded_or_ambiguous_requests() -> None:
+    """A triplet query without a selector, or a path from a node to itself, is refused."""
     with pytest.raises(ValueError, match="requires"):
         GraphTripletQuery()
     with pytest.raises(ValueError, match="different"):
@@ -195,13 +250,22 @@ def test_graph_query_contracts_reject_unbounded_or_ambiguous_requests() -> None:
 
 
 class WideningRepository(Repository):
-    """Answers with exactly as many nodes as it was asked for, all but one stale."""
+    """Answers with exactly as many nodes as it was asked for, all but one stale.
+
+    Attributes:
+        requested_max_nodes: The ``max_nodes`` of the last subgraph request.
+    """
+
+    requested_max_nodes: int | None
 
     def __init__(self) -> None:
         super().__init__()
-        self.requested_max_nodes: int | None = None
+        self.requested_max_nodes = None
 
-    async def expand_subgraph(self, query, *, context):
+    async def expand_subgraph(
+        self, query: GraphSubgraphQuery, *, context: StorageOperationContext
+    ) -> KnowledgeGraphTraversal:
+        """Record ``max_nodes`` and fill it with one active triplet and stale nodes."""
         del context
         self.requested_max_nodes = query.max_nodes
         active = triplet("version-active")
@@ -212,6 +276,7 @@ class WideningRepository(Repository):
         )
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_subgraph_widens_the_request_before_dropping_stale_nodes() -> None:
     """Post-filtering an unwidened request silently returns an inactive-heavy neighborhood.
@@ -220,7 +285,6 @@ async def test_subgraph_widens_the_request_before_dropping_stale_nodes() -> None
     superseded versions gets a handful back with truncated=False, which is
     indistinguishable from a genuinely small neighborhood.
     """
-
     repository = WideningRepository()
     search = AuthoritativeGraphSearch(repository, ActiveVersions())  # type: ignore[arg-type]
 
@@ -233,10 +297,18 @@ async def test_subgraph_widens_the_request_before_dropping_stale_nodes() -> None
     assert {item.document_version_id for item in result.graph.nodes} == {"version-active"}
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_subgraph_reports_truncation_when_active_nodes_were_cut() -> None:
+    """A subgraph cut below its active nodes says so in the graph and the diagnostics."""
+
     class ManyActive(Repository):
-        async def expand_subgraph(self, query, *, context):
+        """Graph store double whose whole neighbourhood is one active triplet."""
+
+        async def expand_subgraph(
+            self, query: GraphSubgraphQuery, *, context: StorageOperationContext
+        ) -> KnowledgeGraphTraversal:
+            """Return the active triplet's two nodes and its relation."""
             del query, context
             active = triplet("version-active")
             return KnowledgeGraphTraversal(
@@ -257,6 +329,9 @@ async def test_subgraph_reports_truncation_when_active_nodes_were_cut() -> None:
 
 
 def test_path_search_defaults_to_an_undirected_walk() -> None:
-    # A chunk reaches its document only by traversing SUPPORTS backwards and CONTAINS
-    # forwards, so an outgoing-only default answers the most natural question with silence.
+    """A path query walks relations both ways unless told otherwise.
+
+    A chunk reaches its document only by traversing SUPPORTS backwards and CONTAINS
+    forwards, so an outgoing-only default answers the most natural question with silence.
+    """
     assert GraphPathQuery(start_node="a", end_node="b").direction == "both"

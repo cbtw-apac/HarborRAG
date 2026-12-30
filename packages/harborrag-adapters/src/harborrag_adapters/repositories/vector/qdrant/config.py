@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 from ipaddress import ip_address
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 
@@ -36,7 +36,7 @@ class QdrantVectorConfig(RepositoryConfig):
                 raise ValueError("remote Qdrant requires url")
             if self.path is not None:
                 raise ValueError("remote Qdrant does not accept path")
-            parsed = urlsplit(self.url)
+            parsed = _parsed_url(self.url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                 raise ValueError("remote Qdrant url must be an absolute HTTP(S) URL")
             if (
@@ -60,6 +60,22 @@ class QdrantVectorConfig(RepositoryConfig):
         if self.api_key is not None:
             raise ValueError("embedded Qdrant does not accept api_key")
         return self
+
+
+def _parsed_url(url: str) -> SplitResult:
+    """Split ``url``, refusing one with an unusable port without quoting any of it.
+
+    An unencoded ``/``, ``?`` or ``#`` in a password moves the port into the password, and
+    the Qdrant client's own error then shows that part.
+    """
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError(
+            "remote Qdrant url is not a valid URL; percent-encode its credentials"
+        ) from None
+    return parsed
 
 
 def _is_loopback(host: str) -> bool:

@@ -30,6 +30,12 @@ scrape_configs:
       - OpenMetricsText1.0.0
       - OpenMetricsText0.0.1
       - PrometheusText0.0.4
+    # The API serves this counter itself, so that the drift alert works without a collector.
+    # Keep its one copy; an MCP server's drops arrive only through the collector.
+    metric_relabel_configs:
+      - source_labels: [__name__, job]
+        regex: harborrag_access_final_check_dropped_total;harborrag-api
+        action: drop
     static_configs:
       - targets: ["otel-collector:8889"]
   - job_name: node-exporter

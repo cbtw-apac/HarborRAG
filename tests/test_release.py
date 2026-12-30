@@ -133,6 +133,20 @@ def test_release_cli_publish_mode_uses_the_reviewed_current_version(
     assert "harborrag-v2.1.0" in result.output
     assert "Prepare coordinated release" not in result.output
 
+    created = []
+    monkeypatch.setattr(cli, "_tag_release", lambda _version, dry_run: None)
+    monkeypatch.setattr(cli, "get_github_token", lambda: "test")
+    monkeypatch.setattr(
+        cli, "create_github_release", lambda package, version, token: created.append(package)
+    )
+    result = CliRunner().invoke(release_command, ["--publish"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert created == list(versions.get_packages_for_release())
+    assert "GitHub releases" in result.output
+    assert "PyPI publication" in result.output
+    assert "GitHub Actions" in result.output
+    assert "Published HarborRAG" not in result.output
+
 
 @pytest.mark.parametrize(
     ("current", "bump", "expected"),

@@ -26,10 +26,16 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import GraphNodeRecord, KnowledgeGraphTraversal, KnowledgeNodeKind
+from harborrag_core.ports.indexing import GRAPH_ACCESS_REQUIRED_MESSAGE
 from harborrag_core.retrieval import compact_node, compact_relation
 from harborrag_core.storage import StorageOperationContext
+from harborrag_engine.retrieval.graph_visibility import (
+    GraphVisibilityAuthorizer,
+    graph_access_scope,
+)
 
 from .contracts import GraphDocumentSummary, GraphResultNeighborhood, KnowledgeGraphReader
 from .validation import required_text
@@ -59,13 +65,24 @@ class GraphObservation:
 
 
 class GraphObserver:
-    """Summarise the graph around retrieved candidates without failing retrieval."""
+    """Summarise the graph around retrieved candidates, inside the caller's access scope.
+
+    A graph outage never fails retrieval. A caller without a graph access scope is
+    refused.
+
+    Args:
+        graph: Graph the observation walks.
+        authorizer: Resolves the documents and source scopes the caller may read.
+            Without one there is no scope, so every walk is refused.
+    """
 
     def __init__(
         self,
         graph: KnowledgeGraphReader,
+        authorizer: GraphVisibilityAuthorizer | None = None,
     ) -> None:
         self._graph = graph
+        self._authorizer = authorizer
 
     async def observe(
         self,
@@ -77,17 +94,33 @@ class GraphObserver:
     ) -> GraphObservation:
         """Return the surrounding structure, or an empty summary if observation fails.
 
-        Graph observation is a diagnostic extra: a graph outage must degrade the
-        response rather than fail a retrieval the vector store already answered.
+        Graph observation is a diagnostic extra. A graph outage must degrade the
+        response rather than fail a retrieval the vector store already answered. An
+        access refusal is not an outage, so it is raised.
 
         ``memory_seeds`` widens the walk with nodes the caller already knows are
         relevant -- the entities this session's recalled memories reference --
         so the structure around them is summarised even when no vector result
         landed on them.
+
+        Args:
+            candidates: Vector results whose chunks seed the walk.
+            context: Storage context of the caller's retrieval.
+            request_id: Retrieval request the warning of a failed walk names.
+            memory_seeds: Graph nodes this session's recalled memories reference.
+
+        Returns:
+            The structure around the seeds, or an empty summary after a graph outage.
+
+        Raises:
+            HarborAccessFilterRequiredError: The caller has no graph access scope, or
+                one the graph store refuses.
         """
         try:
             return await self._observe(candidates, context=context, memory_seeds=memory_seeds)
-        except Exception:
+        except HarborAccessFilterRequiredError:
+            raise
+        except Exception:  # noqa: BLE001 - a graph outage degrades to an empty summary, logged
             logger.warning(
                 "Optional graph observation failed",
                 extra={"request_id": request_id},
@@ -119,6 +152,9 @@ class GraphObserver:
         )[:_MEMORY_SEED_LIMIT]
         if not results and not extra:
             return GraphObservation()
+        access_scope = await graph_access_scope(self._authorizer, context)
+        if access_scope is None:
+            raise HarborAccessFilterRequiredError(GRAPH_ACCESS_REQUIRED_MESSAGE)
         walks = await asyncio.gather(
             *(
                 self._graph.traverse(
@@ -126,6 +162,7 @@ class GraphObserver:
                     max_depth=_GRAPH_OBSERVE_DEPTH,
                     max_nodes=_GRAPH_OBSERVE_MAX_NODES,
                     direction=_GRAPH_OBSERVE_DIRECTION,
+                    access_scope=access_scope,
                     context=context,
                 )
                 for node_key in (*results, *extra)

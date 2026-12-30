@@ -35,6 +35,9 @@ class MissingOptionalDependencyError(ImportError):
     import, fell through as a bare traceback instead of the configuration
     error naming the extra. The message is still formatted the same way so
     existing tests and log lines are unchanged.
+
+    Args:
+        distribution: Package the provider needs, for the registry to name.
     """
 
     def __init__(self, distribution: str) -> None:
@@ -48,6 +51,10 @@ class SchemaAheadOfBuildError(RuntimeError):
     A newer build migrated it, so there is no path to this build's head, and running this
     build's code against the newer schema is unsafe. The message names both revisions
     and the two ways out, instead of leaving them in an Alembic traceback.
+
+    Args:
+        database_revision: Revision the database is at.
+        build_head: Newest revision this build ships.
     """
 
     def __init__(self, *, database_revision: str, build_head: str) -> None:
@@ -60,8 +67,31 @@ class SchemaAheadOfBuildError(RuntimeError):
         self.build_head = build_head
 
 
+class MigrationStoppedError(RuntimeError):
+    """A migration's own check inside PostgreSQL stopped the upgrade.
+
+    The operator changes something in the database, then applies the migrations again. The
+    message holds only what the check raised. A database error's own text also quotes the
+    statement and its parameters.
+
+    Args:
+        reason: Why the migration stopped, as it raised it.
+        hint: What the operator does next, if the migration says.
+    """
+
+    def __init__(self, reason: str, hint: str | None) -> None:
+        advice = f". {hint}" if hint else ""
+        super().__init__(f"the migrations stopped: {reason}{advice}")
+
+
 class HarborStorageError(RuntimeError):
-    """Stable base exception. Provider details remain available through chaining."""
+    """Stable base exception. Provider details remain available through chaining.
+
+    Args:
+        message: Public message, without the provider's own text.
+        context: Sanitized context of the failed operation.
+        original: The provider's exception, when it is kept.
+    """
 
     def __init__(
         self,
@@ -88,9 +118,18 @@ class HarborStorageConnectionError(HarborStorageError, HarborUnavailableError):
 
 
 class HarborStorageAuthorizationError(HarborStorageError):
-    """Raised when a storage operation fails because of authorization."""
+    """A storage operation HarborRAG or its backend does not allow."""
 
     pass
+
+
+class HarborStorageCredentialsError(HarborStorageAuthorizationError, HarborUnavailableError):
+    """A storage backend refused HarborRAG's own credentials.
+
+    The store is unavailable to the caller, but a retry fails too until an operator fixes
+    the credentials. A record of another tenant is a ``HarborStorageAuthorizationError``
+    and never this error.
+    """
 
 
 class HarborStorageTimeoutError(HarborStorageError, HarborUnavailableError):
@@ -99,8 +138,8 @@ class HarborStorageTimeoutError(HarborStorageError, HarborUnavailableError):
     pass
 
 
-class HarborStorageRateLimitError(HarborStorageError):
-    """Raised when a storage operation fails because of rate limit."""
+class HarborStorageRateLimitError(HarborStorageError, HarborUnavailableError):
+    """A storage backend answered too many requests; a later retry may succeed."""
 
     pass
 
@@ -172,6 +211,7 @@ class StorageFailure(StrEnum):
     TIMEOUT = "timed out"
     RATE_LIMITED = "rate limited"
     REJECTED = "request rejected"
+    UNAUTHORIZED = "credentials refused"
 
 
 _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
@@ -179,6 +219,7 @@ _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
     StorageFailure.TIMEOUT: (HarborStorageTimeoutError, True),
     StorageFailure.RATE_LIMITED: (HarborStorageRateLimitError, True),
     StorageFailure.REJECTED: (HarborStorageValidationError, False),
+    StorageFailure.UNAUTHORIZED: (HarborStorageCredentialsError, False),
 }
 
 
@@ -193,7 +234,7 @@ def storage_failure_error(
     The message names only the backend, operation and kind, never vendor text.
 
     Args:
-        failure: What went wrong; every kind but ``REJECTED`` is retryable.
+        failure: What went wrong. Rejected requests and refused credentials are permanent.
         context: Context of the failed operation.
         status_code: Vendor status code, kept on the context for diagnostics.
 

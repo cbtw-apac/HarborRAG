@@ -1,0 +1,101 @@
+name: Extended checks
+
+on:
+  schedule:
+    - cron: "30 19 * * 6" # Sunday 02:30 Bangkok
+    - cron: "15 20 * * 5" # Saturday 03:15
+    - cron: "15 20 * * 6" # Sunday 03:15
+    - cron: "15 21 1 * *" # Second day of the month 04:15
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        description: Select a suite
+        options: [compatibility, performance, recovery, providers]
+        default: compatibility
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    if: github.event.schedule == '30 19 * * 6' || inputs.suite == 'compatibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+      # The workspace lock resolves Python 3.12. Exercise the public distributions
+      # with fresh dependency resolution on each additional interpreter.
+      - name: Install every wheel outside the workspace
+        env:
+          TARGET: ${{ matrix.python }}
+        run: |
+          uv build --all-packages --wheel --out-dir dist
+          uv python install "$TARGET"
+          for manifest in packages/*/pyproject.toml; do
+            package=$(basename "$(dirname "$manifest")")
+            uv run --no-project --python "$TARGET" python scripts/check_package_install.py "$package"
+          done
+
+  local:
+    if: >-
+      github.event.schedule == '15 20 * * 5' || inputs.suite == 'performance' ||
+      github.event.schedule == '15 21 1 * *' || inputs.suite == 'recovery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+        with:
+          sync: standard
+      - name: Bounded load and performance tests
+        if: github.event.schedule == '15 20 * * 5' || inputs.suite == 'performance'
+        run: |
+          uv run --no-sync python -m pytest -n 0 --durations=25 --junitxml=junit/performance.xml \
+            packages/harborrag-adapters/tests/models/performance \
+            packages/harborrag-engine/tests/ingestion/performance
+      - name: Migration rollback and recovery
+        if: github.event.schedule == '15 21 1 * *' || inputs.suite == 'recovery'
+        run: |
+          uv run --no-sync python -m pytest -n 0 -m smoke tests/test_ci_recovery.py --junitxml=junit/restore.xml
+          uv run --no-sync python -m pytest -n 0 --durations=25 --junitxml=junit/recovery.xml \
+            packages/harborrag-adapters/tests/repositories/unit/*migration*.py \
+            packages/harborrag-runtime/tests/application/control_plane/*recovery*.py
+      - uses: ./.github/actions/pytest-results
+        if: always() && hashFiles('junit/*.xml') != ''
+        with:
+          suite: extended
+
+  providers:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.ENABLE_PROVIDER_SMOKE == 'true' &&
+      (github.event.schedule == '15 20 * * 6' || inputs.suite == 'providers')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: provider-smoke
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+        with:
+          sync: standard
+      - name: Run configured provider checks without logging provider responses
+        env:
+          SMOKE_SETTINGS: ${{ secrets.PROVIDER_SMOKE_ENV }}
+        run: |
+          umask 077
+          export HARBOR_SMOKE_ENV_FILE="$RUNNER_TEMP/models.env"
+          test -n "$SMOKE_SETTINGS"
+          printf '%s\n' "$SMOKE_SETTINGS" > "$HARBOR_SMOKE_ENV_FILE"
+          unset SMOKE_SETTINGS
+          uv run --no-sync python packages/harborrag-adapters/tests/models/smoke/run_all.py >/dev/null 2>&1

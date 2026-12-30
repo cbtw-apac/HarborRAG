@@ -5,10 +5,12 @@ Mode and filter refusals and the connection narrowing happen here, before any mo
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Literal
 
 from harborrag_core.contracts.errors import HarborValidationError, ModeUnavailableError
+from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.chat import ChatPrompt
 
 from .options import ChatExecutionOptions
@@ -21,7 +23,7 @@ RequestedMode = Literal["instant", "classic", "advanced", "auto"]
 class CompletionRequest:
     """The question of one completion request and how to narrow it.
 
-    Args:
+    Attributes:
         message: The question.
         session_id: The session it belongs to; ``None`` asks a one-off question.
         mode: The mode asked for; only ``instant`` and ``classic`` are available.
@@ -44,24 +46,24 @@ class CompletionRequest:
 class CompletionCaller:
     """Who asks, from verified claims.
 
-    Args:
+    Attributes:
         tenant_id: Tenant the question is asked in.
         principal_id: Subject of the credential.
         user_id: End user who owns the session; the principal when ``None``.
-        acl_subject: Subject the document ACL checks, such as an API key's owner.
+        access: The caller and grants the request's key resolved to; what the turn may read.
     """
 
     tenant_id: str
     principal_id: str
     user_id: str | None
-    acl_subject: str
+    access: CallerAccess
 
 
 @dataclass(frozen=True, slots=True)
 class ReplayKey:
     """The idempotency key of a request and the hash of its body.
 
-    Args:
+    Attributes:
         key: ``Idempotency-Key`` of the request; ``None`` turns replay off.
         request_hash: Hash of the request body, so a key reused with another body is refused.
     """
@@ -69,12 +71,26 @@ class ReplayKey:
     key: str | None
     request_hash: str
 
+    def claim_hash(self, access_fingerprint: str) -> str:
+        """Return the hash a claim on the key is stored under, bound to the caller's scope.
+
+        A stored answer replays only for the same body and the same scope, so a caller whose
+        grants changed since cannot replay an answer drawn from data it may no longer read.
+
+        Args:
+            access_fingerprint: ``AccessScope.fingerprint()`` of the caller's scope now.
+
+        Returns:
+            A SHA-256 hex digest of the body's hash and the fingerprint.
+        """
+        return hashlib.sha256(f"{self.request_hash}:{access_fingerprint}".encode()).hexdigest()
+
 
 @dataclass(frozen=True, slots=True)
 class CompletionOutcome:
     """A completion's stored body.
 
-    Args:
+    Attributes:
         body: The completion as JSON, as stored for replay.
         replayed: Whether it came from the store without a model call.
     """
@@ -84,14 +100,14 @@ class CompletionOutcome:
 
 
 def chat_options(
-    request: CompletionRequest, *, user_id: str | None, acl_subject: str
+    request: CompletionRequest, *, user_id: str | None, access: CallerAccess
 ) -> ChatExecutionOptions:
     """The options of one completion request.
 
     Args:
         request: The question and its narrowing.
         user_id: The end user who owns the session.
-        acl_subject: Subject the document ACL checks.
+        access: The caller and grants the request's key resolved to.
 
     Returns:
         The chat service's options for the turn.
@@ -121,7 +137,7 @@ def chat_options(
         session_id=request.session_id,
         system=ChatPrompt.DEFAULT,
         user_id=user_id,
-        acl_subject=acl_subject,
+        access=access,
         mode=request.mode,
         project_ids=request.project_ids,
         connections=connections,

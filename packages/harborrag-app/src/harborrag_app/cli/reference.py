@@ -44,7 +44,9 @@ _ROUTES_SECTION = (
     "error codes. See the table for each command's HTTP method."
 )
 _CLI_ONLY_SECTION = (
-    "## CLI-only commands\n\nThese commands have no HTTP route, because HTTP cannot do their job."
+    "## CLI-only commands\n\n"
+    "These commands call no HTTP operation; where an HTTP route does the same job, "
+    "the reason names it."
 )
 _HTTP_ONLY_SECTION = "## HTTP-only operations\n\nThese operations have no command."
 _TABLE_HEADER = "| Name | Type | Default | Description |\n| --- | --- | --- | --- |"

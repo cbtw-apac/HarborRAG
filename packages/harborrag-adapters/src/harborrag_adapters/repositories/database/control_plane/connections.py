@@ -1,8 +1,12 @@
 """SQLAlchemy ``ConnectionRepositoryPort`` over the ``sources`` table.
 
-Writes are compare-and-swap, advancing ``version`` exactly once per overwrite. The
-attention-first listing is shared with the in-memory fake. A listing skips a row that
-fails connection validation and logs its ID, so one bad row cannot hide the others.
+Writes are compare-and-swap, advancing ``version`` exactly once per overwrite. A swap
+also checks the status it may write over, because ``set_status`` leaves ``version``
+alone: a revival needs the row still ``deleted`` and an overwrite needs it live, so a
+removal that claims the row first wins. The attention-first listing is shared with the
+in-memory fake. A listing skips a row that fails connection validation and logs its
+ID, so one bad row cannot hide the others. A row with status ``deleted`` is hidden from
+every read except a list of that status.
 """
 
 from __future__ import annotations
@@ -16,9 +20,14 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborImmutableFieldError,
+    HarborPreconditionFailedError,
+)
 from harborrag_core.domain.connection import (
     ATTENTION_STATUSES,
+    KEPT_SOURCE_TYPE_REFUSAL,
     Connection,
     ConnectionPutOutcome,
     ConnectionStatus,
@@ -38,6 +47,10 @@ from .session import SessionFactory
 logger = logging.getLogger("harborrag.adapters.control_plane.connections")
 
 _ATTENTION_RANK = sa.case((SourceRow.status.in_(sorted(ATTENTION_STATUSES)), 0), else_=1)
+LIVE_CONNECTION = SourceRow.status != "deleted"
+"""Leaves out a connection deleted without a purge, whose row stays."""
+_REVIVABLE: frozenset[ConnectionStatus] = frozenset({"deleted"})
+_OVERWRITABLE: frozenset[ConnectionStatus] = frozenset({"active", "needs_reauth", "error"})
 _ACTIVE_SCHEDULE = sa.exists().where(
     ScheduleRow.tenant_id == SourceRow.tenant_id,
     ScheduleRow.project_id == SourceRow.project_id,
@@ -129,7 +142,7 @@ class SqlConnectionRepository:
         expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
-        """Create or overwrite a connection under the port's precondition rules."""
+        """Create, revive or overwrite a connection under the port's precondition rules."""
         try:
             async with self.sessions.begin() as session:
                 row = await session.scalar(
@@ -139,9 +152,13 @@ class SqlConnectionRepository:
                         SourceRow.connection_id == connection.connection_id,
                     )
                 )
-                if row is None:
+                if row is None or row.status == "deleted":
                     if expected_version is not None or expected_status is not None:
                         raise HarborPreconditionFailedError("connection does not exist")
+                    if row is not None:
+                        _refuse_source_type_change(row, connection)
+                        revived = await _swap(session, row, connection, from_statuses=_REVIVABLE)
+                        return revived, "created"
                     row = _new_row(connection)
                     session.add(row)
                     await session.flush()
@@ -150,10 +167,16 @@ class SqlConnectionRepository:
                     raise HarborPreconditionFailedError("connection already exists")
                 if expected_version is not None and expected_version != row.version:
                     raise HarborPreconditionFailedError("connection version does not match")
-                updated = await _swap(session, row, connection, expected_status)
+                updated = await _swap(
+                    session,
+                    row,
+                    connection,
+                    from_statuses=_OVERWRITABLE,
+                    expected_status=expected_status,
+                )
                 return updated, "overwritten"
         except IntegrityError as error:
-            raise _integrity_conflict(create_only) from error
+            raise _integrity_conflict(create_only=create_only) from error
 
     async def set_status(  # noqa: PLR0913 - status plus its guard
         self,
@@ -164,7 +187,7 @@ class SqlConnectionRepository:
         detail: dict[str, Any] | None = None,
         only_from: frozenset[ConnectionStatus] | None = None,
     ) -> bool:
-        """Record a status change without touching ``version``."""
+        """Record a status change without touching ``version``; reaches deleted rows too."""
         statement = sa.update(SourceRow).where(
             SourceRow.tenant_id == tenant_id, SourceRow.source_key == source_key
         )
@@ -177,20 +200,29 @@ class SqlConnectionRepository:
             )
         return bool(result.rowcount)
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Remove the row; a missing row is a no-op."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Remove the row, only while its status is in ``only_from`` when that is set."""
         statement = sa.delete(SourceRow).where(
             SourceRow.tenant_id == tenant_id,
             SourceRow.project_id == project_id,
             SourceRow.connection_id == connection_id,
         )
+        if only_from is not None:
+            statement = statement.where(SourceRow.status.in_(sorted(only_from)))
         async with self.sessions.begin() as session:
             await session.execute(statement)
 
     async def _one(self, *conditions: sa.ColumnElement[bool]) -> Connection | None:
-        """Return the single row matching ``conditions`` as a domain object."""
+        """Return the single row matching ``conditions`` as a domain object, unless deleted."""
         async with self.sessions() as session:
-            row = await session.scalar(sa.select(SourceRow).where(*conditions))
+            row = await session.scalar(sa.select(SourceRow).where(LIVE_CONNECTION, *conditions))
             return connection_to_domain(row) if row is not None else None
 
 
@@ -238,6 +270,16 @@ class SqlConnectionRevisionRepository:
             rows = await session.scalars(statement)
             return [ConnectionSnapshot.from_json(row.snapshot_json) for row in rows]
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Delete every stored snapshot of one connection; deleting none is a no-op."""
+        async with self.sessions.begin() as session:
+            await session.execute(
+                sa.delete(ConnectionRevisionRow).where(
+                    ConnectionRevisionRow.tenant_id == tenant_id,
+                    ConnectionRevisionRow.source_key == source_key,
+                )
+            )
+
 
 def _listed(row: SourceRow) -> Connection | None:
     """Map a listed row; log and skip one that fails connection validation."""
@@ -262,16 +304,16 @@ def _matching(
     status: ConnectionStatus | None,
     scheduled: bool | None,
 ) -> list[sa.ColumnElement[bool]]:
-    """Return one condition per set list filter."""
-    conditions: list[sa.ColumnElement[bool]] = []
+    """Return one condition per set list filter; without a status, deleted rows are left out."""
+    conditions: list[sa.ColumnElement[bool]] = [
+        LIVE_CONNECTION if status is None else SourceRow.status == status
+    ]
     if tenant_ids is not None:
         conditions.append(SourceRow.tenant_id.in_(tenant_ids))
     if project_id is not None:
         conditions.append(SourceRow.project_id == project_id)
     if source_type is not None:
         conditions.append(SourceRow.source_type == source_type)
-    if status is not None:
-        conditions.append(SourceRow.status == status)
     if scheduled is not None:
         conditions.append(_ACTIVE_SCHEDULE if scheduled else ~_ACTIVE_SCHEDULE)
     return conditions
@@ -315,23 +357,49 @@ def _new_row(connection: Connection) -> SourceRow:
     )
 
 
+def _refuse_source_type_change(row: SourceRow, connection: Connection) -> None:
+    """Refuse to revive a deleted connection as another source type."""
+    if row.source_type != connection.source_type:
+        raise HarborImmutableFieldError(KEPT_SOURCE_TYPE_REFUSAL, field="source_type")
+
+
 async def _swap(
     session: AsyncSession,
     row: SourceRow,
     connection: Connection,
-    expected_status: ConnectionStatus | None,
+    *,
+    from_statuses: frozenset[ConnectionStatus],
+    expected_status: ConnectionStatus | None = None,
 ) -> Connection:
-    """Overwrite mutable columns only if ``row.version`` is still current."""
+    """Overwrite mutable columns only while the version and a status in ``from_statuses`` hold.
+
+    Worker health and removal transitions do not advance the version, so
+    ``expected_status`` guards against them as well.
+
+    Args:
+        session: Transaction the write joins.
+        row: The row as read in that transaction.
+        connection: The values to write.
+        from_statuses: Statuses the row may have; a removal's ``deleting`` is never one.
+        expected_status: The one status of ``from_statuses`` the row must have, on the
+            same internal id; the stored detail stays when the status does not change.
+
+    Returns:
+        The stored connection.
+
+    Raises:
+        HarborPreconditionFailedError: Another write or a removal changed the row first.
+    """
     read_version = row.version
     statement = sa.update(SourceRow).where(
-        SourceRow.id == row.id, SourceRow.version == read_version
+        SourceRow.id == row.id,
+        SourceRow.version == read_version,
+        SourceRow.status.in_(sorted(from_statuses)),
     )
     if expected_status is not None:
-        # Worker health and deletion transitions do not advance the version.
         statement = statement.where(
             SourceRow.status == expected_status, SourceRow.id == connection.id
         )
-
     result = cast(
         CursorResult[Any],
         await session.execute(
@@ -359,7 +427,7 @@ async def _swap(
     return connection_to_domain(row)
 
 
-def _integrity_conflict(create_only: bool) -> HarborConflictError:
+def _integrity_conflict(*, create_only: bool) -> HarborConflictError:
     """Map a unique-constraint race to the error the caller can act on."""
     if create_only:
         return HarborPreconditionFailedError("connection already exists")

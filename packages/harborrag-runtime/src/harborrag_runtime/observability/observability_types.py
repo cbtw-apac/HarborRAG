@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 
 
@@ -45,3 +47,21 @@ class ChunkMetricKind(StrEnum):
     EVIDENCE = "evidence"
     TABLE = "table"
     REJECTED = "rejected"
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleState:
+    """What the worker reports about one Temporal schedule.
+
+    Attributes:
+        paused: The schedule is paused now.
+        expected_paused: The schedule is meant to be paused.
+        skipped_overlap: How many runs were skipped because the last one still ran.
+        longest_gap: The longest time between its upcoming runs; ``None`` when fewer
+            than two are known.
+    """
+
+    paused: bool
+    expected_paused: bool
+    skipped_overlap: int
+    longest_gap: timedelta | None = None

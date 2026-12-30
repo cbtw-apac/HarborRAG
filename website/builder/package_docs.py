@@ -4,6 +4,8 @@ import html
 import re
 from pathlib import Path
 
+from .project import visible_paths
+
 
 class PackageDocsMixin:
     """Focused website-build operations composed by ``WebsiteBuilder``."""
@@ -159,7 +161,7 @@ class PackageDocsMixin:
             if not docs_dir.exists():
                 continue
 
-            for directory in docs_dir.rglob("*"):
+            for directory in visible_paths(docs_dir, "*"):
                 if directory.is_dir():
                     # Look for README or index files in various formats
                     readme_md = directory / "README.md"
@@ -181,10 +183,10 @@ class PackageDocsMixin:
                     if source_file:
                         try:
                             if docs_dir == site_docs_dir:
-                                # For files in site directory, create/overwrite index.html directly there
+                                # Files in the site directory: write index.html there
                                 index_file = directory / "index.html"
                                 if source_file.suffix == ".html":
-                                    # Copy HTML file content directly (always overwrite to avoid stale links)
+                                    # Copy the HTML as it is, overwriting stale links
                                     content = source_file.read_text(encoding="utf-8")
                                     index_file.write_text(content, encoding="utf-8")
                                     print(f"📄 Generated index.html from {source_file.name}")

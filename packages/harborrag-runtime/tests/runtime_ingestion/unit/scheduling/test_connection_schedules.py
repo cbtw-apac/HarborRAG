@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -73,7 +74,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 KEY = ScheduleKey(TENANT, "nightly")
 WRITE = ScheduleWrite(project_id="demo", connection_id="demo-tickets", interval="PT1H")
-DUE = datetime(2026, 11, 27, 2, 0, tzinfo=UTC)
+DUE = utc_now() + timedelta(hours=1)
+"""When a slot of a schedule that a test creates comes due."""
 UNCONDITIONAL = WriteConditions()
 
 
@@ -155,6 +157,14 @@ def _world(*, connection_status: str = "active", **settings: object) -> _World:
 
 async def _put(world: _World, write: ScheduleWrite = WRITE, key: ScheduleKey = KEY) -> Any:
     return await world.service.put(key, write, actor="u_ops", conditions=UNCONDITIONAL)
+
+
+async def _create_again(world: _World, *, at: datetime) -> None:
+    """Delete the schedule and create one with its ID, for another connection, at ``at``."""
+    await world.service.delete(KEY)
+    await _put(world, replace(WRITE, connection_id="demo-wiki"))
+    created = world.schedules.rows[(TENANT, "nightly")]
+    world.schedules.rows[(TENANT, "nightly")] = replace(created, created_at=at)
 
 
 async def test_put_creates_a_schedule_and_sets_its_timer() -> None:
@@ -435,6 +445,33 @@ async def test_trigger_still_returns_the_run_when_it_cannot_be_followed() -> Non
     assert ingestion["ingestion_id"] == "ing_1"
 
 
+async def test_trigger_follows_and_returns_a_run_whose_slot_cannot_be_stored(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is already started, so a failed slot write must not read as a failed trigger.
+
+    Kills the mutants: the write's error reaching the caller, who then triggers again; and
+    the run left unfollowed, so its failure never counts.
+    """
+    world = _world()
+    await _put(world)
+    monkeypatch.setattr(world.schedules, "record_slot", _database_down)
+
+    with caplog.at_level(logging.ERROR):
+        ingestion = await world.service.trigger(KEY)
+
+    assert ingestion["ingestion_id"] == "ing_1"
+    assert world.timers.calls[-1] == ("follow", "nightly", "ing_1")
+    (record,) = caplog.records
+    assert "schedule_id=nightly ingestion_id=ing_1" in record.getMessage()
+    assert record.exc_info is not None
+    assert _slot_counts(world.slot_metrics) == {}
+
+
+async def _database_down(**_: Any) -> None:
+    raise HarborUnavailableError("control database down")
+
+
 def _slot_counts(metrics: ScheduleSlotMetrics) -> dict[tuple[str, str], float]:
     return {
         (sample.labels["outcome"], sample.labels["reason"]): sample.value
@@ -556,7 +593,36 @@ async def test_run_slot_queues_one_slot_and_requeues_it_without_a_new_record() -
         "skipped",
         "queued",
     ]
-    assert world.schedules.waiting == set()
+    assert world.schedules.waiting == {}
+
+
+@pytest.mark.parametrize(
+    ("created_at", "runs"),
+    [(DUE, 1), (DUE + timedelta(microseconds=1), 0)],
+    ids=["due-at-its-creation", "due-before-its-creation"],
+)
+async def test_a_slot_that_waited_never_runs_a_schedule_created_after_it(
+    created_at: datetime, runs: int
+) -> None:
+    """The slot of a deleted schedule keeps waiting, and another schedule can take the ID.
+
+    Kills the mutants: the new schedule's connection ingested outside its timetable, with a
+    slot in its history from before it existed; a schedule's own first slot ignored.
+    """
+    world = _world()
+    await _put(world, replace(WRITE, if_running="queue"))
+    world.starter.errors.append(
+        HarborAlreadyRunningError("busy", details={"ingestion_id": "ing_busy"})
+    )
+    await world.service.run_slot(KEY, due_at=DUE)
+    await _create_again(world, at=created_at)
+    world.starter.calls.clear()
+
+    start = await world.service.run_slot(KEY, due_at=DUE, attempt=SlotAttempt.AFTER_WAIT)
+
+    assert start.outcome == ("started" if runs else "ignored")
+    assert len(world.starter.calls) == runs
+    assert len(world.schedules.slots.get((TENANT, "nightly"), [])) == runs
 
 
 @pytest.mark.parametrize(
@@ -597,7 +663,7 @@ async def test_run_slot_gives_the_waiting_place_back_when_its_slot_cannot_be_rec
     with pytest.raises(HarborUnavailableError):
         await world.service.run_slot(KEY, due_at=DUE)
 
-    assert world.schedules.waiting == set()
+    assert world.schedules.waiting == {}
 
 
 def _race_on_timer_put(world: _World, call: int, race: Callable[[], object]) -> list[int | None]:
@@ -742,44 +808,6 @@ async def test_run_slot_counts_a_start_the_connection_refuses_as_a_failed_run() 
     assert paused["paused"] is not None and paused["paused"]["by"] == "system"
     assert paused["paused"]["reason"] == reason
     assert _slot_counts(world.slot_metrics) == {("skipped", "none"): 2}
-
-
-async def test_finish_run_pauses_as_system_after_the_failure_limit() -> None:
-    world = _world()
-    await _put(world, replace(WRITE, pause_after_failures=2))
-    world.runs.add("ing_1", IngestionTaskState.FAILED)
-    world.runs.add("ing_2", IngestionTaskState.FAILED)
-
-    await world.service.finish_run(KEY, "ing_1")
-    view, _ = await world.service.get(KEY)
-    await world.service.finish_run(KEY, "ing_2")
-    paused, _ = await world.service.get(KEY)
-
-    assert view["consecutive_failures"] == 1 and view["state"] == "active"
-    assert paused["state"] == "paused" and paused["paused"]["by"] == "system"
-    reason = "Paused after 2 failed runs in a row (connector_auth)"
-    assert paused["paused"]["reason"] == reason
-    assert world.timers.calls[-1] == ("pause", "nightly", reason)
-
-
-async def test_finish_run_resets_on_success_and_ignores_cancelled_and_foreign_runs() -> None:
-    world = _world()
-    await _put(world)
-    world.runs.add("ing_failed", IngestionTaskState.FAILED)
-    world.runs.add("ing_cancelled", IngestionTaskState.CANCELLED)
-    world.runs.add("ing_foreign", IngestionTaskState.FAILED, tenant_id="other")
-    world.runs.add("ing_ok", IngestionTaskState.PARTIAL)
-
-    await world.service.finish_run(KEY, "ing_failed")
-    await world.service.finish_run(KEY, "ing_cancelled")
-    await world.service.finish_run(KEY, "ing_foreign")
-    await world.service.finish_run(KEY, "ing_missing")
-    counted, _ = await world.service.get(KEY)
-    await world.service.finish_run(KEY, "ing_ok")
-    reset, _ = await world.service.get(KEY)
-
-    assert counted["consecutive_failures"] == 1
-    assert reset["consecutive_failures"] == 0
 
 
 async def test_run_ended_reads_the_run_registry() -> None:

@@ -27,25 +27,29 @@ it calls the operations in its own process, against the control database, Tempor
 the stores the checkout's environment names, so it needs no running API.
 
 In local mode the CLI acts as the principal `cli:<os-user>`, with the role `owner` in
-every tenant (`*`). The projects and connections it writes, and the runs it starts
-through Temporal, record that principal in `created_by`, `updated_by` and
-`triggered_by`. `harborrag me` shows it, with the tenant the other commands act in,
-resolved as [Global options](#global-options) describes:
+the tenant the command acts in and in no other. The projects and connections it
+writes, and the runs it starts through Temporal, record that principal in
+`created_by`, `updated_by` and `triggered_by`. `harborrag me` shows it, with the
+tenant the other commands act in, resolved as [Global options](#global-options)
+describes:
 
 ```bash
 uv run harborrag me -o yaml
 ```
 
 ```yaml
-principal:
-  principal_type: user
-  principal_id: cli:alex
-  name: cli:alex
+principal: cli:alex
 tenant_id: DEFAULT
-tenants:
-- '*'
-role: owner
+mode: local
 ```
+
+`harborrag me` describes the local operator, not a key. Over HTTP, `GET /v1/me` describes
+the key that made the request: `principal_id`, `caller_kind`, `user_id` (`null` for a
+service key), `key_id`, `tenant_id`, `group_ids`, `grants` (each with `grant_id`,
+`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`), `role`,
+the highest role among the grants or `null`, and `legacy_owner`, the old owner such as
+`user-alex` that a key moved from an earlier release acts for, else `null`. It carries
+no name, email or key secret.
 
 ### Find the HTTP route of a command
 
@@ -86,8 +90,9 @@ CLI's process without Temporal, for development.
 
 ## Global options
 
-Every command takes these options. They carry what an HTTP call
-carries in its headers. Give them after the command, as in
+Every command takes these options, except that `doctor` and `acl canary-reset` have no
+`--tenant`: they do not act in one tenant. The options carry what an HTTP call carries in
+its headers. Give them after the command, as in
 `uv run harborrag connections list -o json`: before the command they are an unknown
 option.
 
@@ -105,7 +110,10 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 `HARBORRAG_TENANT_ID`, for example from sourcing the API's env file, therefore outranks
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
-anything, and a profile's `tenant` still outranks it.
+anything, and a profile's `tenant` still outranks it. Commands that use the resolved
+tenant exit with code 2 before they run if its ID is `*`, is longer than 128 characters or
+holds whitespace, a control character or an invisible character such as a zero-width space.
+`auth keys revoke --key-id` and `acl canary-reset` ignore the default tenant.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -288,14 +296,15 @@ such as in a pipe, it prints the error envelope instead:
 ```
 
 In a checkout, the CLI reads `env/.env.connector`, `env/.env.parser` and
-`env/.env.models`. From `env/.env.database` it reads only the MinIO credentials, an
+`env/.env.models` whole. From `env/.env.database` it reads only the MinIO credentials, an
 uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. From
-`env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
-`HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, the last as the default
-tenant described under [Global options](#global-options). It does not read
-`env/.env.temporal`. An exported variable always wins over a file. `auth keys` reads two
-more values: it builds the control database URL from the `POSTGRES_*` lines of
-`env/.env.database`, and takes `HARBORRAG_ENV` from `env/.env.api`.
+`env/.env.api` it reads only `HARBORRAG_TENANT_ID`, as the default tenant described under
+[Global options](#global-options). It does not read `env/.env.temporal`. An exported
+variable always wins over a file. The CLI refuses to start while the removed
+`HARBORRAG_CORPUS_ACCESS_MODE` or `HARBORRAG_CORPUS_SHARED_TENANT_ID` is set, whether your
+shell exports it or one of the three files it reads whole sets it. It ignores both lines
+in `env/.env.api`. See
+[Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
 A command that writes refuses the checkout's local SQLite control database (the database
 that stores projects, connections and runs), exits 1 and names the fix. That covers
@@ -408,8 +417,10 @@ error.
   stack's `default/harborrag-workspace` names `/data/sources`, which exists only in the
   containers, so from a checkout it answers `"ok": false` and exits 8 while the same test
   over HTTP passes.
-- `delete` removes the connection's documents, stored secrets and row in the
-  background, and prints the job; `--purge` also drops its ingestion history.
+- `delete` removes the connection's documents and stored secrets in the background,
+  and prints the job. Without `--purge` the connection is hidden and its source row stays
+  as `deleted`; creating the same `connection_id` again revives it. `--purge` also drops
+  its ingestion history and the row.
 - `list --source-type` takes a source type exactly as the API names it: `jira`,
   `confluence`, `sharepoint`, `local_file` or `github`. A provider alias or another
   spelling, such as `local` or `Jira`, is `422 validation_error`, exit 2.
@@ -418,7 +429,10 @@ error.
 fails with `409 in_use`, exit 4, and removes nothing. `--cascade` also removes its
 connections, documents and secrets in the background and prints the job. A project
 without connections is deleted at once, with or without `--cascade`, and the command
-prints nothing in JSON and YAML and `Done.` in a table.
+prints nothing in JSON and YAML and `Done.` in a table. A project whose only
+connections were deleted without `--purge` purges them first, in the same call; if that
+fails the call answers `503` and keeps the project, and running it again finishes the
+purge.
 
 The fields, statuses and errors are in [Connections](../connections.md).
 
@@ -504,21 +518,16 @@ error 422 validation_error: connection default/harborrag-workspace cannot run in
 
 ## Ask a grounded question
 
-`chat` calls `POST /v1/chat/completions` with `stream: false` and prints the answer with
-its numbered citations; `-o json` prints the completion body.
+`chat` runs the operation of `POST /v1/chat/completions` with `stream: false` and prints
+the answer with its numbered citations; `-o json` prints the completion body.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same
-documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*`.
-From a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
-by `API_ENV_FILE` when you set it), plus the `HARBORRAG_TENANT_ID` line as its default
-tenant. An exported variable outranks the file. With `*` every tenant reads its whole
-corpus; with one tenant named instead, only that tenant does and any other stays on
-`source_acl`, where a caller with no source permissions gets no sources. To return every
-tenant to `source_acl`, remove both lines and run `scripts/deployment/dev.sh api`, which
-recreates the container; a restart keeps the old values. An `env/.env.api` created from
-an older template has neither line: add them, then run the same command.
-`harborrag doctor` shows the `corpus mode` for the tenant the CLI acts in.
+The CLI takes no key. It reads as the local operator, a reader of the whole tenant the
+command acts in. It reads the access database for the
+final access check on every passage and to look up the projects you name: with
+`HARBORRAG_ENV=dev`, the default, through the control database login, and with
+`staging` or `prod` through `HARBORRAG_ACCESS_DB_URL`, which must then be set. Content
+indexed before the upgrade to 2.1.0 is found only once `harborrag labels backfill` has
+labelled it.
 
 Ask:
 
@@ -528,7 +537,9 @@ uv run harborrag chat "Explain HarborRAG in one paragraph." -o json
 
 Without `--session-id` it asks a one-off question, which stores nothing;
 `--project-id` limits a one-off question to a project. `--session-id` continues a
-session created over HTTP. `--connection-ref` narrows the search to a connection, and
+session stored for `DEFAULT_USER`, the user the CLI acts as; a session created over HTTP
+belongs to its key's user and answers `404 not_found`, exit 3. `--connection-ref`
+narrows the search to a connection, and
 `--mode` picks `classic` (the default) or `instant`. `advanced` and `auto` pass
 validation but answer `422 mode_unavailable`, exit 2, until v2.1.0.
 
@@ -547,7 +558,9 @@ uv run harborrag doctor
 - the connector, parser and model catalogs and the chunking policy;
 - `HARBORRAG_LOCAL_SOURCE_ROOT`, the folder `local_file` connections must stay inside,
   and the URL and credential variables of enabled remote connectors;
-- Postgres, Temporal, Qdrant and the graph database, with the same checks as `/readyz`;
+- Postgres, Temporal, Qdrant and the graph database, with the same checks as `/readyz`.
+  `access` is a line of its own when `HARBORRAG_ACCESS_DB_URL` names another host or port
+  than the control database;
 - the control plane and the object store, which `/readyz` does not check.
 
 It ends with the tenants that hold data. Trimmed, in a terminal:
@@ -564,7 +577,7 @@ It ends with the tenants that hold data. Trimmed, in a terminal:
 Tenants with data: DEFAULT
 ```
 
-A failed check prints the hint that fixes it. `doctor` exits 0 when every required
+A failed check or a warning prints the hint that fixes it. `doctor` exits 0 when every required
 check passes, 6 when only service checks failed, and 1 when a configuration check
 failed. A warning never changes the exit code. `-o json` prints
 `{"checks", "ready", "summary", "tenants", "diagnostics"}`.
@@ -576,22 +589,39 @@ What to expect from a checkout:
 - The `source path` line reads `HARBORRAG_LOCAL_SOURCE_ROOT` the way `local_file`
   connections do. While it is unset the line warns: the CLI and `connectors.yaml` accept
   any path, but the API refuses every `local_file` connection until the variable is set.
-  With `-o json`, its hint names where to set it, in the API and worker environment and,
-  for the CLI, on its line in `env/.env.database`. When it names a directory that does
-  not exist on this machine, for example `/data/sources`, which only the containers have,
-  the line also warns, because the API and workers resolve it in their own filesystem.
-- The `corpus mode` line names the mode chat uses for the tenant the command acts in. It
-  is `ok` for `tenant_shared` and warns for `source_acl`, where chat reads only the sources
-  the caller has permissions for. See [Ask a grounded question](#ask-a-grounded-question).
+  The hint names where to set it, in the API and worker environment and, for the CLI, on
+  its line in `env/.env.database`. When it names a directory that does not exist on this
+  machine, for example `/data/sources`, which only the containers have, the line also
+  warns, because the API and workers resolve it in their own filesystem.
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.
 - The `connector credentials` line warns, and names the connectors, while an enabled
-  remote connector has blank variables. With `-o json`, its hint lists the blank variable
-  names per connector, never their values. The shipped catalog enables three, so a fresh
+  remote connector has blank variables. Its hint lists the blank variable names per
+  connector, never their values. The shipped catalog enables three, so a fresh
   checkout warns until you fill in `env/.env.connector` or set `enabled: false` on the
   connectors you do not use in `config/sources/connectors.yaml`. It does not fail
   `doctor`.
+- A `removed settings` line appears, as a warning, while `env/.env.api`, `env/.env.mcp`
+  or `env/.env.temporal` still gives a value to a shared-tenant setting that 2.1.0
+  removed, `env/.env.api` to `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET`, or
+  `env/.env.mcp` to `HARBORRAG_MCP_READER_TENANT_ID` or to a `HARBORRAG_MCP_KEY_STORE`
+  other than `postgres`. It names the file and the setting, never the value, and it also
+  names a file it could not read. Delete the lines before you start the stack, because the
+  service that reads them can refuse to start; see
+  [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
+- A `wildcard tenant` line appears, as a warning, while the control database holds a
+  project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
+  gives to no tenant. It counts the rows in each table; see
+  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
+- An `unreadable rows` line appears, as a warning, while a project or a connection of any
+  other tenant fails validation. Listings leave such a row out, so its own tenant does not
+  see it. The line counts the rows in each table. `doctor` also logs a warning with
+  `fails validation` and the row's ID for each of them, on standard error.
+- A `hidden rows` line appears instead of these two, as a warning, when the rows could not
+  be counted.
+- `doctor` opens the control database as the API does, so it applies any pending
+  migration. Do not point it at the database of an older release before you upgrade.
 
 ## Read and change runtime settings
 
@@ -647,41 +677,78 @@ Boot-only keys are reported and skipped. `--prune` also removes stored overrides
 file lacks, at any level. An invalid file exits 2, naming the file and the key, and
 applies nothing.
 
-## Manage MCP reader keys
+<a name="manage-mcp-reader-keys" id="manage-mcp-reader-keys"></a>
+
+## Manage HarborRAG keys
 
 ```bash
-uv run harborrag auth keys create --tenant DEFAULT --owner user-alex --name alex-laptop --expires-in 7d
+uv run harborrag auth bootstrap-admin --tenant DEFAULT --email admin.user@example.com --name "Admin User" --expires-in 7d
+uv run harborrag auth bootstrap-admin --reissue --tenant DEFAULT --email admin.user@example.com --expires-in 7d --key-name admin-2
 uv run harborrag auth keys list --tenant DEFAULT
 uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 ```
 
-- `create` makes a hashed, tenant-bound reader key for an explicit `--tenant`, with a
-  lifetime such as `7d` or `12h`. The owner is `user-<name>`, `svc-<name>` or
-  `team-<name>`. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
-  unless `--secret-output` names another, never to the terminal. `--migrate` applies
-  pending control-database migrations when the key table is missing.
-- `list` shows a tenant's keys with their state, never hashes or secrets.
+- `bootstrap-admin` creates a tenant's first admin, for an explicit `--tenant`: a user,
+  an admin group with an admin grant on the whole tenant, and the user's hashed,
+  tenant-bound key with a lifetime such as `7d` or `12h`. The secret goes only to a new
+  file, `~/.harborrag/keys/admin.key` unless `--key-name` or `--secret-output` names
+  another, never to the terminal. `--migrate` applies pending control-database
+  migrations. A second bootstrap of the same tenant is refused while any group holds an
+  admin grant on the whole tenant.
+- `bootstrap-admin --reissue` gives an existing admin a new personal key, when the old
+  one expired, was revoked or was lost. It revokes no key. The user named by `--email` must be in a
+  group with an admin grant on the whole tenant; nothing else is created. `--name` and
+  `--group-name` are refused with it, and an email that names no such admin exits 3.
+  Pass a new `--key-name` or `--secret-output`, because the first key's file usually
+  still exists.
+- `list` shows a tenant's keys with their state and owner, never hashes or secrets.
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
-  one owner in a tenant. The reason is recorded in the audit trail.
+  one owner in a tenant. The owner is `user:<user_id>`, `group:<group_id>`, or the old
+  owner of a key moved from an earlier release, such as `user-alex`. The reason is
+  recorded on the key, and the audit log records who revoked it. The HTTP API may accept
+  the key for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` more, 60 by default; restart it
+  to cut the key off at once.
 
-`auth keys` takes the global options and prints like the other commands. A command
-prints the object itself, such as `{"key_id": …, "secret_written_to": …}` for `create`
-and `{"keys": […]}` for `list`, in `-o table`, `json` or `yaml`. A failure is the common
-[error envelope](#read-errors-and-exit-codes) with its exit code: `2` for a policy
-violation such as a lifetime over the limit, `3` for a key that does not exist, `4` when
-the database rejects the key row, and `6` when the key table is missing, behind or
-unreachable. `list` defaults `--tenant` like the resource commands; see
-[Global options](#global-options). `create` and `revoke` never default it: `create`
-needs an explicit `--tenant`, so a mistyped or forgotten tenant cannot mint a live key
-in the wrong tenant, and `revoke` needs `--key-id` alone, or `--owner` together with an
-explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
-accident; both refuse with exit 2. `--secret-output -` is refused, because the secret
-goes only to a file.
+`bootstrap-admin` and `auth keys` take the global options and print like the other
+commands. A command prints the object itself, such as `{"key_id": …, "environment": …,
+"secret_written_to": …}` for `bootstrap-admin` and `{"keys": […]}` for `list`, in
+`-o table`, `json` or `yaml`. A failure is the common
+[error envelope](#read-errors-and-exit-codes) with its exit code:
 
-The operator notices of `auth keys` print on stderr only when the command succeeds, so
-a failure's stderr is the error envelope alone. The exception is the warning that the
-control database is the local SQLite default, which prints at once so a failure on the
-wrong database carries its hint.
+| Exit code | Meaning |
+| --- | --- |
+| `1` | The management DSN file is missing, unreadable, not a regular file, not UTF-8, empty or readable by other users; the secret file could not be written; the outcome of `bootstrap-admin` is unknown, and the message says how to check the key; or a migration that `--migrate` ran failed for a reason that `6` does not name. The message is then only `Internal server error`; start the API once to find the reason in its log |
+| `2` | An option is missing or refused, such as a lifetime over the limit, an invalid email or a malformed tenant ID, or the secret file already exists. `bootstrap-admin` checks every option before it migrates or writes anything |
+| `3` | The key or the admin does not exist |
+| `4` | The tenant already has an admin, or its email or group name is taken |
+| `6` | The key table is missing or behind, a database role or privilege stopped a migration that `--migrate` ran, or the database is unreachable or refuses the write. `bootstrap-admin` then created nothing and removed the secret file. When a role or privilege stopped a migration, the message says why and what to do first |
+
+`list` defaults `--tenant` like the resource commands. See [Global options](#global-options).
+`bootstrap-admin` requires an explicit `--tenant` so a forgotten tenant cannot mint a live
+key in the default tenant. Use 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting
+with a letter or digit. This excludes whitespace, invisible and control characters, and
+`*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
+you run the command. `--secret-output -` is refused because the secret goes only to a file.
+
+`revoke` needs `--key-id` alone, or `--owner` together with an explicit `--tenant`.
+When revoking an owner's keys, a missing or empty `--tenant` exits with code 2 before
+any key is revoked.
+
+A key works only on servers with the `HARBORRAG_ENV` it was issued in. `bootstrap-admin`
+prints that environment, and warns when the variable is not set and the key is for `dev`.
+
+`bootstrap-admin` and `auth keys` read the control database DSN from the file that
+`HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, so the DSN never appears in argv or shell
+history. The file must be readable only by you (mode `0600`), and its DSN wins over
+`HARBORRAG_CONTROL_DB_URL` and `env/.env.database`. Each command refuses to start
+without it, before it touches the filesystem. The operator notices of these commands
+print on stderr only when the command succeeds, so a failure's stderr is the error
+envelope alone. The exception is the warning that the DSN names a local SQLite database,
+which prints at once so a failure on the wrong database carries its hint.
+
+The development command [`acl canary-reset`](commands.md#harborrag-acl-canary-reset)
+also requires this file. Its DSN must point to the same database as
+`HARBORRAG_CONTROL_DB_URL` and, when set, `HARBORRAG_ACCESS_DB_URL`.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
-[Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).
+[How HarborRAG keys work](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work).

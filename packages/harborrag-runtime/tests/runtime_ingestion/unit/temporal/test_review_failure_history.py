@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import grpc
+import httpx
 import pytest
+from grpc.aio import AioRpcError, Metadata
+from qdrant_client.http.exceptions import UnexpectedResponse
 from temporalio.api.failure.v1 import Failure
 from temporalio.converter import DefaultFailureConverter, DefaultPayloadConverter
 from temporalio.exceptions import ApplicationError
@@ -15,6 +19,8 @@ from harborrag_adapters.repositories.errors import (
     StorageFailure,
     storage_failure_error,
 )
+from harborrag_adapters.repositories.vector.qdrant.errors import qdrant_storage_error
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import FailureCategory, SourceItemNotFoundError
 from harborrag_core.models.errors import (
     HarborEmbedAuthenticationError,
@@ -32,6 +38,7 @@ SYNTHETIC_NAME = "quarterly-plan.pdf"
 
 
 def test_blocked_destination_is_a_non_retryable_configuration_failure() -> None:
+    """A blocked connector destination requires a configuration change."""
     error = BlockedDestinationError("wiki.internal resolves to the private address 10.0.0.5")
 
     failure = ingestion_failure_classifier().classify("FetchAndCaptureRaw", error)
@@ -75,6 +82,7 @@ def _storage_context(family: StorageFamily) -> StorageErrorContext:
     ids=["qdrant-400", "vector-dimension", "s3-400"],
 )
 def test_a_request_the_store_rejects_is_not_retried(stage: str, error: Exception) -> None:
+    """Storage validation failures share a permanent failure code across stages."""
     failure = ingestion_failure_classifier().classify(stage, error)
 
     assert failure.category is FailureCategory.INVALID_CONFIGURATION
@@ -82,7 +90,35 @@ def test_a_request_the_store_rejects_is_not_retried(stage: str, error: Exception
     assert failure.code == "storage_request_rejected"
 
 
+@pytest.mark.acl
+@pytest.mark.parametrize("status", [401, 403])
+def test_qdrant_credentials_are_permanent_at_the_temporal_boundary(status: int) -> None:
+    """A denied write stops on its first attempt and keeps the vendor body out of history.
+
+    HTTP reports the same error as an unavailable store. Mutant killed: refused credentials
+    classified by that, as an outage the run retries.
+    """
+    refusal = UnexpectedResponse(status, "denied", b"private response", httpx.Headers())
+    error = qdrant_storage_error(refusal, _storage_context(StorageFamily.VECTOR))
+    assert isinstance(error, HarborUnavailableError)
+    failure = ingestion_failure_classifier().classify("WriteVectorProjection", error)
+    assert failure.category is FailureCategory.INVALID_CONFIGURATION
+    assert not failure.retryable
+
+    with pytest.raises(ApplicationError) as captured:
+        with ActivityObservability(IngestionTelemetry()).boundary("WriteVectorProjection"):
+            raise error from refusal
+
+    encoded = Failure()
+    DefaultFailureConverter().to_failure(captured.value, DefaultPayloadConverter(), encoded)
+    assert encoded.application_failure_info.non_retryable
+    assert encoded.application_failure_info.type == "storage_authorization_failed"
+    assert not encoded.HasField("cause")
+    assert "private response" not in str(encoded)
+
+
 def test_a_storage_outage_is_still_retried() -> None:
+    """A temporary storage outage leaves a vector write eligible for retry."""
     error = storage_failure_error(
         StorageFailure.UNAVAILABLE, _storage_context(StorageFamily.VECTOR), status_code=503
     )
@@ -90,8 +126,34 @@ def test_a_storage_outage_is_still_retried() -> None:
     assert ingestion_failure_classifier().classify("WriteVectorProjection", error).retryable
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        UnexpectedResponse(429, "busy", b"private response", httpx.Headers()),
+        AioRpcError(grpc.StatusCode.RESOURCE_EXHAUSTED, Metadata(), Metadata()),
+        AioRpcError(grpc.StatusCode.INTERNAL, Metadata(), Metadata()),
+        AioRpcError(grpc.StatusCode.UNKNOWN, Metadata(), Metadata()),
+    ],
+    ids=["http-429", "grpc-exhausted", "grpc-internal", "grpc-unknown"],
+)
+def test_a_busy_or_failing_qdrant_is_transient(refusal: Exception) -> None:
+    """A rate limit or a gRPC server error of Qdrant is retried, like its HTTP outage.
+
+    Mutant killed: a class or code that the classifier takes for a permanent failure, which
+    ends a run that a later attempt would finish.
+    """
+    error = qdrant_storage_error(refusal, _storage_context(StorageFamily.VECTOR))
+    assert error is not None
+
+    failure = ingestion_failure_classifier().classify("WriteVectorProjection", error)
+
+    assert failure.category is FailureCategory.TRANSIENT
+    assert failure.retryable
+
+
 @pytest.mark.parametrize("status_code", [400, 403, 409, 422])
 def test_permanent_client_error_is_not_retried(status_code: int) -> None:
+    """Repeating a rejected fetch cannot correct the request."""
     error = FetchError(f"request failed with HTTP {status_code}", status_code=status_code)
 
     failure = ingestion_failure_classifier().classify("DiscoverSourceItems", error)
@@ -109,10 +171,12 @@ def test_permanent_client_error_is_not_retried(status_code: int) -> None:
     ],
 )
 def test_transient_fetch_error_is_still_retried(error: FetchError) -> None:
+    """Discovery retries temporary transport and availability failures."""
     assert ingestion_failure_classifier().classify("DiscoverSourceItems", error).retryable is True
 
 
 def test_item_not_found_keeps_its_not_found_code() -> None:
+    """A missing source item retains its specific terminal failure code."""
     error = ItemNotFoundError("request failed with HTTP 404", status_code=404)
 
     failure = ingestion_failure_classifier().classify("FetchAndCaptureRaw", error)
@@ -129,10 +193,12 @@ def test_item_not_found_keeps_its_not_found_code() -> None:
     ],
 )
 def test_permanent_embed_error_is_not_retried(error: Exception) -> None:
+    """Embedding stops on invalid credentials or malformed requests."""
     assert ingestion_failure_classifier().classify("EncodeChunks", error).retryable is False
 
 
 def test_activity_boundary_keeps_the_original_error_out_of_temporal_history() -> None:
+    """The serialized failure excludes the source name and exception chain."""
     error = SourceItemNotFoundError(f"{SYNTHETIC_NAME} was deleted")
     observability = ActivityObservability(IngestionTelemetry())
 
@@ -152,6 +218,7 @@ def test_activity_boundary_keeps_the_original_error_out_of_temporal_history() ->
 
 
 def test_activity_boundary_failure_still_records_its_code() -> None:
+    """Both failure readers recover the safe application code."""
     observability = ActivityObservability(IngestionTelemetry())
 
     with pytest.raises(ApplicationError) as captured:
