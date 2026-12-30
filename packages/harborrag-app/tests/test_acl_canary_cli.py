@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from unittest.mock import Mock
 
 import pytest
 from canary_stack import Stack, deny_creation, hermetic_cli
@@ -395,7 +396,7 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
 @pytest.mark.parametrize(
     ("exported", "expected"),
     [(None, "/data/sources"), ("", "/data/sources"), ("/srv/sources", "/srv/sources")],
-    ids=["unset", "blank", "another-root"],
+    ids=["unset", "empty", "another-root"],
 )
 @pytest.mark.usefixtures("reset", "served")
 def test_canary_reset_needs_no_worker_source_root(
@@ -410,20 +411,29 @@ def test_canary_reset_needs_no_worker_source_root(
     """
     if exported is not None:
         monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
-    roots: list[PurePosixPath] = []
-
-    def recording_sink(
-        operations: Stack, *, host_root: Path, worker_root: PurePosixPath
-    ) -> OperationsSourceSink:
-        roots.append(worker_root)
-        return OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
-
-    monkeypatch.setattr(acl, "OperationsSourceSink", recording_sink)
+    sink = Mock(wraps=OperationsSourceSink)
+    monkeypatch.setattr(acl, "OperationsSourceSink", sink)
 
     code, _, _ = _run(capsys, "--yes")
 
     assert code == 0
-    assert roots == [PurePosixPath(expected)]
+    assert sink.call_args.kwargs["worker_root"] == PurePosixPath(expected)
+
+
+@pytest.mark.parametrize("exported", ["  ", " /data/sources"], ids=["spaces", "leading-space"])
+def test_canary_reset_refuses_a_source_root_that_is_not_absolute(
+    exported: str,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spaces count, as in the check of a saved connection, so nothing is opened first."""
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
+
+    code, _, err = _run(capsys, "--yes")
+
+    assert (code, served.opened) == (2, 0)
+    assert "HARBORRAG_LOCAL_SOURCE_ROOT" in err
 
 
 @pytest.mark.parametrize(
