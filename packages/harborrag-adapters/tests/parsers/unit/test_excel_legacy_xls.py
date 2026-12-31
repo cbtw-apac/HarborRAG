@@ -131,7 +131,9 @@ def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) ->
     import xlwt
     from openpyxl import Workbook
 
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     rows = [["id", "note"], ["1", "first\nsecond\tthird"]]
     buffer = io.BytesIO()
@@ -148,7 +150,9 @@ def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) ->
                 sheet.write(row_index, column_index, value)
         legacy.save(buffer)
 
-    document = ExcelSpreadsheetEngine().parse(ParseInput(content=buffer.getvalue(), filename=filename))
+    document = ExcelSpreadsheetEngine().parse(
+        ParseInput(content=buffer.getvalue(), filename=filename)
+    )
 
     assert document.elements[0].content.splitlines() == ["id\tnote", "1\tfirst second third"]
 

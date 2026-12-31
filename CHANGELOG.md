@@ -24,9 +24,14 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 - **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
 
+#### harborrag-runtime
+
+- **Breaking.** The helpers that stored a question and its answer in separate writes are gone; nothing called them.
+
 #### harborrag-core
 
 - **Breaking.** The graph port no longer has the three methods that removed graph records left by earlier releases; nothing called them.
+- **Breaking.** Schemas, ID types and errors that no HarborRAG code used are gone, among them the generic graph node and edge models. The upgrade guide lists them.
 
 ### Fixed
 
