@@ -10,7 +10,7 @@ from harbor_test_builders import (
     build_xlsx_bytes,
 )
 
-from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
 from harborrag_adapters.parsers.errors import ParseError
 from harborrag_core.domain.parser import ParseInput
 

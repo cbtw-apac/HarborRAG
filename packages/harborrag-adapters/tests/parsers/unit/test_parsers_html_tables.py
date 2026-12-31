@@ -9,8 +9,8 @@ from harbor_test_builders import build_epub_bytes
 from harborrag_adapters._shared.text.html_markdown import html_to_markdown
 from harborrag_adapters._shared.text.markdown_tables import TableCell, markdown_table
 from harborrag_adapters.connectors.sharepoint.pages import render_page_html
-from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
-from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit

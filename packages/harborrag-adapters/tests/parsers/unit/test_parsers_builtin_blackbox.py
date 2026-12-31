@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
-from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
-from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
-from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
+from harborrag_adapters.parsers.engines.csv import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
+from harborrag_adapters.parsers.engines.markdown import MarkdownMarkupEngine
+from harborrag_adapters.parsers.engines.plain_text import PlainTextEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit

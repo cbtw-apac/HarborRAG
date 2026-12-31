@@ -21,8 +21,8 @@ from harborrag_adapters.parsers import (
     PDFParserConfig,
 )
 from harborrag_adapters.parsers.common import pages
+from harborrag_adapters.parsers.common.logs import PARSER_LOGGER_NAME
 from harborrag_adapters.parsers.common.pages import HarborPageFamilyParser, PageReading
-from harborrag_adapters.parsers.common.utils import PARSER_LOGGER_NAME
 from harborrag_adapters.parsers.errors import (
     MaxPagesExceededError,
     MaxPixelsExceededError,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.parsers.common.resources import (
+from harborrag_adapters.parsers.common.inputs import (
     coerce_parse_input,
     parse_input_suffix,
     read_parse_input_bytes,

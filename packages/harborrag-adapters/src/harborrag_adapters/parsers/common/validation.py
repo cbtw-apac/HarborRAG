@@ -1,22 +1,19 @@
 from __future__ import annotations
 
-import os
-import stat
 import zipfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
-from pathlib import Path
 
-from harborrag_adapters.parsers.common.limits import SPREADSHEET_MAX_CELLS, SPREADSHEET_MAX_ROWS
 from harborrag_adapters.parsers.errors import ParseError, PasswordProtectedError
-from harborrag_core.domain.parser import ParseInput
 
 DEFAULT_MAX_INPUT_BYTES = 128 * 1024 * 1024  # 128 MiB raw input
 MAX_ARCHIVE_MEMBERS = 5_000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB total
 MAX_ARCHIVE_COMPRESSION_RATIO = 100  # per-member uncompressed / compressed
+SPREADSHEET_MAX_ROWS = 50_000
+SPREADSHEET_MAX_CELLS = 200_000
 MAX_TABLE_ROWS = 100_000
 MAX_TABLE_CELLS = 1_000_000
 MAX_OUTPUT_CHARACTERS = 16 * 1024 * 1024
@@ -99,62 +96,6 @@ def guard_input_size(data: bytes, *, max_bytes: int = DEFAULT_MAX_INPUT_BYTES) -
     if len(data) > max_bytes:
         raise ParseError(f"Input size {len(data)} exceeds max_input_bytes {max_bytes}")
     return data
-
-
-def guard_parse_input_size(
-    value: ParseInput,
-    *,
-    max_bytes: int = DEFAULT_MAX_INPUT_BYTES,
-) -> None:
-    """Reject an oversized ``ParseInput`` without reading it into memory first.
-
-    Stats a path-backed input instead of reading it, so checking the size
-    doesn't itself become the unbounded read this guards against. In-memory
-    content is already resident, so its length is checked directly.
-    """
-    if isinstance(value.content, bytes):
-        guard_input_size(value.content, max_bytes=max_bytes)
-        return
-    if isinstance(value.content, str):
-        guard_input_size(value.content.encode("utf-8"), max_bytes=max_bytes)
-        return
-    if value.path is not None:
-        size = guarded_path_size(Path(value.path))
-        if size > max_bytes:
-            raise ParseError(f"Input size {size} exceeds max_input_bytes {max_bytes}")
-
-
-def parse_input_is_empty(value: ParseInput) -> bool:
-    """Detect a 0-byte source without reading a path-backed input into memory."""
-    if isinstance(value.content, bytes):
-        return not value.content
-    if isinstance(value.content, str):
-        return not value.content
-    if value.path is not None:
-        return guarded_path_size(Path(value.path)) == 0
-    return False
-
-
-def guarded_path_size(path: Path) -> int:
-    """Return a regular file's size from the opened descriptor, without following links.
-
-    Raises:
-        OSError: The path cannot be opened. It keeps the errno and leaves the path out.
-        ParseError: The path is not a regular file.
-    """
-
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-    except OSError as error:
-        raise OSError(error.errno, error.strerror) from None
-    try:
-        details = os.fstat(descriptor)
-        if not stat.S_ISREG(details.st_mode):
-            raise ParseError("Parser path input must be a regular file")
-        return details.st_size
-    finally:
-        os.close(descriptor)
 
 
 def open_guarded_zip(data: bytes) -> zipfile.ZipFile:

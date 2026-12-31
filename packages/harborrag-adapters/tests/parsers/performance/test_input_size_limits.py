@@ -9,12 +9,10 @@ from harborrag_adapters.parsers.common.validation import (
     DEFAULT_MAX_INPUT_BYTES,
     guard_input_size,
 )
+from harborrag_adapters.parsers.engines import csv as csv_parser_module
+from harborrag_adapters.parsers.engines import html as html_parser_module
+from harborrag_adapters.parsers.engines import markdown as markdown_parser_module
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.markup.engines.html import engine as html_parser_module
-from harborrag_adapters.parsers.markup.engines.markdown import (
-    engine as markdown_parser_module,
-)
-from harborrag_adapters.parsers.spreadsheet.engines.csv import engine as csv_parser_module
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.slow, pytest.mark.blackbox, pytest.mark.timeout(30)]

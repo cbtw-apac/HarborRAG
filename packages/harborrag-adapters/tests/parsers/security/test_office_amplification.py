@@ -12,7 +12,7 @@ from cfb_writer import build_compound_file
 from harbor_test_builders import build_docx_bytes, build_pptx_bytes, build_xlsx_bytes
 
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.common import anydoc as anydoc_engine
+from harborrag_adapters.parsers.engines import anydoc as anydoc_engine
 from harborrag_adapters.parsers.errors import ParseError
 from harborrag_core.domain.parser import ParseInput
 

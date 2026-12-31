@@ -6,14 +6,14 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, ClassVar
 
-from harborrag_adapters.parsers.common.metadata import parse_metadata
-from harborrag_adapters.parsers.common.mime import (
+from harborrag_adapters.parsers.common.inputs import (
+    coerce_parse_input,
     input_content_type,
     input_suffix,
     normalize_suffix,
+    parse_metadata,
 )
 from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
-from harborrag_adapters.parsers.common.resources import coerce_parse_input
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 
