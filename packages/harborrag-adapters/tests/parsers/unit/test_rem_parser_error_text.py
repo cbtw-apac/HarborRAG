@@ -15,7 +15,6 @@ from harborrag_adapters.parsers.common.inputs import read_parse_input_bytes
 from harborrag_adapters.parsers.common.logs import PARSER_LOGGER_NAME
 from harborrag_adapters.parsers.common.validation import (
     open_guarded_zip,
-    parse_input_is_empty,
     wrap_parse_errors,
 )
 from harborrag_adapters.parsers.errors import ParseError
@@ -40,15 +39,6 @@ def test_missing_path_input_error_and_cause_name_no_path(tmp_path: Path) -> None
 
     with pytest.raises(ParseError) as raised:
         read_parse_input_bytes(missing)
-
-    assert STEM not in _full_text(raised.value)
-
-
-def test_empty_check_on_a_missing_path_keeps_the_errno_without_the_path(tmp_path: Path) -> None:
-    missing = ParseInput(path=tmp_path / f"{STEM}.pdf")
-
-    with pytest.raises(FileNotFoundError) as raised:
-        parse_input_is_empty(missing)
 
     assert STEM not in _full_text(raised.value)
 

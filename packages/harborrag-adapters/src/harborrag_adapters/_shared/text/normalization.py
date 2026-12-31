@@ -21,11 +21,6 @@ def compact_text(text: str) -> str:
     return "\n".join(compact).strip()
 
 
-def html_to_text(html: str | bytes) -> str:
-    """Extract visible text from HTML using Beautiful Soup or stdlib fallback."""
-    return html_to_text_with_engine(html)[0]
-
-
 def html_to_text_with_engine(html: str | bytes) -> tuple[str, str]:
     """Extract visible text and report which backend produced it."""
     try:

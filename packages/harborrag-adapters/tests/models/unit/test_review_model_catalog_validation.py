@@ -18,6 +18,7 @@ from harborrag_adapters.models.embed import (
 )
 from harborrag_adapters.models.runtime.loading import load_config_document
 from harborrag_adapters.models.runtime.provider_validation import validate_request_headers
+from harborrag_adapters.models.runtime.security import sanitize_configuration
 from harborrag_core.models.errors import HarborChatConfigurationError, HarborEmbedConfigurationError
 
 pytestmark = pytest.mark.unit
@@ -166,7 +167,7 @@ def test_credential_like_headers_are_masked(header: str) -> None:
     assert isinstance(headers[header], SecretStr)
     assert headers["X-Request-Source"] == "harbor"
     assert "5d2c" not in repr(config)
-    assert "5d2c" not in json.dumps(config.sanitized_dump(), default=str)
+    assert "5d2c" not in json.dumps(sanitize_configuration(config), default=str)
 
 
 @pytest.mark.parametrize("header", ["Ocp-Apim-Subscription-Key", "X-Goog-Api-Key", "X-Auth-Token"])

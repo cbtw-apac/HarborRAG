@@ -248,11 +248,6 @@ class AppService(
         self._resources.lend_access(access)
 
     @property
-    def default_tenant_id(self) -> str:
-        """Tenant ``HARBORRAG_TENANT_ID`` names, for callers that send no tenant."""
-        return self._settings.tenant_id
-
-    @property
     def ingestion_operations(self) -> IngestionOperations:
         """Run reads behind the ``/v1/admin/ingestions`` routes."""
         return self._ingestion_operations

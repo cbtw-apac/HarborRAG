@@ -15,7 +15,6 @@ from harborrag_core.domain.connection import (
     Connection,
     ConnectionBuilder,
     slugify_connection_id,
-    unique_connection_id,
 )
 from harborrag_core.domain.connection_paging import decode_connection_cursor
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
@@ -107,12 +106,6 @@ def test_credentials_reject_raw_secret_values() -> None:
 )
 def test_slugify_connection_id(name: str, expected: str) -> None:
     assert slugify_connection_id(name) == expected
-
-
-def test_unique_connection_id_suffixes_within_the_length_limit() -> None:
-    assert unique_connection_id("docs", set()) == "docs"
-    assert unique_connection_id("docs", {"docs", "docs-2"}) == "docs-3"
-    assert len(unique_connection_id("x" * 63, {"x" * 63})) == 63
 
 
 @pytest.mark.asyncio

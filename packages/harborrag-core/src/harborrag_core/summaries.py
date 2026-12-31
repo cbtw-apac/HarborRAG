@@ -192,10 +192,6 @@ class SummaryManifest(StrictModel):
     membership_digest: str
     input_digest: str
 
-    @property
-    def binding_digest(self) -> str:
-        return digest(self.model_dump(mode="json"))
-
 
 class SummaryBinding(StrictModel):
     manifest: SummaryManifest
