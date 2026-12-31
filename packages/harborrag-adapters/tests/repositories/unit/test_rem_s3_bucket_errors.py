@@ -23,7 +23,7 @@ from .test_object_store_s3.fakes import ExtendedFakeS3Raw, make_extended_store
 
 pytestmark = pytest.mark.unit
 
-ENDPOINT = "http://minio.invalid:9000"
+ENDPOINT = "http://rustfs.invalid:9000"
 
 
 def _client_error(code: str, status: int) -> ClientError:

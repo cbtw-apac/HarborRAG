@@ -30,8 +30,8 @@ SECRETS_KEY = "secrets-key-secret"  # noqa: S105 - a synthetic test value
 OWNER_NAMES = (
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
-    "MINIO_ROOT_USER",
-    "MINIO_ROOT_PASSWORD",
+    "RUSTFS_ROOT_USER",
+    "RUSTFS_ROOT_PASSWORD",
     SECRETS_KEY_VARIABLE,
 )
 API_KEY_VARIABLE = "HARBORRAG_MCP_API_KEY"
@@ -50,8 +50,8 @@ def _owner_and_reader_values() -> str:
     return (
         "POSTGRES_USER=owner\nPOSTGRES_PASSWORD=owner-secret\nPOSTGRES_DB=harbor\n"
         "POSTGRES_MCP_PASSWORD=reader-secret\nPOSTGRES_SEARCH_PASSWORD=search-secret\n"
-        "MINIO_ROOT_USER=object-root\nMINIO_ROOT_PASSWORD=object-root-secret\n"
-        "MINIO_MCP_PASSWORD=object-reader-secret\n"
+        "RUSTFS_ROOT_USER=object-root\nRUSTFS_ROOT_PASSWORD=object-root-secret\n"
+        "RUSTFS_MCP_PASSWORD=object-reader-secret\n"
     )
 
 
@@ -99,7 +99,7 @@ def test_checkout_server_connects_with_the_read_only_accounts_only(tmp_path: Pat
             "POSTGRES_SEARCH_PASSWORD=search-secret\n",
             "database configuration is missing: POSTGRES_SEARCH_PASSWORD",
         ),
-        ("MINIO_MCP_PASSWORD=object-reader-secret\n", "object store configuration is missing"),
+        ("RUSTFS_MCP_PASSWORD=object-reader-secret\n", "object store configuration is missing"),
     ),
 )
 def test_checkout_server_refuses_to_fall_back_to_owner_accounts(
@@ -138,7 +138,7 @@ def test_checkout_server_never_gets_the_owner_credentials_or_the_secrets_key(
     """No owner or root credential and no secrets key reaches the environment or settings.
 
     Kills: a loader that passes every name of ``env/.env.database`` through, which gives the
-    MCP process the Postgres owner and MinIO root passwords and loads the secrets key into
+    MCP process the Postgres owner and RustFS root passwords and loads the secrets key into
     ``RuntimeSettings``.
     """
     _checkout(tmp_path, _owner_and_reader_values() + f"{SECRETS_KEY_VARIABLE}={SECRETS_KEY}\n")
@@ -159,6 +159,26 @@ def test_checkout_server_never_gets_the_owner_credentials_or_the_secrets_key(
 
 
 @pytest.mark.acl
+def test_no_env_file_gives_the_server_the_object_store_root_login(tmp_path: Path) -> None:
+    """The root login stays out of the server, also from a file the server reads whole.
+
+    Kills: a withheld list without the RustFS names, which hands the server the root login of
+    any env file that holds it.
+    """
+    root_login = "RUSTFS_ROOT_USER=object-root\nRUSTFS_ROOT_PASSWORD=object-root-secret\n"
+    _checkout(tmp_path, _owner_and_reader_values() + root_login)
+    (tmp_path / "env/.env.mcp").write_text(root_login, encoding="utf-8")
+    extra = tmp_path / "extra.env"
+    extra.write_text(root_login, encoding="utf-8")
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, env_files=(extra,), environ=environment)
+
+    assert [name for name in environment if "_ROOT_" in name] == []
+    assert "object-root-secret" not in environment.values()
+
+
+@pytest.mark.acl
 def test_checkout_server_gets_the_database_name_and_ports_it_reads(tmp_path: Path) -> None:
     """Every name the server takes from the database file reaches the setting it builds.
 
@@ -168,7 +188,7 @@ def test_checkout_server_gets_the_database_name_and_ports_it_reads(tmp_path: Pat
     _checkout(
         tmp_path,
         _owner_and_reader_values()
-        + "POSTGRES_PORT=6543\nMINIO_API_PORT=9100\nQDRANT_HTTP_PORT=7333\n"
+        + "POSTGRES_PORT=6543\nRUSTFS_API_PORT=9100\nQDRANT_HTTP_PORT=7333\n"
         "QDRANT_GRPC_PORT=7334\nFALKORDB_PORT=7379\n",
     )
     environment: dict[str, str] = {}
@@ -294,23 +314,23 @@ def test_compose_server_gets_the_same_read_only_accounts_as_the_checkout() -> No
     compose = (REPOSITORY / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
     role_migration = (REPOSITORY / ROLE_MIGRATION).read_text(encoding="utf-8")
     password_step = (REPOSITORY / "scripts/deployment/dev.sh").read_text(encoding="utf-8")
-    minio_script = (REPOSITORY / "scripts/deployment/common/mcp-minio-user.sh").read_text(
+    rustfs_script = (REPOSITORY / "scripts/deployment/common/mcp-rustfs-user.sh").read_text(
         encoding="utf-8"
     )
 
     assert f"postgresql+asyncpg://{READER_DATABASE_ROLE}:${{POSTGRES_MCP_PASSWORD:?" in compose
     assert f"HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID: {READER_OBJECT_STORE_USER}\n" in compose
-    assert "${MINIO_MCP_PASSWORD:?" in compose
+    assert "${RUSTFS_MCP_PASSWORD:?" in compose
     for owner_value in (
         "POSTGRES_USER",
         "POSTGRES_PASSWORD",
-        "MINIO_ROOT_USER",
-        "MINIO_ROOT_PASSWORD",
+        "RUSTFS_ROOT_USER",
+        "RUSTFS_ROOT_PASSWORD",
     ):
         assert owner_value not in compose
     assert f"CREATE ROLE {READER_DATABASE_ROLE} NOLOGIN" in role_migration
     assert f"ALTER ROLE {READER_DATABASE_ROLE} LOGIN PASSWORD" in password_step
-    assert f"printf '%s\\n%s\\n' {READER_OBJECT_STORE_USER} " in minio_script
+    assert f"admin user add harborrag {READER_OBJECT_STORE_USER} --secret-from-env" in rustfs_script
 
 
 class InvalidPasswordError(Exception):

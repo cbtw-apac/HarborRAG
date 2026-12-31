@@ -40,7 +40,7 @@ They mirror the files dev.sh manages and Compose mounts into the worker, so a la
 moves them stays the same for the CLI and the containers. ``env/.env.api`` and
 ``env/.env.database`` are not loaded whole. They point services at in-cluster hostnames and
 at the API's own control-plane DSN, which would repoint a host CLI at addresses it cannot
-reach. Of ``env/.env.database`` only the MinIO root pair, ``HARBORRAG_LOCAL_SOURCE_ROOT``
+reach. Of ``env/.env.database`` only the RustFS root pair, ``HARBORRAG_LOCAL_SOURCE_ROOT``
 and an explicit ``HARBORRAG_CONTROL_DB_URL`` line, with the secrets key of that database,
 are read. Of ``env/.env.api`` only ``HARBORRAG_TENANT_ID`` is read, and it is kept out of
 the environment so a profile's tenant still outranks it.
@@ -106,10 +106,10 @@ def _record_stack_tenant(path: Path | None) -> None:
 
 
 def _apply_database_values(path: Path) -> bool:
-    """Export the MinIO pair, control DB line and local source root of ``path``, if any is set."""
+    """Export the RustFS pair, control DB line and local source root of ``path``, if any is set."""
     applied = False
     if _apply_object_store_credentials(path):
-        logger.info("Applied the MinIO credentials from %s", path)
+        logger.info("Applied the RustFS credentials from %s", path)
         applied = True
     if _apply_control_db_url(path):
         logger.info("Applied %s from %s", CONTROL_DB_URL, path)
@@ -162,7 +162,7 @@ def checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
 
 
 def _apply_object_store_credentials(path: Path) -> bool:
-    """Export the MinIO pair from ``path`` where unset, and tell whether anything was set.
+    """Export the RustFS pair from ``path`` where unset, and tell whether anything was set.
 
     A project's own .env or an exported variable outranks the checkout's pair.
     """

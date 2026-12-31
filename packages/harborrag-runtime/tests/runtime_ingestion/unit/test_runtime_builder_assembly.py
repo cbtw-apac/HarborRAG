@@ -278,8 +278,8 @@ def test_resource_hints_follow_the_configured_transport_and_provider() -> None:
     # Already on HTTP: telling the operator to switch to HTTP would be wrong.
     assert "PREFER_GRPC" not in http["vector"]
     assert "HARBORRAG_QDRANT_URL" in http["vector"]
-    assert "HARBORRAG_OBJECT_STORE_" in s3["object_store"] and "MinIO" in s3["object_store"]
-    assert "MinIO" not in filesystem["object_store"]
+    assert "HARBORRAG_OBJECT_STORE_" in s3["object_store"] and "RustFS" in s3["object_store"]
+    assert "RustFS" not in filesystem["object_store"]
     assert "HARBORRAG_OBJECT_STORE_ROOT" in filesystem["object_store"]
     assert set(grpc) == {"control", "object_store", "vector", "graph"}
 

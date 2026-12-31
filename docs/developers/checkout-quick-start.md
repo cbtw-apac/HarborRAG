@@ -31,7 +31,7 @@ uv sync --all-packages --extra dev --extra production
 ```
 
 The environment takes about 930 MB. `--extra dev` on its own leaves out the Temporal,
-PostgreSQL, Qdrant, FalkorDB and MinIO clients that the stack commands below need.
+PostgreSQL, Qdrant, FalkorDB and object-store clients that the stack commands below need.
 
 ### 2. Confirm the CLI
 
@@ -281,7 +281,7 @@ opening provider connections.
 
 The MCP server reads with read-only accounts of its own, not the owner credentials in
 `env/.env.database`: two Postgres logins, `harborrag_mcp` for content and `harborrag_search`
-for permission lookups, and the MinIO user `harborrag-mcp`. The migrations create both Postgres
+for permission lookups, and the RustFS user `harborrag-mcp`. The migrations create both Postgres
 logins and their grants, and `dev.sh up` and `dev.sh api` give all three accounts their
 passwords once the API is healthy, including after `dev.sh down --volumes`. When you start the
 data services some other way, run the `mcp-access` step yourself after the migrations:

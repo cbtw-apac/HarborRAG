@@ -60,7 +60,7 @@ def read_compose_env_file(path: Path) -> dict[str, str]:
 
 
 def checkout_object_store_credentials(path: Path) -> dict[str, str]:
-    """Map the MinIO root pair of ``path`` to the object-store settings a host CLI reads.
+    """Map the RustFS root pair of ``path`` to the object-store settings a host CLI reads.
 
     Nothing else in ``env/.env.database`` is mapped, Postgres passwords above all. The
     control database comes from that file only through an explicit
@@ -70,7 +70,7 @@ def checkout_object_store_credentials(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     values = read_compose_env_file(path)
-    user, password = values.get("MINIO_ROOT_USER"), values.get("MINIO_ROOT_PASSWORD")
+    user, password = values.get("RUSTFS_ROOT_USER"), values.get("RUSTFS_ROOT_PASSWORD")
     if not user or not password:
         return {}
     return {

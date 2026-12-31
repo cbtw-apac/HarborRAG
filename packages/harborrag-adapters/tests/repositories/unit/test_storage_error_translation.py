@@ -223,11 +223,11 @@ class _DownS3Raw(ExtendedFakeS3Raw):
     ("error", "expected", "retryable"),
     [
         (
-            EndpointConnectionError(endpoint_url="http://minio.invalid"),
+            EndpointConnectionError(endpoint_url="http://rustfs.invalid"),
             HarborStorageConnectionError,
             True,
         ),
-        (ReadTimeoutError(endpoint_url="http://minio.invalid"), HarborStorageTimeoutError, True),
+        (ReadTimeoutError(endpoint_url="http://rustfs.invalid"), HarborStorageTimeoutError, True),
         (_client_error("SlowDown", 503), HarborStorageConnectionError, True),
         (_client_error("InvalidArgument", 400), HarborStorageValidationError, False),
     ],

@@ -72,7 +72,7 @@ commands are in [Checkout quick start](../../developers/checkout-quick-start.md)
 From a checkout, the CLI loads `env/.env.connector`, `env/.env.parser`,
 `env/.env.models`, and some variables from two more files. Exported variables win.
 
-- `env/.env.database`: MinIO credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
+- `env/.env.database`: RustFS credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
   `HARBORRAG_CONTROL_DB_URL` and its matching `HARBORRAG_SECRETS_ENCRYPTION_KEY`.
 - `env/.env.api`: `HARBORRAG_TENANT_ID` only, the CLI's last default tenant.
 

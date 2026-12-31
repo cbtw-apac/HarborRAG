@@ -298,7 +298,7 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     or without the object store's host, whose links citations would then show.
     """
     monkeypatch.setenv("HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR", "5")
-    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://minio.example.test:9000")
+    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://rustfs.example.test:9000")
     access = _providers(monkeypatch).access
     built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
     monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
@@ -312,7 +312,7 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     assert service.access_service is access.service
     built_policy = built.call_args.kwargs["policy"]
     assert built_policy.over_fetch_factor == 5
-    assert built_policy.object_store_hosts == {"minio.example.test"}
+    assert built_policy.object_store_hosts == {"rustfs.example.test"}
 
 
 @pytest.mark.asyncio

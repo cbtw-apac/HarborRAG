@@ -240,7 +240,7 @@ def test_remote_plaintext_redis_requires_development_acknowledgement() -> None:
 
 def test_remote_plaintext_object_store_requires_development_acknowledgement() -> None:
     """A remote plaintext object store needs the dev acknowledgement, which prod ignores."""
-    endpoint = "http://minio.internal:9000"
+    endpoint = "http://rustfs.internal:9000"
 
     with pytest.raises(ValidationError, match="remote object store requires"):
         RuntimeSettings(

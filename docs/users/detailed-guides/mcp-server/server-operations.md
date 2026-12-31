@@ -23,7 +23,7 @@ When the server is healthy, the wrapper prints
 The container joins `harborrag-data-network` and reaches Postgres, the object
 store, Qdrant and the graph store by their service names there. It signs in to
 Postgres as the read-only `harborrag_mcp` role, reads permissions as the
-read-only `harborrag_search` login, and signs in to MinIO as the
+read-only `harborrag_search` login, and signs in to RustFS as the
 `harborrag-mcp` user. Those addresses are fixed in
 `deploy/compose/docker-compose.mcp.yml` and use no TLS, which the server
 accepts only when `HARBORRAG_ENV=dev`. Docker publishes the server on
@@ -540,7 +540,7 @@ development MCP endpoint from a container.
 
 The MCP server is the most exposed HarborRAG process: it takes remote reader
 keys and tool arguments that a model wrote. So it reads with read-only accounts
-and never gets the Postgres owner or the MinIO root credentials. Neither the
+and never gets the Postgres owner or the RustFS root credentials. Neither the
 `mcp.sh` wrapper nor `harborrag-mcp --local-stack-root` passes them on: from
 `env/.env.database` the server gets only the database name and the three
 passwords below, and under `--local-stack-root` also the published ports.
@@ -549,7 +549,7 @@ passwords below, and under `--local-stack-root` also the published ports.
 | --- | --- | --- | --- |
 | `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, the API keys in `acl_api_keys`, `setting_overrides` and `setting_revisions`. Sessions start read-only by default, but a session may turn that off, so the grants are what keep the role from writing: the server refuses to start while the role, or any role it may switch to, can read another table in schema `public`, write to any table in schema `public` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `UPDATE` on a sequence that fills a table), owns a table there, or can create objects in the database, temporary tables included, or in a schema | `POSTGRES_MCP_PASSWORD` |
 | `harborrag_search` login | Postgres control database | Permission lookups, through the `harborrag_access_read` role: `SELECT` on the access tables, never on the user table or the audit log. The API uses the same login outside `dev`. The server reaches it through `HARBORRAG_ACCESS_DB_URL`; see [Set the access database login](../../upgrading/2.1.0.md#4-set-the-access-database-login) | `POSTGRES_SEARCH_PASSWORD` |
-| `harborrag-mcp` user | MinIO | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `MINIO_MCP_PASSWORD` |
+| `harborrag-mcp` user | RustFS | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `RUSTFS_MCP_PASSWORD` |
 
 The `harborrag_mcp` role cannot read any other table: not the control-plane tables that hold
 secrets, connections, people, conversations or jobs, and not the ingestion
@@ -566,7 +566,7 @@ schema `public` from `PUBLIC`. At start-up the server lists the tables in schema
 `public` that its login can read and refuses to start when one is outside that
 list; tables in other schemas are not checked. Tables and views that an
 extension owns, such as `pg_stat_statements`, are not counted.
-`deploy/compose/minio/mcp-reader-policy.json` is the MinIO policy.
+`deploy/compose/rustfs/mcp-reader-policy.json` is the RustFS policy.
 
 ### Set the passwords
 
@@ -581,13 +581,13 @@ scripts/deployment/dev.sh mcp-access
 It prints:
 
 ```text
-Setting the MCP server's PostgreSQL passwords and MinIO user...
-The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in MinIO.
+Setting the MCP server's PostgreSQL passwords and RustFS user...
+The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in RustFS.
 Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http
 ```
 
 When `up` or `api` runs the step, it prints only the first two lines. If the step
-fails there, for example because MinIO is down, the start still succeeds and prints
+fails there, for example because RustFS is down, the start still succeeds and prints
 a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
 
 A password that is still blank, as in an `env/.env.database` older than these
@@ -595,9 +595,10 @@ accounts, is generated first, with a line such as
 `Generated POSTGRES_MCP_PASSWORD in env/.env.database.` The command runs
 `ALTER ROLE ... LOGIN PASSWORD` for `harborrag_mcp` and `harborrag_search` in
 one transaction, with `psql` as the Postgres owner inside the `postgres`
-container and those statements kept out of the server log, and `mc` inside
-the `minio` container. The passwords pass through the
-environment and pipes, never on a command line. Every step is safe to repeat.
+container and those statements kept out of the server log. It creates the RustFS user
+with `rc`, RustFS's command-line client, in a `rustfs-cli` container that it removes
+afterwards; the first run downloads that image. The passwords pass through the
+environment, never on a command line. Every step is safe to repeat.
 
 - **Before the migrations.** On a new database volume the role exists only
   once the API has started, and `mcp-access` stops with
@@ -621,7 +622,7 @@ Outside a checkout, apply the control-plane migrations first, then:
    `ALTER ROLE harborrag_mcp LOGIN PASSWORD '<password>'` and
    `ALTER ROLE harborrag_search LOGIN PASSWORD '<password>'`, each with its own
    password and with logging of the statements turned off.
-2. Create a MinIO user and attach a policy made from the policy file.
+2. Create a user in the object store and attach a policy made from the policy file.
 3. Give the server a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp`, a
    `HARBORRAG_ACCESS_DB_URL` for `harborrag_search`, as
    [Set the access database login](../../upgrading/2.1.0.md#4-set-the-access-database-login)
@@ -645,11 +646,11 @@ clause to run as a superuser.
 ## Security boundaries
 
 - **Read-only accounts.** The server reads Postgres as `harborrag_mcp`,
-  permissions as `harborrag_search` and MinIO as `harborrag-mcp`; see
+  permissions as `harborrag_search` and RustFS as `harborrag-mcp`; see
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
 - **No secrets key or owner credentials.** The server does not get
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
-  credentials, nor the Postgres owner and MinIO root credentials. The `mcp.sh`
+  credentials, nor the Postgres owner and RustFS root credentials. The `mcp.sh`
   container is never given them, and `--local-stack-root` and `--env-file`
   leave them out when a file holds them. Two things still pass them on: a value
   already exported in the shell that starts the server, and a

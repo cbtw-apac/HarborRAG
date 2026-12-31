@@ -23,8 +23,8 @@ def _object_store_errors() -> tuple[type[BaseException], ...]:
     """Return the botocore errors an object store raises, empty without the S3 extra.
 
     ``ClientError`` is what an unmapped object-store response raises, such as
-    ``XMinioStorageFull``, ``SlowDown`` or ``InternalError``. The connection
-    errors cover an unreachable endpoint.
+    ``SlowDown`` or ``InternalError``. The connection errors cover an unreachable
+    endpoint.
     """
     try:
         from botocore.exceptions import (  # type: ignore[import-untyped]  # no stubs

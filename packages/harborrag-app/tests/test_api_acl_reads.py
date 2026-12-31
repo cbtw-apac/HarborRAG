@@ -106,7 +106,7 @@ LEAK_TOKENS = frozenset(
     {*(source.canary for source in CANARY_CORPUS.sources), STALE_EMPLOYEES_TOKEN}
 )
 """Every canary token and the superseded EMPLOYEES version's token."""
-SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
+SIGNED_URI = "https://rustfs.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 """A presigned object-store link, as an ingested locator could hold one."""
 S3_URI = "s3://canary-artifacts/chunks/tech.jsonl"
 """An object-store address, which a citation never shows."""
@@ -890,7 +890,7 @@ async def test_bypass_no_object_storage_url_in_any_response(
     assert {token for token in expected if token not in text} == set()
     assert {marker for marker in OBJECT_STORE_MARKERS if marker in text} == set()
     assert {link for link in links if not _is_bare_web_page(link)} == set()
-    assert "minio" not in text
+    assert "rustfs" not in text
 
 
 @pytest.mark.asyncio

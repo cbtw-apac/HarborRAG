@@ -17,7 +17,7 @@ Postgres remains the publication authority when Qdrant or FalkorDB retries.
 | --- | --- |
 | Qdrant | Dense and sparse vectors exist for every published chunk |
 | FalkorDB | Every relation endpoint resolves to a document-version node |
-| MinIO | Chunk content can be loaded with a byte-range request |
+| RustFS | Chunk content can be loaded with a byte-range request |
 
 Continue with the [release runbook](release-runbook.md) after the projections
 have been verified.

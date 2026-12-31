@@ -296,7 +296,7 @@ such as in a pipe, it prints the error envelope instead:
 ```
 
 In a checkout, the CLI reads `env/.env.connector`, `env/.env.parser` and
-`env/.env.models` whole. From `env/.env.database` it reads only the MinIO credentials, an
+`env/.env.models` whole. From `env/.env.database` it reads only the RustFS credentials, an
 uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. From
 `env/.env.api` it reads only `HARBORRAG_TENANT_ID`, as the default tenant described under
 [Global options](#global-options). It does not read `env/.env.temporal`. An exported
