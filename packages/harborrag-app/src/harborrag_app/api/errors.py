@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from harborrag_app.operations.errors import catalog_code, error_body
-from harborrag_app.operations.schemas.common import Error
+from harborrag_app.operations.schemas.common import TENANT_QUERY_PARAMETER, Error
 from harborrag_core.contracts.errors import (
     HarborError,
     HarborRateLimitError,
@@ -27,6 +27,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_engine.security.decision import note_invalid_request, note_refusal
 
+from .auth.tenancy import TENANT_HEADER
 from .middleware import TRACE_HEADER, current_trace_id
 
 logger = logging.getLogger("harborrag.app.api.errors")
@@ -36,6 +37,7 @@ _VALUE_SOURCES = frozenset({"body", "query", "path", "header"})
 _UNKNOWN_FIELD = "extra_forbidden"
 """Pydantic's error type for a key the request model does not define."""
 _UNKNOWN_FIELD_ISSUE = "unknown field"
+_TENANT_FIELDS = frozenset({TENANT_HEADER, TENANT_QUERY_PARAMETER})
 
 
 def documented_error_responses(
@@ -132,6 +134,25 @@ def _retry_headers(exc: HarborError) -> dict[str, str]:
     return {}
 
 
+def _schedule_write(request: Request) -> bool:
+    """Whether this request is a schedule create or patch."""
+    route = request.scope.get("route")
+    return (request.method, getattr(route, "name", None)) in {
+        ("POST", "create_schedule"),
+        ("PATCH", "patch_schedule"),
+    }
+
+
+def _names_tenant(exc: HarborValidationError) -> bool:
+    """Whether the key check refused the tenant the request names, on any route."""
+    return exc.details.get("field") in _TENANT_FIELDS
+
+
+def _only_in_body(exc: RequestValidationError) -> bool:
+    """Whether every failing field is in the body, none in the path, query or headers."""
+    return all(error["loc"][0] == "body" for error in exc.errors())
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Attach the handlers that turn every failure into the error envelope."""
 
@@ -152,15 +173,26 @@ def register_error_handlers(app: FastAPI) -> None:
             logger.warning("HTTP request refused: too many key checks are waiting")
         elif body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             logger.exception("%s returned as %s", type(exc).__name__, body.status)
+        status = body.status
+        if (
+            isinstance(exc, HarborValidationError)
+            and _schedule_write(request)
+            and not _names_tenant(exc)
+        ):
+            status = HTTPStatus.BAD_REQUEST
         answer = _Body(body.code, body.message, body.details)
-        return _respond(request, body.status, answer, _retry_headers(exc))
+        return _respond(request, status, answer, _retry_headers(exc))
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
-        """Envelope request validation failures as ``422 validation_error``."""
+        """Envelope request validation failures as ``422 validation_error``.
+
+        A schedule create or patch answers 400 when only its body is at fault.
+        """
         note_invalid_request()
         body = _Body("validation_error", "Request validation failed", _validation_details(exc))
-        return _respond(request, 422, body)
+        bad_schedule = _schedule_write(request) and _only_in_body(exc)
+        return _respond(request, 400 if bad_schedule else 422, body)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:

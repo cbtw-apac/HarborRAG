@@ -369,10 +369,13 @@ async def test_malformed_tenant_requires_a_valid_key(
 @pytest.mark.parametrize(
     "operation", sorted(name for name in OPERATIONS if _first_request(name).body is not None)
 )
-async def test_malformed_json_is_422_before_authentication(
+async def test_malformed_json_is_refused_before_authentication(
     target: E2eTarget, operation: str
 ) -> None:
-    """Pin FastAPI's JSON parsing order independently of tenant validation."""
+    """Pin FastAPI's JSON parsing order independently of tenant validation.
+
+    A schedule create or patch answers 400 to a bad body, every other route 422.
+    """
     request = _first_request(operation).filled(target.matrix_ids(Column.NO_KEY))
     response = await target.client(None).request(
         request.method,
@@ -380,7 +383,8 @@ async def test_malformed_json_is_422_before_authentication(
         content=b"{not json",
         headers={"Content-Type": "application/json"},
     )
-    assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
+    schedule_write = operation in {"create_schedule", "patch_schedule"}
+    assert response.status_code == (400 if schedule_write else 422)
     assert envelope(response)["code"] == "validation_error"
 
 

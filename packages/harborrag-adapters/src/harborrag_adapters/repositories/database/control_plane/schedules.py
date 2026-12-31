@@ -200,6 +200,9 @@ class SqlScheduleRepository:
                 return 0
             if run is None or _remember(row, run):
                 row.consecutive_failures = row.consecutive_failures + 1 if failed else 0
+                if not failed:
+                    completed_at = run.completed_at if run is not None else None
+                    row.last_success_at = _latest(row.last_success_at, completed_at)
             return row.consecutive_failures
 
     async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
@@ -246,10 +249,18 @@ class SqlScheduleRepository:
             .values(queued_at=None, queued_due_at=None)
         )
 
-    async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
+    async def record_slot(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        slot: ScheduleSlot,
+        started_at: datetime | None = None,
+    ) -> None:
         """Append a slot and prune older ones in one transaction under the schedule's lock."""
         async with self.sessions.begin() as session:
-            if await _locked(session, tenant_id, schedule_id) is None:
+            row = await _locked(session, tenant_id, schedule_id)
+            if row is None:
                 return
             await session.execute(
                 sa.insert(ScheduleSlotRow).values(
@@ -263,6 +274,8 @@ class SqlScheduleRepository:
                     recorded_at=utc_now(),
                 )
             )
+            if slot.outcome == "started":
+                row.last_run_at = _latest(row.last_run_at, started_at)
             await session.execute(_prune_slots(tenant_id, schedule_id))
 
     async def recent_slots(
@@ -351,6 +364,12 @@ def _remember(row: ScheduleRow, run: EndedRun) -> bool:
         return False
     row.counted_runs = sorted([*counted, entry])[-_COUNTED_RUN_LIMIT:]
     return True
+
+
+def _latest(stored: datetime | None, event_at: datetime | None) -> datetime:
+    """Return the later of the stored time and an event's, in UTC; an unknown event is now."""
+    event = (event_at or utc_now()).astimezone(UTC)
+    return event if stored is None else max(stored, event)
 
 
 def _update_one(tenant_id: str, schedule_id: str) -> sa.Update:
@@ -518,6 +537,8 @@ def _to_domain(row: ScheduleRow) -> Schedule:
         paused=_pause_of(row),
         consecutive_failures=row.consecutive_failures,
         next_run_at=row.next_run_at,
+        last_run_at=row.last_run_at,
+        last_success_at=row.last_success_at,
         version=row.version,
         created_by=row.created_by,
         updated_by=row.updated_by,

@@ -102,8 +102,9 @@ key check also reads.
 | `POST` | `/v1/admin/ingestions/{ingestion_id}/retry-failures` | `admin`, `ingestor` | `202` with the new run and `Location` |
 | `GET` | `/v1/admin/failures` | `admin`, `ingestor` | Failure inbox with `counts` and optional `total` |
 | `POST` | `/v1/admin/failures/retry` | `admin`, `ingestor` | Retry failures by `ids` or `filter`; one run per original run; `409` when none match |
-| `GET` | `/v1/admin/schedules` | `admin`, `ingestor` | Schedules in the tenant, newest first, each with its latest slot (`project_id`, `connection_ref`, `operation`, `state`, `due_before`, `limit`, `cursor`) |
-| `GET` `PUT` `DELETE` | `/v1/admin/schedules/{schedule_id}` | `admin`, `ingestor` | Read a schedule with its last 20 slots, create (`201`) or overwrite (`200`) one, delete one (`204`) |
+| `GET` | `/v1/admin/schedules` | `admin`, `ingestor` | Schedules in the tenant, newest first, each with its latest slot (`project_id`, `source_id`, `connection_ref`, `operation`, `state`, `enabled`, `due_before`, `limit`, `cursor`) |
+| `POST` | `/v1/admin/schedules` | `admin`, `ingestor` | Create the one schedule of a source (`201`, `Location`, `ETag`); `409` when the source has one, `404` when it does not exist |
+| `GET` `PATCH` `DELETE` | `/v1/admin/schedules/{schedule_id}` | `admin`, `ingestor` | Read a schedule with its last 20 slots; change its cron, time zone, mode or overlap policy with `If-Match` (`200`); delete one (`204`) |
 | `POST` | `/v1/admin/schedules/{schedule_id}/pause`, `/resume` | `admin`, `ingestor` | `200` with the schedule and its `ETag`; pausing a paused or resuming an active schedule changes nothing, `ETag` included |
 | `POST` | `/v1/admin/schedules/{schedule_id}/trigger` | `admin`, `ingestor` | `202` with the new run and `Location`; the run acts as the schedule, even while it is paused |
 | `GET` | `/v1/admin/settings` | `admin`, `ingestor` | Read the overrides or the effective values at a `level` |
@@ -202,6 +203,8 @@ one envelope:
   `connection_ref`) is `422 validation_error` before any lookup, because PostgreSQL cannot
   store a NUL and would answer like an outage. Type a new ID field as `StorableId` from
   `operations/schemas/common.py`. The connection picker alone answers `404 not_found`.
+- A schedule create or patch answers `400 validation_error`, not `422`, when its body or
+  timetable is invalid.
 
 Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appear in the
 logs. The API keeps a valid `X-Trace-Id` or W3C `traceparent` the caller sends, and mints
@@ -288,8 +291,8 @@ with one such `error` frame too, here `dependency_unavailable`, and the API logs
 | --- | --- |
 | `ETag` | `W/"rev-<n>"` on reads and successful writes of projects, connections, schedules and settings |
 | `If-Match: <etag>` | The write fails with `412 precondition_failed` unless it matches; settings `PATCH` without it is `422` on field `If-Match` |
-| `If-Match: *` | Connection and schedule `PUT` update only; settings `PATCH` applies to the current revision |
-| `If-None-Match: *` | Project, connection and schedule `PUT` create only |
+| `If-Match: *` | Connection `PUT` update only; settings `PATCH` applies to the current revision |
+| `If-None-Match: *` | Project and connection `PUT` create only |
 | `Idempotency-Key` | `POST /v1/chat/completions` only: the same key and body within 24 h replay the stored answer without a model call; see [Retry without duplicates](../../../../../docs/users/chat/limits.md#retry-without-duplicates) |
 | Paging | `?limit=` 1-100 (20 by default) and `?cursor=`; the body is `{"items": [...], "next_cursor": null}`. A cursor the server did not issue is `422` on field `cursor` |
 

@@ -32,6 +32,8 @@ pytestmark = [
 
 LoginUrl = Callable[[str], Awaitable[sa.URL]]
 PREVIOUS_REVISION = "0057"
+REVISION = "0058"
+"""The revision under test; a later one may change tables the migrator does not own."""
 _CAN_LOG_IN = "SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = :role"
 _STAMPED = "SELECT version_num FROM alembic_version"
 
@@ -105,9 +107,9 @@ async def test_upgrade_passes_once_the_reader_role_cannot_log_in(
     can_log_in: list[object] = []
 
     for step, revision in (
-        (command.upgrade, "head"),
+        (command.upgrade, REVISION),
         (command.downgrade, PREVIOUS_REVISION),
-        (command.upgrade, "head"),
+        (command.upgrade, REVISION),
     ):
         await _migrate(migrator_url, step, revision)
         can_log_in.append(await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_READER_ROLE))
@@ -128,20 +130,20 @@ async def test_upgrade_passes_without_the_reader_role(
     moved = f"acl_moved_{uuid4().hex[:12]}"
     await _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} RENAME TO {moved}")
     try:
-        await _migrate(migrator_url, command.upgrade, "head")
+        await _migrate(migrator_url, command.upgrade, REVISION)
         can_log_in = await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_READER_ROLE)
         stamped = await _scalar(acl_postgres_url, _STAMPED)
     finally:
         await _execute(acl_postgres_url, f"ALTER ROLE {moved} RENAME TO {ACCESS_READER_ROLE}")
 
     assert can_log_in is None
-    assert stamped != PREVIOUS_REVISION
+    assert stamped == REVISION
 
 
 async def _refused_upgrade(url: sa.URL) -> str:
     """Return PostgreSQL's message and hint, without the statement, of an upgrade that stops."""
     with pytest.raises(sa.exc.DBAPIError) as refusal:
-        await _migrate(url, command.upgrade, "head")
+        await _migrate(url, command.upgrade, REVISION)
     return str(refusal.value.orig)
 
 

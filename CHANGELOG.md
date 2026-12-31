@@ -34,10 +34,12 @@ process of the old release, and start the API before the MCP server.
 - An ingestion shows which version of its connection it used. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - `harborrag doctor` warns when the stack's env files still set a setting that 2.1.0 removed, and when rows are stored in the wildcard tenant `*`. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
 - `harborrag doctor` says in which tables the wildcard rows are, and warns about projects and connections that no listing can show. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
+- Change a schedule's cron, time zone, mode or overlap policy with `PATCH /v1/admin/schedules/{schedule_id}`, and list schedules by `source_id` and `enabled`. Each schedule shows when it last ran and last succeeded.
 
 #### harborrag-adapters
 
 - Migration `0057` adds two nullable columns to `schedules`: which slot waits for the connection, and which runs were already counted. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- Migration `0059` adds two nullable columns to `schedules`: when it last ran and when it last succeeded.
 - The control database stores users, groups, memberships, grants, API keys and an audit log, and rejects a grant or membership that crosses tenants or names a source outside its project. Two read-only database roles serve permission lookups. Migration `0053` revokes `TEMPORARY` on the control database from `PUBLIC`, and stops when `PUBLIC` holds a privilege on an access table. [#175](https://github.com/cbtw-apac/HarborRAG/pull/175)
 - Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them, a SQLite database outside `dev`, and a malformed URL. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 - The upgrade labels each existing document with the project and source of its connection, in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. Every document then names both its project and its source, or neither, and its labels must name a source of its own tenant. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
@@ -101,10 +103,12 @@ process of the old release, and start the API before the MCP server.
 - Reading a passage by its ID returns the same fields as a search hit. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - **Breaking.** A tenant ID with whitespace or an invisible or control character is refused as invalid over HTTP instead of answering not found, and the command line refuses the wildcard tenant, and any other tenant ID a tenant record would refuse, before the command runs. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - **Breaking.** An ID that is empty, too long or holds a control character is refused as invalid, and so is a name with a NUL character. Some of these ended in a server error. [#265](https://github.com/cbtw-apac/HarborRAG/pull/265)
+- **Breaking.** `POST /v1/admin/schedules` replaces `PUT /v1/admin/schedules/{schedule_id}`. The server names the schedule, a source has at most one, and its timetable is a cron expression. Schedules made before the upgrade keep running.
+- **Breaking.** `harborrag schedules create` takes `--project-id`, `--source-id`, `--cron` and `--timezone`, and no longer an ID, `--connection-ref` or `--interval`. `schedules update` takes `--cron` in place of `--interval`.
 
 #### harborrag-core
 
-- **Breaking.** In `ScheduleRepositoryPort`, `record_run_outcome` takes `run`, an `EndedRun` or `None`, and `claim_queue` and `release_queue` take `due_at`. Custom implementations must accept them. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- **Breaking.** In `ScheduleRepositoryPort`, `record_run_outcome` takes `run`, an `EndedRun` or `None`, `record_slot` takes an optional `started_at`, and `claim_queue` and `release_queue` take `due_at`. Custom implementations must accept them. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - **Breaking.** Every `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id` and loses `create`, because the access admin service issues keys, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177) [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)

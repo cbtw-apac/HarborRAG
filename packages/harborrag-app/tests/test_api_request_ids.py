@@ -25,10 +25,18 @@ from harborrag_runtime.testing.connection_fakes import connection_world
 
 pytestmark = pytest.mark.unit
 
-_ID_NAMES = {"project_id", "connection_id", "connection_ref", "ingestion_id", "schedule_id"}
+_ID_NAMES = {
+    "project_id",
+    "connection_id",
+    "connection_ref",
+    "ingestion_id",
+    "schedule_id",
+    "source_id",
+}
 _PICKER = "/v1/projects/{project_id}/connections"
 """Answers not found, never 422, for an ID no project can have."""
-_SCHEDULE = "/v1/admin/schedules/nightly"
+_SCHEDULES = "/v1/admin/schedules"
+"""Its ``POST`` answers 400, not 422, to a body that fails validation."""
 
 
 def _project(project_id: str) -> Project:
@@ -38,10 +46,16 @@ def _project(project_id: str) -> Project:
 
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    """An app over the project ``demo``."""
+    """An app over the project ``demo``, with rate limits above what one test sends."""
     service = _ConnectionApp(connection_world([_project("demo")]))
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    return create_fastapi_app(ApiSettings(http_rate_default=1000))
+    settings = ApiSettings(
+        http_rate_default=1000,
+        api_requests_per_minute=1000,
+        api_requests_per_minute_per_user=1000,
+        api_requests_per_minute_per_tenant=1000,
+    )
+    return create_fastapi_app(settings)
 
 
 def _admin(app: FastAPI, access: AccessFixture) -> AbstractContextManager[TestClient]:
@@ -62,9 +76,9 @@ def _unstorable(name: str) -> dict[str, str]:
     return {"nul": "demo\x00", "control": "demo\x1f", "too long": "d" * (limit + 1)}
 
 
-def _refuses(response: Response, field: str) -> bool:
-    """Whether ``response`` is a 422 that names ``field``."""
-    if response.status_code != 422:
+def _refuses(response: Response, field: str, status: int = 422) -> bool:
+    """Whether ``response`` has ``status`` and names ``field``."""
+    if response.status_code != status:
         return False
     details = envelope(response)["details"]
     return isinstance(details, list) and field in {detail["field"] for detail in details}
@@ -112,8 +126,8 @@ def _body(field: str, value: str) -> dict[str, object]:
     ("method", "path", "field"),
     [
         ("POST", "/v1/admin/ingestions", "project_id"),
-        ("PUT", _SCHEDULE, "input.project_id"),
-        ("PUT", _SCHEDULE, "input.connection_id"),
+        ("POST", _SCHEDULES, "project_id"),
+        ("POST", _SCHEDULES, "source_id"),
         ("POST", "/v1/admin/failures/retry", "filter.connection_ref"),
         ("POST", "/v1/chat/sessions", "project_id"),
     ],
@@ -124,7 +138,7 @@ def test_an_id_no_store_can_hold_is_refused_in_a_body(
     """Mutant killed: a body ID checked for its length only, or not at all."""
     response = client.request(method, path, json=_body(field, _unstorable(field)[kind]))
 
-    assert _refuses(response, field), response.text
+    assert _refuses(response, field, 400 if path == _SCHEDULES else 422), response.text
 
 
 @pytest.mark.parametrize(

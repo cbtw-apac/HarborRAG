@@ -103,6 +103,8 @@ QUERY_MODEL_FILTERS = {
         ("operation", "query"),
         ("state", "query"),
         ("due_before", "query"),
+        ("source_id", "query"),
+        ("enabled", "query"),
         ("cursor", "query"),
         ("limit", "query"),
     ],

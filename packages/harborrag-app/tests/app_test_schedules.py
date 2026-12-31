@@ -10,16 +10,22 @@ from harborrag_core.contracts.errors import (
     HarborPreconditionFailedError,
     ScheduleIdTakenError,
     ScheduleNotFoundError,
+    SourceScheduleExistsError,
 )
-from harborrag_core.domain.schedule import Schedule, SchedulePause
+from harborrag_core.domain.schedule import Schedule, ScheduleFilter, SchedulePause
 from harborrag_engine.control_plane.connection_views import ANY_VERSION
 from harborrag_runtime.application.control_plane.schedule_models import (
     ScheduleKey,
     ScheduleQuery,
     ScheduleWrite,
+    SourceSchedulePatch,
     WriteConditions,
+    source_schedule_id,
 )
-from harborrag_runtime.application.control_plane.schedule_rules import parse_timetable
+from harborrag_runtime.application.control_plane.schedule_rules import (
+    parse_timetable,
+    patched_write,
+)
 from harborrag_runtime.application.control_plane.schedule_views import schedule_view
 
 STAMP = datetime(2026, 12, 1, 3, tzinfo=UTC)
@@ -61,7 +67,7 @@ class FakeScheduleService:
         items = [
             _view(schedule)
             for key, schedule in self.schedules.items()
-            if key.tenant_id == tenant_id
+            if key.tenant_id == tenant_id and _matches(schedule, query.filters)
         ]
         return {"items": items[: query.limit], "next_cursor": None}
 
@@ -70,10 +76,43 @@ class FakeScheduleService:
         schedule = self._require(key)
         return _view(schedule), schedule.version
 
-    async def put(
+    async def create(
+        self, tenant_id: str, write: ScheduleWrite, *, actor: str
+    ) -> tuple[dict[str, Any], int]:
+        self._record("create", tenant_id=tenant_id, write=write, actor=actor)
+        for schedule in self.schedules.values():
+            if schedule.tenant_id == tenant_id and (
+                schedule.project_id,
+                schedule.connection_id,
+            ) == (write.project_id, write.connection_id):
+                raise SourceScheduleExistsError("the source already has a schedule")
+        key = ScheduleKey(tenant_id, source_schedule_id(write.project_id, write.connection_id))
+        view, version, _ = self._store(
+            key, write, actor=actor, conditions=WriteConditions(create_only=True)
+        )
+        return view, version
+
+    async def patch(
+        self,
+        key: ScheduleKey,
+        changes: SourceSchedulePatch,
+        *,
+        actor: str,
+        expected_version: int | None,
+    ) -> tuple[dict[str, Any], int]:
+        self._record("patch", key=key, changes=changes, actor=actor)
+        current = self._require(key)
+        view, version, _ = self._store(
+            key,
+            patched_write(current, changes),
+            actor=actor,
+            conditions=WriteConditions(expected_version=expected_version),
+        )
+        return view, version
+
+    def _store(
         self, key: ScheduleKey, write: ScheduleWrite, *, actor: str, conditions: WriteConditions
     ) -> tuple[dict[str, Any], int, bool]:
-        self._record("put", key=key, write=write, actor=actor, conditions=conditions)
         timetable = parse_timetable(write, min_interval_seconds=MIN_INTERVAL_SECONDS)
         current = self._check(key, conditions)
         stored = Schedule(
@@ -174,6 +213,15 @@ class FakeScheduleService:
         saved = replace(schedule, version=schedule.version + 1)
         self.schedules[key] = saved
         return saved
+
+
+def _matches(schedule: Schedule, filters: ScheduleFilter) -> bool:
+    """Whether a schedule has every field the filters name."""
+    return (
+        (filters.project_id is None or schedule.project_id == filters.project_id)
+        and (filters.connection_id is None or schedule.connection_id == filters.connection_id)
+        and (filters.state is None or schedule.state == filters.state)
+    )
 
 
 def _view(schedule: Schedule) -> dict[str, Any]:

@@ -90,7 +90,7 @@ The durable workflows behind `ingestions start` are described in
 
 ## Schedule ingestions
 
-`/v1/admin/schedules` runs a connection's ingestion on an interval or a cron timetable.
+`/v1/admin/schedules` runs a connection's ingestion on a cron timetable.
 Create, change, pause, resume, trigger and delete schedules over HTTP or with
 `harborrag schedules`. Schedules can also be declared in `config/sources/schedules.yaml`,
 which the API applies each time it starts. See [Scheduled

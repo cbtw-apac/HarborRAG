@@ -51,11 +51,12 @@ from harborrag_app.operations.schemas.ingestions import (
     RetryFailuresRequest,
 )
 from harborrag_app.operations.schemas.schedules import (
+    ScheduleCreateRequest,
     ScheduleListQuery,
     ScheduleOut,
     SchedulePage,
+    SchedulePatchRequest,
     SchedulePauseRequest,
-    ScheduleWriteRequest,
 )
 from harborrag_app.operations.schemas.search import SearchRequest, SearchResponse
 from harborrag_app.operations.schemas.settings import SettingsOut, SettingsPatchOut
@@ -233,15 +234,21 @@ class Operations(Protocol):
         """Read one schedule with its last 20 slots and its ETag."""
         ...
 
-    async def put_schedule(
+    async def create_schedule(
+        self, scope: Scope, body: ScheduleCreateRequest
+    ) -> Saved[ScheduleOut]:
+        """Create the one schedule of a source; a second one for the source is refused."""
+        ...
+
+    async def patch_schedule(
         self,
         scope: Scope,
         schedule_id: str,
-        body: ScheduleWriteRequest,
+        body: SchedulePatchRequest,
         *,
         preconditions: Preconditions,
-    ) -> Saved[ScheduleOut]:
-        """Create or overwrite a schedule; ``If-None-Match: *`` makes it create-only."""
+    ) -> Tagged[ScheduleOut]:
+        """Change a schedule's cron, time zone, mode or overlap policy, with its ETag."""
         ...
 
     async def delete_schedule(self, scope: Scope, schedule_id: str) -> None:

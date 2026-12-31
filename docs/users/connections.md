@@ -55,7 +55,8 @@ be able to access.
   `demo/demo-tickets`; the CLI names connections by it.
 - **`source_key`**: the name that the Python SDK and the schedules declared in
   `config/sources/schedules.yaml` use for a connection; schedules created with
-  `/v1/admin/schedules` name it by `project_id` and `connection_id` instead. A
+  `/v1/admin/schedules` name it by `project_id` and, in `source_id`, its
+  `connection_id` instead. A
   connection imported from `config/sources/connectors.yaml` keeps its YAML key, such as
   `jira-main`. A connection created through the API or `harborrag connections create`,
   or one that existed before database migration 0041, has the form

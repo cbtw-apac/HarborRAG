@@ -120,7 +120,8 @@ EXPECTED_STATUS: Mapping[tuple[str, str], Row] = MappingProxyType(
         ("retry_failures", "empty_filter"): _admin(409),
         ("list_schedules", "plain"): _admin(200),
         ("get_schedule", "unknown"): _admin(404),
-        ("put_schedule", "unknown_connection"): _admin(422),
+        ("create_schedule", "unknown_connection"): _admin(404),
+        ("patch_schedule", "unknown"): _admin(404),
         ("delete_schedule", "unknown"): _admin(404),
         ("pause_schedule", "unknown"): _admin(404),
         ("resume_schedule", "unknown"): _admin(404),
@@ -149,7 +150,7 @@ USE_CASE_CODES: Mapping[tuple[str, str], str] = MappingProxyType(
         ("put_project", "if_match_unknown"): "precondition_failed",
         ("start_ingestion", "unknown_connection"): "reference_not_found",
         ("retry_failures", "empty_filter"): "invalid_state",
-        ("put_schedule", "unknown_connection"): "reference_not_found",
+        ("create_schedule", "unknown_connection"): "not_found",
     }
 )
 """The error code of each probed safe request that runs its use case as the tenant admin."""
