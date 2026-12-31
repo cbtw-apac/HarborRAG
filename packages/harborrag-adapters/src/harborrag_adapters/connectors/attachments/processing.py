@@ -1,8 +1,8 @@
 """Inline attachment download and parsing shared by the Confluence and Jira connectors.
 
 Each attachment is checked for a trusted origin and its size before download, and a
-failure stays on that one attachment. A failure log names the attachment by ID, not
-by title.
+failure stays on that one attachment, except that a page reader being down is raised so
+the run retries. A failure log names the attachment by ID, not by title.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from harborrag_adapters.connectors.file_filters import (
     trim_file_name,
 )
 from harborrag_adapters.connectors.limits import DEFAULT_MAX_DOCUMENT_BYTES
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.parser import ParseInput
 from harborrag_core.security.redaction import redact_secrets
 
@@ -223,7 +224,9 @@ class AttachmentProcessor:
         The upload time is read first, so a skipped, unsupported or failed attachment
         still reports it. Everything after that runs inside one failure boundary, so
         a malformed provider value or a raising callback fails this attachment
-        instead of aborting the remaining ones.
+        instead of aborting the remaining ones. Only a service that is down goes
+        further: the run then fetches the whole item again instead of storing it
+        without this attachment's text.
         """
         attachment_id = str(attachment.get("id") or "")
         title = self._title(attachment)
@@ -239,53 +242,9 @@ class AttachmentProcessor:
             created_at=self._created_at(attachment),
         )
         try:
-            metadata.size_bytes = self._size_bytes(attachment)
-
-            try:
-                metadata.download_url = self._download_url(attachment)
-            except ValueError as exc:
-                metadata.reason = str(exc)
-                return metadata
-
-            if self.process_attachment_callback:
-                should_process, reason = self.process_attachment_callback(
-                    media_type,
-                    metadata.size_bytes,
-                    title,
-                )
-                if not should_process:
-                    metadata.reason = reason
-                    return metadata
-
-            filtered = self.extension_filter.rejection(attachment_extension(media_type, title))
-            if filtered is not None:
-                metadata.reason = filtered
-                return metadata
-
-            if (
-                self.max_attachment_size_bytes is not None
-                and metadata.size_bytes > self.max_attachment_size_bytes
-            ):
-                metadata.reason = (
-                    f"size {metadata.size_bytes} exceeds max_attachment_size_bytes "
-                    f"{self.max_attachment_size_bytes}"
-                )
-                return metadata
-
-            classified = self._classify(metadata, media_type, title)
-            if classified is None:
-                return metadata
-            file_type, extension = classified
-
-            content = self._download_within_limit(metadata)
-            if content is None:
-                return metadata
-
-            text = self._parse_content(content, file_type, extension, title, media_type)
-
-            metadata.status = "processed"
-            metadata.text = text
-            return metadata
+            self._download_and_parse(attachment, metadata)
+        except HarborUnavailableError:
+            raise
         except Exception as exc:  # noqa: BLE001 - attachment boundary
             safe_reason = redact_secrets(str(exc))
             self.logger.warning(
@@ -297,7 +256,57 @@ class AttachmentProcessor:
                 raise FetchError(safe_reason) from exc
             metadata.status = "failed"
             metadata.reason = safe_reason
-            return metadata
+        return metadata
+
+    def _download_and_parse(self, attachment: dict, metadata: AttachmentMetadata) -> None:
+        """Fill in an attachment's text, or why it has none."""
+        title, media_type = metadata.title, metadata.media_type
+        metadata.size_bytes = self._size_bytes(attachment)
+
+        try:
+            metadata.download_url = self._download_url(attachment)
+        except ValueError as exc:
+            metadata.reason = str(exc)
+            return
+
+        if self.process_attachment_callback:
+            should_process, reason = self.process_attachment_callback(
+                media_type,
+                metadata.size_bytes,
+                title,
+            )
+            if not should_process:
+                metadata.reason = reason
+                return
+
+        filtered = self.extension_filter.rejection(attachment_extension(media_type, title))
+        if filtered is not None:
+            metadata.reason = filtered
+            return
+
+        if (
+            self.max_attachment_size_bytes is not None
+            and metadata.size_bytes > self.max_attachment_size_bytes
+        ):
+            metadata.reason = (
+                f"size {metadata.size_bytes} exceeds max_attachment_size_bytes "
+                f"{self.max_attachment_size_bytes}"
+            )
+            return
+
+        classified = self._classify(metadata, media_type, title)
+        if classified is None:
+            return
+        file_type, extension = classified
+
+        content = self._download_within_limit(metadata)
+        if content is None:
+            return
+
+        text = self._parse_content(content, file_type, extension, title, media_type)
+
+        metadata.status = "processed"
+        metadata.text = text
 
     def _download_within_limit(self, metadata: AttachmentMetadata) -> bytes | None:
         """Download one attachment and apply the post-download size boundary."""

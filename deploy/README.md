@@ -9,8 +9,11 @@ which environment file, and what a production deployment still needs are in
 
 - `compose/` - the Docker Compose stacks: data services, Temporal and the worker (with a GPU
   variant), the API, the MCP server, the Explorer MCP UI and monitoring.
-- `docker/` - the Dockerfiles for the API, CLI, MCP server, Explorer MCP UI and the
-  ingestion worker (with a GPU variant).
+- `docker/` - the Dockerfiles for the API, CLI, MCP server, Explorer MCP UI, the page
+  reader and the ingestion worker (with a GPU variant).
+- `page-reader/` - the web service that reads PDFs and images with Myna-OCR, and the exact
+  versions it was tested with. See
+  [Page reader](../docs/users/configuration/parser-config.md#page-reader).
 - `grafana/`, `loki/`, `otel-collector/`, `prometheus/`, `tempo/` - configuration for the
   monitoring stack, independent of how the stack is run.
 - `temporal/` - the local Temporal server's dynamic configuration; its
@@ -54,7 +57,7 @@ replicas already run independently, instead of the API.
 
 ## Keep the images on the shared glibc base
 
-The API, CLI, MCP and worker images, and the GPU worker image, start from
+The API, CLI, MCP, page reader and worker images, and the GPU worker image, start from
 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`; the Explorer MCP UI image builds on the MCP
 image. The base must stay a glibc (Debian) image: the locked PyTorch, TorchVision and ONNX
 Runtime releases publish manylinux wheels only, so the musl (Alpine) variants cannot be used.

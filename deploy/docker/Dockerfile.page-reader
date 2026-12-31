@@ -1,0 +1,30 @@
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_NO_CACHE=1 \
+    HF_HOME=/opt/models
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY deploy/page-reader/requirements.txt deploy/page-reader/myna_reader.py ./
+
+# The models and Myna's compiled helpers go into the image, so a running reader
+# needs no internet access and the compiler can leave again.
+RUN uv pip install --system --requirement requirements.txt \
+    && python myna_reader.py --prepare \
+    && apt-get purge -y --auto-remove gcc libc6-dev \
+    && useradd --uid 10001 --no-log-init --no-create-home \
+        --shell /usr/sbin/nologin reader
+
+ENV HF_HUB_OFFLINE=1
+
+USER reader
+
+EXPOSE 8080
+ENTRYPOINT ["python", "/app/myna_reader.py"]
+CMD ["--host", "0.0.0.0"]

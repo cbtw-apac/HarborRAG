@@ -33,6 +33,8 @@ from harborrag_adapters.parsers import (
     LiteParsePDFConfig,
     LiteParsePDFEngine,
     MarkdownMarkupEngine,
+    OcrServerConfig,
+    OcrServerEngine,
     PDFParserConfig,
     PlainTextEngine,
     PythonPptxPresentationEngine,
@@ -192,9 +194,16 @@ _PARSER_SETTING_CHECKS: Mapping[str, SettingsCheck] = {
     "image": _check_image_settings,
     "pdf": _check_pdf_settings,
 }
+_OCR_SERVER = PageEngineSpec(OcrServerEngine, OcrServerConfig)
 _PAGE_ENGINES: Mapping[str, Mapping[str, PageEngineSpec]] = {
-    "image": {"liteparse": PageEngineSpec(LiteParseImageEngine, LiteParseImageConfig)},
-    "pdf": {"liteparse": PageEngineSpec(LiteParsePDFEngine, LiteParsePDFConfig)},
+    "image": {
+        "liteparse": PageEngineSpec(LiteParseImageEngine, LiteParseImageConfig),
+        "ocr-server": _OCR_SERVER,
+    },
+    "pdf": {
+        "liteparse": PageEngineSpec(LiteParsePDFEngine, LiteParsePDFConfig),
+        "ocr-server": _OCR_SERVER,
+    },
 }
 
 

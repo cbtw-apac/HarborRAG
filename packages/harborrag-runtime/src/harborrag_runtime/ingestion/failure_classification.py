@@ -6,7 +6,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as ConnectionPoolTimeoutError
 
 from harborrag_adapters.connectors import BlockedDestinationError
-from harborrag_adapters.parsers import ParserUnavailableError
+from harborrag_adapters.parsers import PageReaderDownError, ParserUnavailableError
 from harborrag_adapters.repositories import (
     HarborStorageAuthorizationError,
     HarborStorageConnectionError,
@@ -54,6 +54,7 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
 
     A parser that is not set up on the worker is ``parser_unavailable``, the code the
     Temporal parse activity records, so direct and Temporal runs report it alike. A
+    page reader that does not answer is ``page_reader_down`` and is retried. A
     connector request to a private address the operator has not allowed is
     ``destination_blocked`` and is not retried. A request a store rejects, such as a
     Qdrant or S3 400, is ``storage_request_rejected``. Both rejected requests and
@@ -88,6 +89,7 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
                 True,
                 "parser_unavailable",
             ),
+            (PageReaderDownError, FailureCategory.TRANSIENT, True, "page_reader_down"),
             (
                 BlockedDestinationError,
                 FailureCategory.INVALID_CONFIGURATION,

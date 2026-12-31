@@ -16,7 +16,7 @@ input; the family owns its engines, its routing between them and normalization.
 parsers/
 ├── registry.py              # MIME type and extension -> parser family
 ├── factory.py               # builds the registry and its families
-├── common/                  # contracts and mechanics shared by families
+├── common/                  # contracts, the Markdown step and the page reader's client
 ├── pdf/                     # PDFs
 ├── document/                # DOCX, DOC, ODT and EPUB
 ├── spreadsheet/             # Excel and delimited data

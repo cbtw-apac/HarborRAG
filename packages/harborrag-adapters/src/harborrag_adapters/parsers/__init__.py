@@ -9,11 +9,12 @@ Start from: HarborParserFactory, HarborParserRegistry.
 from harborrag_adapters.parsers.common.base import HarborParser, HarborParserEngine
 from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
 from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
+from harborrag_adapters.parsers.common.ocr_server import OcrServerConfig, OcrServerEngine
 from harborrag_adapters.parsers.common.pages import HarborPageEngine
 from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
 from harborrag_adapters.parsers.document.parser import HarborDocumentParser
-from harborrag_adapters.parsers.errors import ParserUnavailableError
+from harborrag_adapters.parsers.errors import PageReaderDownError, ParserUnavailableError
 from harborrag_adapters.parsers.factory import HarborParserFactory
 from harborrag_adapters.parsers.image.config import ImageParserConfig
 from harborrag_adapters.parsers.image.engines.liteparse.config import LiteParseImageConfig
@@ -66,7 +67,10 @@ __all__ = [
     "LiteParsePDFConfig",
     "LiteParsePDFEngine",
     "MarkdownMarkupEngine",
+    "OcrServerConfig",
+    "OcrServerEngine",
     "PDFParserConfig",
+    "PageReaderDownError",
     "ParseRequest",
     "ParseResult",
     "ParserUnavailableError",

@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2.0.md).
 
+### Added
+
+#### harborrag-adapters
+
+- The `ocr-server` engine reads PDFs and images with a page reader, a web service that answers in Markdown, so headings, lists and tables reach search. A page reader built on Myna-OCR is in `deploy/page-reader`. When the reader is down, the run waits and tries again.
+
 ### Changed
 
 #### harborrag-adapters
 
 - Each adapter family package now exports every name HarborRAG's own services use, so import from `harborrag_adapters.repositories` and its siblings. The text, file and lifecycle helpers became private; the upgrade guide lists the moved names.
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+- Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
 - **Breaking.** `config/ingestion/parsers.yaml` names one engine for PDFs and one for images, and the next sync of every connection reads all of its documents again. [Parser changes](docs/users/upgrading/2.2.0.md#parser-changes)
 
 ### Removed

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import PurePath
 
-from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.ingestion import ParserRejectedDocumentError, UnsupportedDocumentError
 
 
@@ -15,6 +15,13 @@ class ParserUnavailableError(HarborConfigurationError):
 
     The file itself is fine: reading it again works once the parser is installed
     and configured.
+    """
+
+
+class PageReaderDownError(HarborUnavailableError):
+    """The page reader did not answer, so the file has not been read.
+
+    The file itself is fine: reading it again works once the reader is back.
     """
 
 
