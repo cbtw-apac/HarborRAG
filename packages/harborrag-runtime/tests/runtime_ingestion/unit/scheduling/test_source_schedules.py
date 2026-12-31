@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -24,7 +25,7 @@ from harborrag_runtime.application.control_plane.schedule_models import (
 )
 
 from .schedule_doubles import NEXT_RUN, TENANT
-from .test_connection_schedules import DUE, KEY, _put, _World, _world
+from .test_connection_schedules import DUE, KEY, WRITE, _put, _World, _world
 
 pytestmark = pytest.mark.asyncio
 
@@ -252,6 +253,34 @@ async def test_patch_refuses_a_concurrent_change(
     assert _stored(world, SOURCE_KEY).cron == SOURCE.cron
 
 
+async def test_patch_refuses_a_version_newer_than_the_schedule_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kills the mutant that checks ``If-Match`` only on the second read, losing a change."""
+    world = _world()
+    await world.service.create(TENANT, SOURCE, actor="u_ops")
+    read = _stored(world, SOURCE_KEY)
+    changed = replace(read, version=read.version + 1, mode="force")
+    world.schedules.rows[(TENANT, SOURCE_KEY.schedule_id)] = changed
+    original_get = world.schedules.get
+    stale = [read]
+
+    async def stale_first_get(**key: str) -> Schedule | None:
+        return stale.pop() if stale else await original_get(**key)
+
+    monkeypatch.setattr(world.schedules, "get", stale_first_get)
+
+    with pytest.raises(HarborPreconditionFailedError):
+        await world.service.patch(
+            SOURCE_KEY,
+            SourceSchedulePatch(cron="0 2 * * *"),
+            actor="u_ops",
+            expected_version=changed.version,
+        )
+
+    assert _stored(world, SOURCE_KEY) == changed
+
+
 async def test_patch_with_a_broken_cron_changes_nothing() -> None:
     world = _world()
     await world.service.create(TENANT, SOURCE, actor="u_ops")
@@ -265,6 +294,18 @@ async def test_patch_with_a_broken_cron_changes_nothing() -> None:
     assert _stored(world, SOURCE_KEY) == before
 
 
+async def test_patch_to_a_more_frequent_cron_cuts_the_stored_jitter_to_its_limit() -> None:
+    """PATCH has no jitter field, so a refusal would leave the caller no way to fix it."""
+    world = _world()
+    await _put(world, replace(WRITE, jitter="PT30M"))
+
+    view, _ = await world.service.patch(
+        KEY, SourceSchedulePatch(cron="*/20 * * * *"), actor="u_ops", expected_version=None
+    )
+
+    assert (view["cron"], view["jitter"]) == ("*/20 * * * *", "PT10M")
+
+
 async def test_patch_of_a_missing_schedule_is_not_found() -> None:
     from harborrag_core.contracts.errors import ScheduleNotFoundError
 
@@ -274,6 +315,28 @@ async def test_patch_of_a_missing_schedule_is_not_found() -> None:
         await world.service.patch(
             SOURCE_KEY, SourceSchedulePatch(cron="0 2 * * *"), actor="u_ops", expected_version=None
         )
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["slot", "trigger"])
+async def test_run_times_are_when_the_run_was_submitted_and_ended(manual: bool) -> None:
+    """Kills the mutants: the recording time, or the slot's due time, stored for the run's."""
+    world = _world()
+    await world.service.create(TENANT, SOURCE, actor="u_ops")
+    submitted = _stored(world, SOURCE_KEY).created_at + timedelta(hours=1)
+    completed = submitted + timedelta(minutes=10)
+    world.starter.created_at = submitted
+
+    if manual:
+        run_id = str((await world.service.trigger(SOURCE_KEY))["ingestion_id"])
+    else:
+        run_id = str((await world.service.run_slot(SOURCE_KEY, due_at=DUE)).ingestion_id)
+    world.runs.add(
+        run_id, IngestionTaskState.COMPLETED, submitted_at=submitted, completed_at=completed
+    )
+    await world.service.finish_run(SOURCE_KEY, run_id)
+
+    stored = _stored(world, SOURCE_KEY)
+    assert (stored.last_run_at, stored.last_success_at) == (submitted, completed)
 
 
 async def test_run_times_follow_a_started_and_a_succeeded_run() -> None:

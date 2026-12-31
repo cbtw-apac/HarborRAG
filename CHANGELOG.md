@@ -108,7 +108,7 @@ process of the old release, and start the API before the MCP server.
 
 #### harborrag-core
 
-- **Breaking.** In `ScheduleRepositoryPort`, `record_run_outcome` takes `run`, an `EndedRun` or `None`, and `claim_queue` and `release_queue` take `due_at`. Custom implementations must accept them. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- **Breaking.** In `ScheduleRepositoryPort`, `record_run_outcome` takes `run`, an `EndedRun` or `None`, `record_slot` takes an optional `started_at`, and `claim_queue` and `release_queue` take `due_at`. Custom implementations must accept them. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - **Breaking.** Every `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id` and loses `create`, because the access admin service issues keys, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177) [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)

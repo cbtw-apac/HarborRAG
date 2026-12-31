@@ -137,10 +137,9 @@ def _retry_headers(exc: HarborError) -> dict[str, str]:
 def _schedule_write(request: Request) -> bool:
     """Whether this request is a schedule create or patch."""
     route = request.scope.get("route")
-    path = getattr(route, "path_format", None)
-    return (request.method, path) in {
-        ("POST", "/admin/schedules"),
-        ("PATCH", "/admin/schedules/{schedule_id}"),
+    return (request.method, getattr(route, "name", None)) in {
+        ("POST", "create_schedule"),
+        ("PATCH", "patch_schedule"),
     }
 
 

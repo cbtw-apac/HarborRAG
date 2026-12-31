@@ -104,7 +104,8 @@ def schedule_from(
 def patched_write(current: Schedule, changes: SourceSchedulePatch) -> ScheduleWrite:
     """Return the stored configuration with the changed fields applied.
 
-    A cron replaces an interval.
+    A cron replaces an interval, and cuts the stored jitter to its limit, because a
+    ``PATCH`` cannot set the jitter.
     """
     cron = changes.cron if changes.cron is not None else current.cron
     interval = None
@@ -118,11 +119,21 @@ def patched_write(current: Schedule, changes: SourceSchedulePatch) -> ScheduleWr
         interval=interval,
         cron=cron,
         timezone=changes.timezone or current.timezone,
-        jitter=format_iso8601_duration(current.jitter_seconds),
+        jitter=format_iso8601_duration(_kept_jitter_seconds(current.jitter_seconds, changes.cron)),
         if_running=changes.if_running or current.if_running,
         catch_up=current.catch_up,
         pause_after_failures=current.pause_after_failures,
     )
+
+
+def _kept_jitter_seconds(stored: int, new_cron: str | None) -> int:
+    """Return the stored jitter, cut to a new cron's limit; ``parse_timetable`` reports a bad cron."""
+    if new_cron is None:
+        return stored
+    try:
+        return min(stored, _jitter_limit(min_cron_gap_seconds(new_cron)))
+    except ScheduleValidationError:
+        return stored
 
 
 def catch_up_window_seconds(*, catch_up: bool, period_seconds: int) -> int:
@@ -202,7 +213,7 @@ def _jitter_seconds(value: str, period: int | None, issues: list[dict[str, str]]
     except ValueError:
         issues.append({"field": "jitter", "issue": "must be an ISO 8601 duration such as PT5M"})
         return 0
-    limit = MAX_JITTER_SECONDS if period is None else min(MAX_JITTER_SECONDS, period // 2)
+    limit = MAX_JITTER_SECONDS if period is None else _jitter_limit(period)
     if seconds > limit:
         issues.append(
             {
@@ -212,6 +223,10 @@ def _jitter_seconds(value: str, period: int | None, issues: list[dict[str, str]]
             }
         )
     return seconds
+
+
+def _jitter_limit(period: int) -> int:
+    return min(MAX_JITTER_SECONDS, period // 2)
 
 
 def _below_minimum(min_interval_seconds: int) -> str:

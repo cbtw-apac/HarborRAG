@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from harborrag_core.config_store.durations import format_iso8601_duration
 from harborrag_core.contracts.errors import (
     HarborPreconditionFailedError,
     ScheduleIdTakenError,
@@ -23,7 +22,10 @@ from harborrag_runtime.application.control_plane.schedule_models import (
     WriteConditions,
     source_schedule_id,
 )
-from harborrag_runtime.application.control_plane.schedule_rules import parse_timetable
+from harborrag_runtime.application.control_plane.schedule_rules import (
+    parse_timetable,
+    patched_write,
+)
 from harborrag_runtime.application.control_plane.schedule_views import schedule_view
 
 STAMP = datetime(2026, 12, 1, 3, tzinfo=UTC)
@@ -100,23 +102,9 @@ class FakeScheduleService:
     ) -> tuple[dict[str, Any], int]:
         self._record("patch", key=key, changes=changes, actor=actor)
         current = self._require(key)
-        cron = changes.cron if changes.cron is not None else current.cron
-        interval = None
-        if cron is None and current.interval_seconds is not None:
-            interval = format_iso8601_duration(current.interval_seconds)
-        write = ScheduleWrite(
-            project_id=current.project_id,
-            connection_id=current.connection_id,
-            mode=changes.mode or current.mode,
-            description=current.description,
-            interval=interval,
-            cron=cron,
-            timezone=changes.timezone or current.timezone,
-            if_running=changes.if_running or current.if_running,
-        )
         view, version, _ = self._store(
             key,
-            write,
+            patched_write(current, changes),
             actor=actor,
             conditions=WriteConditions(expected_version=expected_version),
         )

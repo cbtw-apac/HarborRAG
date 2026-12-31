@@ -37,7 +37,7 @@ class FakeSchedules:
         self.rows: dict[tuple[str, str], Schedule] = {}
         self.slots: dict[tuple[str, str], list[ScheduleSlot]] = {}
         self.waiting: dict[tuple[str, str], datetime] = {}
-        self.counted: set[tuple[str, str, EndedRun]] = set()
+        self.counted: set[tuple[str, str, str, datetime]] = set()
 
     async def get(self, *, tenant_id: str, schedule_id: str) -> Schedule | None:
         return self.rows.get((tenant_id, schedule_id))
@@ -130,12 +130,16 @@ class FakeSchedules:
         if current is None:
             return 0
         if run is not None:
-            counted = (tenant_id, schedule_id, run)
+            counted = (tenant_id, schedule_id, run.ingestion_id, run.submitted_at)
             if counted in self.counted or run.submitted_at < current.created_at:
                 return current.consecutive_failures
             self.counted.add(counted)
         failures = current.consecutive_failures + 1 if failed else 0
-        success = None if failed else utc_now()
+        success = None if failed else (run.completed_at if run is not None else None) or utc_now()
+        if success is not None:
+            success = success.astimezone(UTC)
+            if current.last_success_at is not None:
+                success = max(current.last_success_at, success)
         self.rows[(tenant_id, schedule_id)] = replace(
             current,
             consecutive_failures=failures,
@@ -159,14 +163,24 @@ class FakeSchedules:
         if due_at is not None and self.waiting.get((tenant_id, schedule_id)) == due_at:
             del self.waiting[(tenant_id, schedule_id)]
 
-    async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
+    async def record_slot(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        slot: ScheduleSlot,
+        started_at: datetime | None = None,
+    ) -> None:
         if (tenant_id, schedule_id) in self.rows:
             slots = self.slots.setdefault((tenant_id, schedule_id), [])
             slots.insert(0, slot)
             del slots[RECENT_SLOT_LIMIT:]
             if slot.outcome == "started":
                 current = self.rows[(tenant_id, schedule_id)]
-                self.rows[(tenant_id, schedule_id)] = replace(current, last_run_at=utc_now())
+                event = (started_at or utc_now()).astimezone(UTC)
+                if current.last_run_at is not None:
+                    event = max(current.last_run_at, event)
+                self.rows[(tenant_id, schedule_id)] = replace(current, last_run_at=event)
 
     async def recent_slots(
         self, *, tenant_id: str, schedule_ids: Sequence[str], limit: int
@@ -220,13 +234,18 @@ class FakeStarter:
     """``IngestionStarter`` stand-in: queued runs ``ing_1``, ``ing_2``, ... or scripted errors."""
 
     errors: list[Exception] = field(default_factory=list)
+    created_at: datetime | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     async def start(self, key: ConnectionKey, **options: Any) -> dict[str, Any]:
         self.calls.append({"key": key, **options})
         if self.errors:
             raise self.errors.pop(0)
-        return {"ingestion_id": f"ing_{len(self.calls)}", "status": "queued"}
+        return {
+            "ingestion_id": f"ing_{len(self.calls)}",
+            "status": "queued",
+            "created_at": self.created_at,
+        }
 
 
 @dataclass
@@ -257,6 +276,7 @@ class FakeRuns:
         *,
         tenant_id: str = TENANT,
         submitted_at: datetime | None = None,
+        completed_at: datetime | None = None,
         **request: str,
     ) -> None:
         self.tasks[task_id] = IngestionTask(
@@ -264,6 +284,7 @@ class FakeRuns:
             source_scope_id="scope-1",
             status=status,
             submitted_at=submitted_at or utc_now(),
+            completed_at=completed_at,
             request={"tenant_id": tenant_id, **request},
             summary={"error_code": "connector_auth"},
         )

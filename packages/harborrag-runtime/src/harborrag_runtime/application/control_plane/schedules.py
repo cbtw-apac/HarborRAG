@@ -271,15 +271,12 @@ class ConnectionScheduleService:
             HarborPreconditionFailedError: ``expected_version`` does not hold.
         """
         current = await self._require(key)
+        _expected_version(current, WriteConditions(expected_version=expected_version))
         view, version, _ = await self.put(
             key,
             patched_write(current, changes),
             actor=actor,
-            conditions=WriteConditions(
-                expected_version=(
-                    current.version if expected_version in (None, ANY_VERSION) else expected_version
-                )
-            ),
+            conditions=WriteConditions(expected_version=current.version),
         )
         return view, version
 
@@ -365,7 +362,9 @@ class ConnectionScheduleService:
         schedule = await self._require(key)
         ingestion = await self._start(schedule)
         ingestion_id = str(ingestion["ingestion_id"])
-        await self._record_manual_quietly(schedule, ingestion_id)
+        await self._record_manual_quietly(
+            schedule, ingestion_id, started_at=ingestion.get("created_at")
+        )
         try:
             await (await self._timers()).follow(key.tenant_id, key.schedule_id, ingestion_id)
         except HarborUnavailableError:
@@ -458,7 +457,12 @@ class ConnectionScheduleService:
             await self._release_queue(key, due_at, attempt)
             return await self._refused(schedule, due_at, error)
         await self._release_queue(key, due_at, attempt)
-        return await self._started(schedule, due_at, str(ingestion["ingestion_id"]))
+        return await self._started(
+            schedule,
+            due_at,
+            str(ingestion["ingestion_id"]),
+            started_at=ingestion.get("created_at"),
+        )
 
     async def settle_failed_slot(self, key: ScheduleKey, *, due_at: datetime) -> SlotStart:
         """Record a slot whose ``run_slot`` failed, as after an outage; safe to repeat.
@@ -488,13 +492,13 @@ class ConnectionScheduleService:
         slots = recent.get(key.schedule_id, [])
         start = _recorded_start(slots, due_at)
         if start is None:
-            run_id = await self._run_since(schedule, due_at)
-            if run_id in {slot.ingestion_id for slot in slots}:
-                run_id = None
+            run = await self._run_since(schedule, due_at)
+            if run is not None and run.task_id in {slot.ingestion_id for slot in slots}:
+                run = None
             start = (
                 await self._skip(schedule, due_at, "start_failed", None)
-                if run_id is None
-                else await self._started(schedule, due_at, run_id)
+                if run is None
+                else await self._started(schedule, due_at, run.task_id, started_at=run.submitted_at)
             )
         await self.release_waiting_slot(key, due_at)
         return start
@@ -535,7 +539,7 @@ class ConnectionScheduleService:
             key,
             failed=status == "failed",
             category=_error_category(task),
-            run=EndedRun(ingestion_id, task.submitted_at),
+            run=EndedRun(ingestion_id, task.submitted_at, task.completed_at),
         )
 
     async def _count_run(
@@ -611,14 +615,18 @@ class ConnectionScheduleService:
             updated_after=None,
         )
 
-    async def _started(self, schedule: Schedule, due_at: datetime, run_id: str) -> SlotStart:
-        """Record a slot that started ``run_id``."""
+    async def _started(
+        self, schedule: Schedule, due_at: datetime, run_id: str, *, started_at: datetime | None
+    ) -> SlotStart:
+        """Record a slot that started ``run_id``, submitted at ``started_at``."""
         await self._record(
-            schedule, ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=run_id)
+            schedule,
+            ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=run_id),
+            started_at=started_at,
         )
         return SlotStart("started", run_id)
 
-    async def _run_since(self, schedule: Schedule, due_at: datetime) -> str | None:
+    async def _run_since(self, schedule: Schedule, due_at: datetime) -> IngestionTask | None:
         """Return the connection's latest run when this schedule submitted it since ``due_at``."""
         connection = await self._control_plane().connections.get(
             tenant_id=schedule.tenant_id,
@@ -633,7 +641,7 @@ class ConnectionScheduleService:
         if run is None or run.submitted_at is None or run.submitted_at < due_at:
             return None
         starter = (run.request.get("actor_type"), run.request.get("actor"))
-        return run.task_id if starter == (SCHEDULE_ACTOR_TYPE, schedule.schedule_id) else None
+        return run if starter == (SCHEDULE_ACTOR_TYPE, schedule.schedule_id) else None
 
     async def _busy(
         self, schedule: Schedule, due_at: datetime, blocking: str | None, attempt: SlotAttempt
@@ -678,20 +686,27 @@ class ConnectionScheduleService:
         logger.info("Schedule slot skipped schedule_id=%s reason=%s", schedule.schedule_id, reason)
         return SlotStart("skipped", blocking)
 
-    async def _record(self, schedule: Schedule, slot: ScheduleSlot) -> None:
+    async def _record(
+        self, schedule: Schedule, slot: ScheduleSlot, *, started_at: datetime | None = None
+    ) -> None:
         """Store the slot, then count it by outcome and reason."""
         await self._schedules().record_slot(
-            tenant_id=schedule.tenant_id, schedule_id=schedule.schedule_id, slot=slot
+            tenant_id=schedule.tenant_id,
+            schedule_id=schedule.schedule_id,
+            slot=slot,
+            started_at=started_at,
         )
         self._slot_metrics.record(slot)
 
-    async def _record_manual_quietly(self, schedule: Schedule, ingestion_id: str) -> None:
+    async def _record_manual_quietly(
+        self, schedule: Schedule, ingestion_id: str, *, started_at: datetime | None
+    ) -> None:
         """Record the slot of a triggered run; a failed write is logged, not raised."""
         slot = ScheduleSlot(
             due_at=utc_now(), outcome="started", manual=True, ingestion_id=ingestion_id
         )
         try:
-            await self._record(schedule, slot)
+            await self._record(schedule, slot, started_at=started_at)
         except Exception:
             logger.exception(
                 "Could not record the slot of a triggered run schedule_id=%s ingestion_id=%s",

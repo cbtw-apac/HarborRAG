@@ -76,6 +76,7 @@ async def test_settling_a_failed_start_finds_the_run_it_had_registered() -> None
     assert settled == SlotStart("started", "ing_registered")
     (slot,) = world.schedules.slots[(TENANT, "nightly")]
     assert (slot.outcome, slot.reason, slot.ingestion_id) == ("started", None, "ing_registered")
+    assert world.schedules.rows[(TENANT, "nightly")].last_run_at == DUE + timedelta(seconds=2)
 
 
 @pytest.mark.parametrize(

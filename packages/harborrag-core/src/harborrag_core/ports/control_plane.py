@@ -582,6 +582,9 @@ class ScheduleRepositoryPort(Protocol):
         before the schedule was created belongs to a deleted schedule with the same ID,
         so it changes nothing either.
 
+        A counted success also moves ``last_success_at`` forward, never back, to the run's
+        ``completed_at``, or to the current time when that is unknown.
+
         Args:
             tenant_id: Tenant that owns the schedule.
             schedule_id: Schedule whose run ended.
@@ -626,8 +629,25 @@ class ScheduleRepositoryPort(Protocol):
                 release before 2.1.0 was giving up, clears only a mark that names no slot.
         """
 
-    async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
-        """Append a slot and keep only the newest ``RECENT_SLOT_LIMIT``; a missing schedule is a no-op."""
+    async def record_slot(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        slot: ScheduleSlot,
+        started_at: datetime | None = None,
+    ) -> None:
+        """Append a slot and keep only the newest ``RECENT_SLOT_LIMIT``; a missing schedule is a no-op.
+
+        A ``started`` slot also moves ``last_run_at`` forward, never back.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot came due.
+            slot: The slot to append.
+            started_at: When the slot's run was submitted; None uses the current time.
+                Ignored unless the slot ``started``.
+        """
 
     async def recent_slots(
         self, *, tenant_id: str, schedule_ids: Sequence[str], limit: int

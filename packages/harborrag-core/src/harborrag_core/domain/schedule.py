@@ -154,10 +154,12 @@ class EndedRun:
         ingestion_id: The run.
         submitted_at: When the run was registered. It tells a run of an earlier schedule
             with the same ID from one of this schedule.
+        completed_at: When the run finished; ``None`` when not recorded.
     """
 
     ingestion_id: str
     submitted_at: datetime
+    completed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -823,6 +823,51 @@ async def test_a_successful_run_sets_last_success_at_and_a_failure_keeps_it(
     assert succeeded is not None and succeeded.last_success_at is not None
     assert failed_again is not None
     assert failed_again.last_success_at == succeeded.last_success_at
+
+
+@pytest.mark.asyncio
+async def test_run_times_are_event_times_in_utc_and_never_move_back(
+    sessions: SessionFactory,
+) -> None:
+    """Kills the mutants: the recording time stored, and the last recorded event winning."""
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    late = (_CREATED + timedelta(hours=5)).astimezone(timezone(timedelta(hours=7)))
+    early = _CREATED + timedelta(hours=1)
+
+    for minute, event_at in ((1, late), (2, early)):
+        await repository.record_slot(
+            tenant_id="acme", schedule_id="nightly", slot=_slot(minute), started_at=event_at
+        )
+        await repository.record_run_outcome(
+            tenant_id="acme",
+            schedule_id="nightly",
+            failed=False,
+            run=replace(_run(minute), completed_at=event_at),
+        )
+        stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+        assert stored is not None
+        assert stored.last_run_at == stored.last_success_at == late
+        assert stored.last_run_at is not None
+        assert stored.last_run_at.utcoffset() == timedelta(0)
+
+
+@pytest.mark.asyncio
+async def test_run_times_fall_back_to_the_recording_time(sessions: SessionFactory) -> None:
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    before = datetime.now(UTC)
+
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(1))
+    await repository.record_run_outcome(
+        tenant_id="acme", schedule_id="nightly", failed=False, run=_run(1)
+    )
+    stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    assert stored is not None
+    assert stored.last_run_at is not None and stored.last_success_at is not None
+    assert before <= stored.last_run_at <= stored.last_success_at <= datetime.now(UTC)
 
 
 @pytest.mark.asyncio
