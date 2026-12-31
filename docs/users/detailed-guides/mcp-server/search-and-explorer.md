@@ -271,7 +271,7 @@ To run it without Docker from a checkout, start the stack and run
 `scripts/deployment/dev.sh mcp-access` first. `--local-stack-root` then takes
 only the database name, the published ports and the read-only accounts'
 passwords from `env/.env.database`, including the `harborrag_search` login it
-reads permissions with. It never takes the Postgres owner or MinIO root
+reads permissions with. It never takes the Postgres owner or RustFS root
 credentials, `HARBORRAG_SECRETS_ENCRYPTION_KEY`, or the
 `HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL. An
 `--http` run also ignores a `HARBORRAG_MCP_API_KEY` written in any env file.

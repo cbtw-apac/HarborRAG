@@ -83,11 +83,27 @@ def test_compose_files_require_operator_supplied_passwords() -> None:
     monitoring = (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
 
     assert "POSTGRES_PASSWORD:?" in database
-    assert "MINIO_ROOT_PASSWORD:?" in database
+    assert "RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_PASSWORD:?" in database
     assert "GRAFANA_ADMIN_PASSWORD:?" in monitoring
     assert "postgres-change-me" not in database
-    assert "minio-change-me" not in database
+    assert "change-me-rustfs" not in database
     assert "GRAFANA_ADMIN_PASSWORD:-admin" not in monitoring
+
+
+def test_the_object_store_and_its_client_are_pinned_by_digest() -> None:
+    """Both images are fixed, and the client stays out of a normal start.
+
+    Kills: an image tag that can move to a release nobody tested, and the client started with
+    the data services.
+    """
+    stack = yaml.safe_load(
+        (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
+    )
+    services = stack["services"]
+
+    assert re.fullmatch(r"rustfs/rustfs:1\.1\.0@sha256:[0-9a-f]{64}", services["rustfs"]["image"])
+    assert re.fullmatch(r"rustfs/rc:v0\.1\.40@sha256:[0-9a-f]{64}", services["rustfs-cli"]["image"])
+    assert services["rustfs-cli"]["profiles"] == ["mcp-access"]
 
 
 def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
@@ -373,7 +389,7 @@ def test_mcp_compose_reaches_fixed_backends_on_the_data_network() -> None:
     assert "name: harborrag-data-network" in mcp
     assert "@postgres:5432/" in mcp
     for fixed_address in (
-        "HARBORRAG_OBJECT_STORE_ENDPOINT_URL: http://minio:9000",
+        "HARBORRAG_OBJECT_STORE_ENDPOINT_URL: http://rustfs:9000",
         "HARBORRAG_QDRANT_URL: http://qdrant:6333",
         "HARBORRAG_FALKORDB_HOST: falkordb",
     ):

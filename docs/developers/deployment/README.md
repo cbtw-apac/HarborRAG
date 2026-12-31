@@ -36,12 +36,12 @@ it to copying templates by hand. Each service reads these files:
 - **API:** Compose also reads `.env.database`, `.env.temporal`, and `.env.connector` to
   set values it passes to the container. The API and worker must use the same control
   database and secrets encryption key.
-- **MCP:** The launcher takes the database name and its own read-only Postgres and MinIO
+- **MCP:** The launcher takes the database name and its own read-only Postgres and RustFS
   passwords from `.env.database`. It uses `HARBORRAG_ENV` from `.env.api` so it accepts
   HarborRAG keys issued in the same environment. A stdio server takes its key,
   `HARBORRAG_MCP_API_KEY`, from the environment of the client that runs the launcher,
   and no other MCP container receives it.
-- **CLI:** From `.env.database` it takes MinIO credentials, the local source root, and an
+- **CLI:** From `.env.database` it takes RustFS credentials, the local source root, and an
   uncommented control database URL with its encryption key. From `.env.api` it takes only
   the default tenant. See
   [CLI checkout configuration](../../users/cli-reference/README.md#run-from-a-repository-checkout).
@@ -66,14 +66,14 @@ or re-entering them.
 
 When upgrading an existing checkout:
 
-- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` to the
-  existing protected `env/.env.database` before the next start.
+- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `RUSTFS_ROOT_USER` and
+  `RUSTFS_ROOT_PASSWORD` to the existing protected `env/.env.database` before the next start.
 - `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by setting the passwords of the
   read-only accounts the MCP server connects with, once the API has migrated the database and
   so created the `harborrag_mcp` and `harborrag_search` roles and their grants. It writes
-  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `MINIO_MCP_PASSWORD` to
+  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `RUSTFS_MCP_PASSWORD` to
   `env/.env.database` when they are blank, sets both roles' passwords, and creates or
-  refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
+  refreshes the `harborrag-mcp` RustFS user. `scripts/deployment/dev.sh mcp-access`
   runs the same step on its own, for a stack you started another way; see
   [Read-only database and object-store accounts](../../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 - Monitoring uses a separate `env/.env.monitoring`. Create it with
@@ -98,7 +98,7 @@ Compose refuses to start an affected service when one of these required values i
 - FalkorDB on ports `6379` and `3000`
 - Redis on host port `6380` by default (container port `6379`)
 - PostgreSQL on port `5432`
-- MinIO on ports `9000` (S3 API) and `9001` (console)
+- RustFS on ports `9000` (S3 API) and `9001` (console)
 
 Host port `6379` is FalkorDB, not Redis: Redis is published on `6380` to avoid the collision.
 `HARBORRAG_REDIS_URL=redis://redis:6379/0` is still correct, because that URL is resolved

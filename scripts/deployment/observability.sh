@@ -44,7 +44,7 @@ require_database_environment() {
 }
 
 # The stack's Compose command. It sees the monitoring env file and, from the database
-# one, only POSTGRES_DB: never the PostgreSQL owner or MinIO root credentials.
+# one, only POSTGRES_DB: never the PostgreSQL owner or RustFS root credentials.
 monitoring_compose() {
     require_file "${MONITORING_ENV_FILE}" "monitoring environment"
     require_database_environment

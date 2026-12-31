@@ -183,8 +183,8 @@ def test_a_link_into_the_object_store_is_never_shown(link: str) -> None:
     Mutant killed: ``storage_hosts`` not passed on to the link check, so a reference shows
     where a source file is stored.
     """
-    stored = "https://minio.example.com/artifacts/raw/1"
-    hosts = frozenset({"minio.example.com"})
+    stored = "https://rustfs.example.com/artifacts/raw/1"
+    hosts = frozenset({"rustfs.example.com"})
     in_payload = {"web_url": stored} if link == "web_url" else {"citation_locator": {"uri": stored}}
     chunk = _chunk(stored) if link == "web_url" else _chunk(None, uri=stored)
 

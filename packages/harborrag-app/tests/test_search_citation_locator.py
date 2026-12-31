@@ -11,7 +11,7 @@ from harborrag_core.domain.retrieval import RetrievalResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
+SIGNED_URI = "https://rustfs.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 
 
 def test_search_hit_locator_drops_a_signed_link_and_keeps_its_range() -> None:

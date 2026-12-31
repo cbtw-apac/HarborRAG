@@ -97,7 +97,7 @@ async def run_smoke() -> dict[str, object]:
             "unchanged_replay": asdict(replay),
         },
         "redis_flush": redis_flush,
-        "postgres_minio_qdrant_falkor": _store_report(stores),
+        "postgres_rustfs_qdrant_falkor": _store_report(stores),
         "retrieval": retrieval,
         "connector_free_reindex": reindex,
     }

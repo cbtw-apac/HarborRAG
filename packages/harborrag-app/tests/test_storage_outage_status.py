@@ -116,7 +116,7 @@ async def test_error_body_for_a_qdrant_outage_is_dependency_unavailable(error: E
 
 @pytest.mark.asyncio
 async def test_error_body_for_an_object_store_outage_is_dependency_unavailable() -> None:
-    outage = await _s3_outage(EndpointConnectionError(endpoint_url="http://minio.invalid"))
+    outage = await _s3_outage(EndpointConnectionError(endpoint_url="http://rustfs.invalid"))
 
     body = error_body(outage)
 

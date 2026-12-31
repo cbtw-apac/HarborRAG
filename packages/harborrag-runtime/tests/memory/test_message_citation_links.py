@@ -12,7 +12,7 @@ from harborrag_runtime.memory.presenters import conversation_message_data
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-SIGNED_URL = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
+SIGNED_URL = "https://rustfs.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 SAFE_URL = "https://jira.example.test/browse/DEMO-1"
 
 

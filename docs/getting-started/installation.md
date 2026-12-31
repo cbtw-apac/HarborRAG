@@ -43,7 +43,7 @@ uv sync --all-packages --extra production
 ```
 
 This installs every workspace package with the clients the `harborrag` command needs to reach
-the local stack: Temporal, PostgreSQL, Qdrant, FalkorDB and MinIO. Add `--extra dev` for the
+the local stack: Temporal, PostgreSQL, Qdrant, FalkorDB and RustFS. Add `--extra dev` for the
 lint, type-check and test tools. `--extra dev` on its own leaves out those stack clients, so
 `harborrag ingestions start` cannot reach Temporal.
 

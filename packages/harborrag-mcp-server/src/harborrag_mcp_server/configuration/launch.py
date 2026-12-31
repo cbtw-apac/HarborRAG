@@ -3,7 +3,7 @@
 Installed deployments provide HARBORRAG_* settings directly. The checkout wrapper uses
 this adapter to read local Compose env files as data, never as shell code, without
 duplicating backend defaults in Bash. Only ``DATABASE_FILE_NAMES`` leave
-``env/.env.database``, and no env file gives the server the Postgres owner or MinIO root
+``env/.env.database``, and no env file gives the server the Postgres owner or RustFS root
 credentials or the secrets key. An HTTP run never takes the stdio key from an env file.
 """
 
@@ -36,8 +36,8 @@ ACCESS_DATABASE_PASSWORD = "POSTGRES_SEARCH_PASSWORD"  # noqa: S105 - a variable
 ACCESS_DB_URL = "HARBORRAG_ACCESS_DB_URL"
 """The setting that points permission lookups at the access login."""
 READER_OBJECT_STORE_USER = "harborrag-mcp"
-"""The read-only MinIO user the server reads artifacts with."""
-READER_OBJECT_STORE_PASSWORD = "MINIO_MCP_PASSWORD"  # noqa: S105 - a variable name, not a value
+"""The read-only RustFS user the server reads artifacts with."""
+READER_OBJECT_STORE_PASSWORD = "RUSTFS_MCP_PASSWORD"  # noqa: S105 - a variable name, not a value
 """The database file value that holds the ``harborrag-mcp`` user's secret key."""
 API_KEY_VARIABLE = "HARBORRAG_MCP_API_KEY"
 """The HarborRAG key a stdio server acts with; an MCP client sets it in the server's env."""
@@ -48,7 +48,7 @@ DATABASE_FILE_NAMES: frozenset[str] = frozenset(
         READER_DATABASE_PASSWORD,
         ACCESS_DATABASE_PASSWORD,
         READER_OBJECT_STORE_PASSWORD,
-        "MINIO_API_PORT",
+        "RUSTFS_API_PORT",
         "QDRANT_HTTP_PORT",
         "QDRANT_GRPC_PORT",
         "FALKORDB_PORT",
@@ -58,7 +58,7 @@ DATABASE_FILE_NAMES: frozenset[str] = frozenset(
 
 They are the database name, the read-only logins' passwords and the host ports the backend
 addresses are built from. Every other line stays out, including the Postgres owner and
-MinIO root credentials, the secrets key and the owner's control database URL. A
+RustFS root credentials, the secrets key and the owner's control database URL. A
 ``${NAME}`` reference in another file cannot reach those lines either.
 """
 _ACCESS_HINT = "; 'scripts/deployment/dev.sh mcp-access' sets the MCP passwords"
@@ -66,8 +66,8 @@ _OBJECT_STORE_SECRET = "HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"  # noqa: S105 
 _WITHHELD = (
     OWNER_USER,
     OWNER_PASSWORD,
-    "MINIO_ROOT_USER",
-    "MINIO_ROOT_PASSWORD",
+    "RUSTFS_ROOT_USER",
+    "RUSTFS_ROOT_PASSWORD",
     SECRETS_ENCRYPTION_KEY,
     f"{SECRETS_ENCRYPTION_KEY}_FILE",
 )
@@ -203,7 +203,7 @@ def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: 
     _set_default(
         environ,
         "HARBORRAG_OBJECT_STORE_ENDPOINT_URL",
-        f"http://localhost:{environ.get('MINIO_API_PORT', '9000')}",
+        f"http://localhost:{environ.get('RUSTFS_API_PORT', '9000')}",
     )
     _set_reader_object_store(environ, check=check)
     if "HARBORRAG_QDRANT_URL" not in environ:
