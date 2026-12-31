@@ -20,8 +20,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database.control_plane.schemas import SourceRow
-from harborrag_adapters.repositories.database.control_plane.schemas_access import TenantRow
+from harborrag_adapters.repositories.database.control_plane.schemas import SourceRow, TenantRow
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ports.labels import (

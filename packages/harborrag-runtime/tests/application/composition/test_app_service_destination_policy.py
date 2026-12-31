@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_adapters.connectors.policies.network import (
     ALLOWED_HOSTS_VARIABLE,
     USE_PROXY_VARIABLE,
-    DestinationPolicy,
 )
 from harborrag_runtime.application.composition.service import AppService
 

@@ -9,10 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from harborrag_adapters.repositories.graph.falkordb import (
-    FalkorKnowledgeGraphRepository,
-)
-from harborrag_adapters.repositories.object_store.s3 import S3ObjectStore
+from harborrag_adapters.repositories import FalkorKnowledgeGraphRepository, S3ObjectStore
 from harborrag_adapters.repositories.vector import HarborVectorRepository
 from harborrag_core.ingestion import (
     DocumentIdentityBuilder,

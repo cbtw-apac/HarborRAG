@@ -60,22 +60,14 @@ def build_connection_stores(settings: RuntimeSettings) -> ConnectionStores:
     Raises:
         HarborConfigurationError: The secrets key is blank for a non-SQLite database.
     """
-    from harborrag_adapters.repositories.database.control_plane.connections import (
+    from harborrag_adapters.repositories import (
         SqlConnectionRepository,
         SqlConnectionRevisionRepository,
-    )
-    from harborrag_adapters.repositories.database.control_plane.engine import (
+        SqlProjectRepository,
+        SqlSecretsRepository,
+        SqlSettingsRepository,
         create_control_plane_engine,
         create_session_factory,
-    )
-    from harborrag_adapters.repositories.database.control_plane.projects import (
-        SqlProjectRepository,
-    )
-    from harborrag_adapters.repositories.database.control_plane.secrets import (
-        SqlSecretsRepository,
-    )
-    from harborrag_adapters.repositories.database.control_plane.workspace import (
-        SqlSettingsRepository,
     )
 
     key = secrets_encryption_key(settings)
@@ -100,8 +92,6 @@ def build_connection_stores(settings: RuntimeSettings) -> ConnectionStores:
 
 def migrate_control_plane(settings: RuntimeSettings) -> None:
     """Bring the control database to the latest schema; a no-op when it is current."""
-    from harborrag_adapters.repositories.database.control_plane.migrations import (
-        run_migrations,
-    )
+    from harborrag_adapters.repositories import run_migrations
 
     run_migrations(settings.control_db_url.get_secret_value())

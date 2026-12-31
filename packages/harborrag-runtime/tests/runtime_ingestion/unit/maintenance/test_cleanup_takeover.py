@@ -9,14 +9,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy import update
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
+from harborrag_adapters.repositories import PROJECTION_CLEANUP_JOBS, IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control.reliability import (
     CLEANUP_LEASE_SECONDS,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
-    PROJECTION_CLEANUP_JOBS,
 )
 from harborrag_core.base import utc_now
 from harborrag_core.ingestion import (

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.connectors.exceptions import RateLimitError
+from harborrag_adapters.connectors import RateLimitError
 from harborrag_runtime.ingestion.connection_checks import classify
 
 pytestmark = pytest.mark.unit

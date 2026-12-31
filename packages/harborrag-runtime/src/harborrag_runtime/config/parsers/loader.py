@@ -9,7 +9,7 @@ import logging
 from hashlib import sha256
 from pathlib import Path
 
-from harborrag_adapters.models.runtime.environment import expand_environment
+from harborrag_adapters.models import expand_environment
 from harborrag_core.observability.log_events import log_event
 from harborrag_runtime.config.errors import ParserConfigurationError
 from harborrag_runtime.config.loading import (

@@ -22,17 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from graph_eval.smoke import configure_logging  # noqa: E402
 from graph_eval.smoke.configuration import ROOT  # noqa: E402
-from harborrag_adapters.repositories.object_store import (  # noqa: E402
+from harborrag_adapters.repositories import (
     ImmutableArtifact,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
     MemoryObjectStore,
-)
-from harborrag_adapters.repositories.vector.qdrant.config import (  # noqa: E402
     QdrantDeployment,
     QdrantVectorConfig,
-)
-from harborrag_adapters.repositories.vector.qdrant.repository import (  # noqa: E402
     QdrantVectorRepository,
 )
 from harborrag_core.indexing import VectorIndexRecord  # noqa: E402

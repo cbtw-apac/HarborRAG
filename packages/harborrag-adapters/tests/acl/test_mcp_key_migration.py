@@ -14,10 +14,10 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import IntegrityError
 
+from harborrag_adapters.repositories.database.control_plane.engine import create_access_engine
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
-    create_access_engine,
 )
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.schemas.ids import GroupId, TenantId

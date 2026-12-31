@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from harborrag_adapters.topology.artifacts import ExtractionArtifacts
+from harborrag_adapters.topology import ExtractionArtifacts
 from harborrag_core.ingestion import ArtifactReference
 from harborrag_core.ports.topology_extraction import EntityExtractionPort
 from harborrag_core.storage import StorageOperationContext

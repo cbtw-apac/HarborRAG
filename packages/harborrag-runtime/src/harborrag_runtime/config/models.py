@@ -27,8 +27,7 @@ class ModelCatalogSummary:
 
 def describe_model_catalog(path: str | Path) -> ModelCatalogSummary:
     """Load the chat and embed sections eagerly; every ``${VAR}`` must resolve."""
-    from harborrag_adapters.models.chat.configs import HarborChatClientConfig
-    from harborrag_adapters.models.embed.configs import HarborEmbedClientConfig
+    from harborrag_adapters.models import HarborChatClientConfig, HarborEmbedClientConfig
 
     chat = HarborChatClientConfig.from_file(path)
     embed = HarborEmbedClientConfig.from_file(path)
@@ -65,7 +64,7 @@ def has_rerank_model(path: str | Path) -> bool:
             it, because LiteLLM would send an ambient key such as ``COHERE_API_KEY``
             instead. The message names the variable, never a value.
     """
-    from harborrag_adapters.models.runtime import catalog_has_rerank_model, load_config_document
+    from harborrag_adapters.models import catalog_has_rerank_model, load_config_document
 
     return catalog_has_rerank_model(load_config_document(path))
 
@@ -82,7 +81,7 @@ def require_set_model_variables(values: object) -> None:
     Raises:
         ValueError: ``NAME is blank``, naming every blank variable in sorted order.
     """
-    from harborrag_adapters.models.runtime import require_set_variables
+    from harborrag_adapters.models import require_set_variables
 
     require_set_variables(values)
 

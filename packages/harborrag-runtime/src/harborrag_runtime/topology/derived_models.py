@@ -6,13 +6,13 @@ from decimal import Decimal
 from hashlib import sha256
 from uuid import uuid4
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifact,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
 )
-from harborrag_adapters.topology.descriptions import DESCRIPTION_MAX_REPAIR_ATTEMPTS
+from harborrag_adapters.topology import DESCRIPTION_MAX_REPAIR_ATTEMPTS
 from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts import HarborConflictError
 from harborrag_core.models.embed import HarborEmbedRequest, HarborEmbedResponse

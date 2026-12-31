@@ -26,11 +26,11 @@ from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import 
     SqlApiKeyManager,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
+from harborrag_adapters.repositories.database.control_plane.schemas import TenantRow
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
     AclGroupRow,
-    TenantRow,
 )
 from harborrag_core.contracts.errors import HarborError
 from harborrag_core.ports.api_keys import AuthStoreUnavailable

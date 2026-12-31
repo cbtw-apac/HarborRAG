@@ -13,6 +13,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 
 #### harborrag-adapters
 
+- Each adapter family package now exports every name HarborRAG's own services use, so import from `harborrag_adapters.repositories` and its siblings. The text, file and lifecycle helpers became private; the upgrade guide lists the moved names.
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
 
 ### Removed

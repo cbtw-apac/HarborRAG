@@ -89,7 +89,7 @@ from .permission_reader import (
     _key_statement,
     _loaded_key,
 )
-from .schemas import Base, JobRow, ProjectRow, SourceRow
+from .schemas import Base, JobRow, ProjectRow, SourceRow, TenantRow
 from .schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
@@ -97,7 +97,6 @@ from .schemas_access import (
     AclGroupMembershipRow,
     AclGroupRow,
     AclUserRow,
-    TenantRow,
 )
 from .tenant_lock import lock_tenant
 

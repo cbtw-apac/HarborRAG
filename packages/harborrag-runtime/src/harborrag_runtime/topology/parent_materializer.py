@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from uuid import NAMESPACE_URL, uuid5
 
-from harborrag_adapters.repositories.object_store import ARTIFACT_BUCKET, ImmutableArtifact
+from harborrag_adapters.repositories import ARTIFACT_BUCKET, ImmutableArtifact
 from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.ingestion import ArtifactReference
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedMetadata, HarborEmbedRequest

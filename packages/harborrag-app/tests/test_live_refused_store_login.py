@@ -8,9 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 from sqlalchemy.pool import NullPool
 
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-)
+from harborrag_adapters.repositories import create_control_plane_engine
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_app.operations.errors import error_body
 

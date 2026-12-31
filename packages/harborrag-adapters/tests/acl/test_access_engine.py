@@ -16,10 +16,12 @@ import sqlalchemy as sa
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import QueuePool
 
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+from harborrag_adapters.repositories.database.control_plane.engine import (
     ACCESS_POOL_RECYCLE_SECONDS,
-    SqlPermissionReader,
     create_access_engine,
+)
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    SqlPermissionReader,
 )
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Narrowing

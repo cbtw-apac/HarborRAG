@@ -8,9 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
-    UnfinishedCleanupError,
-)
+from harborrag_adapters.repositories import UnfinishedCleanupError
 from harborrag_engine.ingestion.maintenance.cleanup import ProjectionCleanupBatch
 from harborrag_runtime.ingestion.maintenance.connection_removal import (
     ConnectionRemovalIncompleteError,

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from harborrag_adapters.models.chat import (
+from harborrag_adapters.models import (
     AsyncHarborChatClient,
     ChatClientDependencies,
     ChatClientFactory,
     HarborChatClientConfig,
+    ResourceOwnership,
 )
-from harborrag_adapters.models.runtime import ResourceOwnership
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion.observability import build_model_telemetry
 

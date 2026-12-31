@@ -13,10 +13,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from harborrag_adapters.repositories.graph.falkordb import (
-    FalkorDBGraphConfig,
-    FalkorKnowledgeGraphRepository,
-)
+from harborrag_adapters.repositories import FalkorDBGraphConfig, FalkorKnowledgeGraphRepository
 from harborrag_core.chunking import RelationType
 from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.ports.indexing import GRAPH_ACCESS_REQUIRED_MESSAGE

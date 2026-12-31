@@ -9,8 +9,7 @@ from inspect import signature
 from pathlib import PurePath
 from typing import Any
 
-from harborrag_adapters.connectors import connector_registry
-from harborrag_adapters.connectors.exceptions import ConnectorNotFoundError
+from harborrag_adapters.connectors import ConnectorNotFoundError, connector_registry
 
 from ..providers import ConnectorConfigFactory
 from .atlassian import CONFLUENCE, JIRA

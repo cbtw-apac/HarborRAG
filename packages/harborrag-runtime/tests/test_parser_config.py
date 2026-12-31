@@ -6,15 +6,18 @@ from textwrap import dedent
 
 import pytest
 
-from harborrag_adapters.parsers import HarborParserFactory, HarborParserRegistry
-from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
-from harborrag_adapters.parsers.image.parser import HarborImageParser
+from harborrag_adapters.parsers import (
+    DoclingPDFEngine,
+    HarborImageParser,
+    HarborParserFactory,
+    HarborParserRegistry,
+    HarborPDFParser,
+    HarborSingleEngineFamilyParser,
+    LiteParsePDFEngine,
+    MinerUPDFEngine,
+    PyMuPDFEngine,
+)
 from harborrag_adapters.parsers.pdf.config import PDFParserProfile
-from harborrag_adapters.parsers.pdf.engines.docling.engine import DoclingPDFEngine
-from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
-from harborrag_adapters.parsers.pdf.engines.mineru.engine import MinerUPDFEngine
-from harborrag_adapters.parsers.pdf.engines.pymupdf.engine import PyMuPDFEngine
-from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_runtime.config import (
     ParserConfigurationError,
     load_parser_catalog,

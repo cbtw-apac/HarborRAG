@@ -1,6 +1,6 @@
 """Reuse accepted cards for the existing independently retriable graph/vector products."""
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.topology import DocumentTopologyBuild
 from harborrag_core.topology.derived import ParentDescription
 from harborrag_core.topology.extraction import digest

@@ -26,8 +26,7 @@ from temporalio.client import Client
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.service import RPCError, RPCStatusCode
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
+from harborrag_adapters.connectors import BaseConnector, HarborConnector
 from harborrag_core.contracts.errors import (
     HarborConflictError,
     LabelGap,

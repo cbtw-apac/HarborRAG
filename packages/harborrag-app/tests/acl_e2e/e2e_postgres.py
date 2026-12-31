@@ -20,12 +20,7 @@ from sqlalchemy import URL, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-)
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
-    SqlPermissionReader,
-)
+from harborrag_adapters.repositories import SqlPermissionReader, create_control_plane_engine
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.security.api_keys import hash_matches, parse_key
 from harborrag_core.security.canary_corpus import TENANT_A

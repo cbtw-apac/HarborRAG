@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 from temporalio.exceptions import ApplicationError
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifact,
     ImmutableArtifactReader,

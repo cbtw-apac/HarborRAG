@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control.task_lifecycle import (
     SUBMISSION_CLAIM_STALE_AFTER,
 )

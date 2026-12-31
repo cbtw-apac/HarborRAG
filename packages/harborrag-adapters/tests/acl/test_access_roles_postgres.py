@@ -28,10 +28,8 @@ from harborrag_adapters.repositories.database.control_plane.access_reader_grants
     ACL_TABLES,
     acl_tables_writable,
 )
+from harborrag_adapters.repositories.database.control_plane.engine import create_access_engine
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
-    create_access_engine,
-)
 from harborrag_adapters.repositories.database.control_plane.reader_grants import (
     MCP_READER_LOGIN,
 )

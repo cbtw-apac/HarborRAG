@@ -212,9 +212,9 @@ def _absolute(node: ast.ImportFrom, package: str) -> str:
 
 
 def _imports(tree: ast.Module, package: str) -> dict[str, str | tuple[str, str]]:
-    """Return what each top-level imported name stands for."""
+    """Return what each module-level imported name stands for, in ``if`` and ``try`` blocks too."""
     names: dict[str, str | tuple[str, str]] = {}
-    for statement in tree.body:
+    for statement in _body_statements(tree.body):
         if isinstance(statement, ast.Import):
             for alias in statement.names:
                 bound = alias.asname or alias.name.split(".", 1)[0]
@@ -568,6 +568,16 @@ PARENT = "class Fake:\n    async def search(self, query, *, access, context): ..
             id="subclass-through-a-package-re-export",
         ),
         pytest.param(
+            {
+                "a.fakes": PARENT,
+                "a.__init__": "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n    from .fakes import Fake\n",
+                "b.lazy": "from a import Fake\n\n\nclass Lazy(Fake):\n    flag = True\n",
+            },
+            {(Port.VECTOR, "a.fakes:Fake"), (Port.VECTOR, "b.lazy:Lazy")},
+            id="subclass-through-a-lazy-package-export",
+        ),
+        pytest.param(
             {"a.fakes": PARENT, "b.same": "class Fake:\n    async def traverse(self, key): ...\n"},
             {(Port.VECTOR, "a.fakes:Fake"), (Port.GRAPH, "b.same:Fake")},
             id="same-name-in-another-module",
@@ -580,7 +590,8 @@ def test_the_scan_follows_subclasses_and_keeps_modules_apart(
     """A subclass that defines anything reads as its parent does, and names keep their module.
 
     Mutants killed: subclasses ignored, so an override of the refusal helper goes unseen;
-    re-exports not followed; classes keyed by bare name, so a second class of a listed
+    re-exports not followed, or only those outside ``if TYPE_CHECKING``, which is how the
+    adapter families export most names; classes keyed by bare name, so a second class of a listed
     name is vouched for by the first one's contract run.
     """
     assert read_classes(sources) == expected

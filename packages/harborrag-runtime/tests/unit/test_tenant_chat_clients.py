@@ -21,7 +21,7 @@ from tenant_chat_fixtures import (
     tenant_deployment,
 )
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
+from harborrag_adapters.models import HarborChatClientConfig
 from harborrag_runtime.chat.tenant_clients import TenantChatClients
 from harborrag_runtime.chat.tenant_config import build_tenant_chat_config
 from harborrag_runtime.chat.tenant_models import TenantModelSources

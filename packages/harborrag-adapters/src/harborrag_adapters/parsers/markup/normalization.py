@@ -1,15 +1,15 @@
 """Markup-family text normalization policy."""
 
-from harborrag_adapters.parsers.common.family import FamilyResultNormalizer
-from harborrag_adapters.parsers.common.normalization import (
+from harborrag_adapters._shared.text.normalization import (
     compact_text as compact_text,
 )
-from harborrag_adapters.parsers.common.normalization import (
+from harborrag_adapters._shared.text.normalization import (
     html_to_text as html_to_text,
 )
-from harborrag_adapters.parsers.common.normalization import (
+from harborrag_adapters._shared.text.normalization import (
     html_to_text_with_engine as html_to_text_with_engine,
 )
+from harborrag_adapters.parsers.common.family import FamilyResultNormalizer
 
 
 class MarkupNormalizer(FamilyResultNormalizer):

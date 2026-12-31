@@ -12,25 +12,21 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database.control_plane.connections import (
-    SqlConnectionRepository,
-)
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-    create_session_factory,
-)
-from harborrag_adapters.repositories.database.control_plane.jobs import SqlJobRepository
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
-from harborrag_adapters.repositories.database.control_plane.projects import SqlProjectRepository
-from harborrag_adapters.repositories.database.control_plane.schemas import SourceRow
-from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
-    ConnectionRecordRepository,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
+from harborrag_adapters.connectors import DestinationPolicy
+from harborrag_adapters.repositories import (
     DOCUMENTS,
     SOURCE_SCOPES,
+    SourceRow,
+    SQLAlchemyDBClient,
+    SqlConnectionRepository,
+    SqlJobRepository,
+    SqlProjectRepository,
+    create_control_plane_engine,
+    create_session_factory,
+    run_migrations,
+)
+from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
+    ConnectionRecordRepository,
 )
 from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.project import Project

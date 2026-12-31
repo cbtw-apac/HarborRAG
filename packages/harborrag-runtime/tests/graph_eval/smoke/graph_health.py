@@ -43,9 +43,7 @@ from graph_eval.health.metrics import (  # noqa: E402
 )
 from graph_eval.smoke import configure_logging  # noqa: E402
 from graph_eval.smoke.configuration import build_client, postgres_url  # noqa: E402
-from harborrag_adapters.repositories.database.ingestion_control.schema import (  # noqa: E402
-    DOCUMENTS,
-)
+from harborrag_adapters.repositories import DOCUMENTS
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient  # noqa: E402
 from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (  # noqa: E402
     read_rows,

@@ -14,7 +14,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
+from harborrag_adapters.repositories import run_migrations
 from harborrag_core.contracts.errors import (
     CanaryRefusal,
     CanaryResetRefusedError,

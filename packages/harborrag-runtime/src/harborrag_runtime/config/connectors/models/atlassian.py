@@ -11,8 +11,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from harborrag_adapters.connectors.atlassian.query import is_cloud_hostname
-from harborrag_adapters.connectors.jira.query import narrow_jql
+from harborrag_adapters.connectors import is_cloud_hostname, narrow_jql
 
 from .common import PagedHttpTuning
 from .fields import Email, HttpsUrl, Secret, StrictModel, widget

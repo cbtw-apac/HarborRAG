@@ -1,7 +1,6 @@
 """Low-cardinality connector labels for ingestion metrics."""
 
-from harborrag_adapters.connectors import connector_registry
-from harborrag_adapters.connectors.exceptions import ConnectorNotFoundError
+from harborrag_adapters.connectors import ConnectorNotFoundError, connector_registry
 
 
 def connector_metric_label(connector_type: str) -> str:

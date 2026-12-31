@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
+from harborrag_adapters.repositories import MemoryObjectStore
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.ingestion import (

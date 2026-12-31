@@ -26,52 +26,38 @@ import sqlalchemy as sa
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
-    SqlAccessAdminStore,
-)
-from harborrag_adapters.repositories.database.control_plane.connections import (
-    SqlConnectionRepository,
-)
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-    create_session_factory,
-)
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
-    SqlPermissionReader,
-    create_access_engine,
-)
-from harborrag_adapters.repositories.database.control_plane.projects import SqlProjectRepository
-from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
-from harborrag_adapters.repositories.database.control_plane.schemas_access import (
-    AclApiKeyRow,
-    AclAuditLogRow,
-    AclGrantRow,
-    AclGroupMembershipRow,
-    AclGroupRow,
-    AclUserRow,
-    TenantRow,
-)
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
+from harborrag_adapters.repositories import (
     DOCUMENT_FAILURES,
     DOCUMENT_VERSIONS,
     DOCUMENTS,
     PROJECTION_CLEANUP_JOBS,
     PROJECTION_MANIFESTS,
     SOURCE_SCOPES,
-)
-from harborrag_adapters.repositories.database.ingestion_control.summary_schema import (
     SUMMARY_SCOPES,
-)
-from harborrag_adapters.repositories.object_store import (
+    AclApiKeyRow,
+    AclAuditLogRow,
+    AclGrantRow,
+    AclGroupMembershipRow,
+    AclGroupRow,
+    AclUserRow,
     ChunkArtifactReader,
     ImmutableArtifactReader,
+    IngestionControlPlaneDatabase,
     MemoryObjectStore,
+    ProjectRow,
+    QdrantDeployment,
+    QdrantVectorRepository,
+    SourceRow,
+    SqlAccessAdminStore,
+    SQLAlchemyDBClient,
+    SqlConnectionRepository,
+    SqlPermissionReader,
+    SqlProjectRepository,
+    TenantRow,
+    create_access_engine,
+    create_control_plane_engine,
+    create_session_factory,
 )
-from harborrag_adapters.repositories.vector.qdrant import QdrantDeployment, QdrantVectorRepository
 from harborrag_core.base import utc_now
 from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.ports.access import PermissionReader

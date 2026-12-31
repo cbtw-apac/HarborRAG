@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from harborrag_adapters._shared.lifecycle import AsyncLifecycle
 from harborrag_adapters.repositories.errors import MissingOptionalDependencyError
-from harborrag_adapters.repositories.lifecycle import AsyncLifecycle
 from harborrag_adapters.repositories.vector.qdrant.config import QdrantDeployment
 
 AsyncQdrantClient: Any

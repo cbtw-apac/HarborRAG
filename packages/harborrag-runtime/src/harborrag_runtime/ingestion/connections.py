@@ -17,11 +17,13 @@ from inspect import Parameter, signature
 from typing import Any
 from weakref import WeakValueDictionary
 
-from harborrag_adapters.connectors.file_filters import normalize_extension
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.connectors.rate_limiting import ConnectorRateLimiter
-from harborrag_adapters.connectors.registry import connector_registry
+from harborrag_adapters.connectors import (
+    ConnectorRateLimiter,
+    DestinationPolicy,
+    HarborConnector,
+    connector_registry,
+    normalize_extension,
+)
 from harborrag_adapters.parsers import HarborParserRegistry
 from harborrag_core.contracts.errors import (
     HarborConflictError,

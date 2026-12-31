@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import IngestionActionStateError
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService

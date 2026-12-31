@@ -4,7 +4,7 @@ Each lookup runs one SQL statement on an autocommit connection that is never pin
 under one deadline that covers the pool wait, the connect and the query. On PostgreSQL a
 lookup's SQL text is the same at every list size, so each pooled connection prepares it
 once and later lookups are one network round trip. Build the engine with
-``create_access_engine``. Every failure, a malformed stored row included, becomes
+``engine.create_access_engine``. Every failure, a malformed stored row included, becomes
 ``HarborAuthorizationUnavailableError`` with a fixed message: nothing partial is returned,
 and neither the DSN nor a bound value reaches the caller. The reader only reads; the
 access rules in core decide. Read only the columns migration 0053 grants the search login.
@@ -19,7 +19,6 @@ Typical usage example:
 from __future__ import annotations
 
 import asyncio
-import math
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from datetime import timedelta
@@ -51,32 +50,16 @@ from harborrag_core.schemas.ids import (
 from harborrag_core.security.access_rules import DocumentFacts, LocatedResources, Narrowing
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 
-from .engine import create_control_plane_engine
-from .schemas import ProjectRow, SourceRow
-from .schemas_access import (
-    AclApiKeyRow,
-    AclGrantRow,
-    AclGroupMembershipRow,
-    AclGroupRow,
-    TenantRow,
-)
+from .schemas import ProjectRow, SourceRow, TenantRow
+from .schemas_access import AclApiKeyRow, AclGrantRow, AclGroupMembershipRow, AclGroupRow
 
 UNAVAILABLE_MESSAGE = "permission store unavailable"
-ACCESS_POOL_SIZE = 5
-ACCESS_MAX_OVERFLOW = 8
 DOCUMENT_CHECK_CONNECTIONS = 6
 """Most connections ``document_facts`` holds at once.
 
 One pool serves the checks that let a request in and the check of what a search found. The
 connections left over are for the first, so searches that wait on a slow store cannot make
 every other caller's request fail.
-"""
-ACCESS_POOL_RECYCLE_SECONDS = 1800
-"""Age in seconds after which a pooled access connection is replaced at its next checkout.
-
-It bounds how long a connection can sit in the pool, so a failover or an idle-connection
-drop leaves fewer stale connections to fail a lookup each. Replacing one costs a connect,
-never a round trip on the lookups in between, which a ping on every checkout would.
 """
 FORCE_CLOSE_GRACE = timedelta(seconds=0.5)
 """Longest wait for an abandoned lookup to end after its cancel before it is force-closed.
@@ -112,44 +95,6 @@ class _Located(StrEnum):
     TENANT = "tenant"
     PROJECT = "project"
     SOURCE = "source"
-
-
-def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
-    """Create the engine the permission lookups run on.
-
-    Connections run in autocommit, so no BEGIN or ROLLBACK surrounds a lookup. On
-    PostgreSQL each new session gets ``statement_timeout`` equal to ``lookup_timeout``,
-    is read-only by default and has ``search_path`` set to ``public``, all set once per
-    connection rather than per lookup. The fixed ``search_path`` outranks the login's
-    own setting, so the login cannot put tables of its own before the access tables.
-    Checkouts are not pinged: a stale pooled connection fails one lookup as unavailable,
-    which fails closed. A pooled connection older than ``ACCESS_POOL_RECYCLE_SECONDS`` is
-    replaced at its next checkout.
-
-    Args:
-        dsn: Database URL of the read-only login; may hold its password.
-        lookup_timeout: Longest one lookup may take; PostgreSQL rounds it up to whole
-            milliseconds.
-
-    Returns:
-        A pooled engine on PostgreSQL, the control plane's SQLite engine otherwise.
-    """
-    connect_args: dict[str, Any] = {}
-    if sa.make_url(dsn).get_backend_name() == "postgresql":
-        milliseconds = max(1, math.ceil(lookup_timeout.total_seconds() * 1000))
-        connect_args["server_settings"] = {
-            "statement_timeout": str(milliseconds),
-            "default_transaction_read_only": "on",
-            "search_path": "public",
-        }
-    engine = create_control_plane_engine(
-        dsn,
-        pool_size=ACCESS_POOL_SIZE,
-        max_overflow=ACCESS_MAX_OVERFLOW,
-        pool_recycle=ACCESS_POOL_RECYCLE_SECONDS,
-        connect_args=connect_args,
-    )
-    return engine.execution_options(isolation_level="AUTOCOMMIT")
 
 
 class SqlPermissionReader:

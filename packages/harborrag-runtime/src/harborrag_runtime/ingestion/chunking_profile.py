@@ -10,9 +10,9 @@ from harborrag_adapters.chunking import (
     GrammarSetMismatch,
     RecursiveTextRefiner,
     build_text_refiner,
+    grammar_set_problems,
     text_refiner_fingerprint,
 )
-from harborrag_adapters.chunking.factory import grammar_set_problems
 from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts.chunking import TextRefiner, TokenCounter
 from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy, ChunkStrategyRegistry
