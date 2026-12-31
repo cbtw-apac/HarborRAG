@@ -125,17 +125,22 @@ async def test_dense_search_pages_with_the_scope_when_thresholded() -> None:
     Mutant killed: the paged ``_query_points`` call built from the user filter alone.
     """
     repository, raw = _repository(named=False)
-    raw.points = [_point(f"point-{index}", -1.0) for index in range(150)]
+    raw.points = [_point(f"point-{index}", 1.0) for index in range(150)]
 
     results = await repository.search(
         VectorSearchQuery(
-            index_name=INDEX, vector=DENSE, top_k=5, score_threshold=0.9, filters=USER_FILTER
+            index_name=INDEX,
+            vector=DENSE,
+            top_k=5,
+            offset=100,
+            score_threshold=0.9,
+            filters=USER_FILTER,
         ),
         access=SCOPE,
         context=CONTEXT,
     )
 
-    assert results == []
+    assert [result.id for result in results] == [f"point-{index}" for index in range(100, 105)]
     assert [call["offset"] for call in raw.query_calls] == [0, 100]
     assert [call["query_filter"] for call in raw.query_calls] == [_scope_filter(_user_filter())] * 2
 

@@ -202,6 +202,8 @@ parameter. Prompt templates (`default`, `concise`) are separate; see
 | Opt-ins | Enable custom providers, endpoint hosts, request auth headers, sensitive caching, and prompt and response logging only deliberately |
 | Telemetry | Chat observations in Langfuse carry the caller's `key_id`, the public ID of the HarborRAG key, never the key. LiteLLM proxy metadata carries it too. A deployment that sets its own `privacy.metadata_allowlist` must add `key_id` to see it |
 | Tenants | Keep tenant identifiers in request metadata when tenant-isolated cache, budget or routing features require them |
+| Budget windows | `rpm_limit`, `tpm_limit`, `daily_cost_usd` and `monthly_cost_usd` are counted per process: with several workers, each one can use the whole budget, so size the limits per worker. Startup logs a warning when budgets run beside Redis-backed services |
+| Cost per request | `max_request_cost_usd` needs a cost estimator supplied in code. Set in YAML alone, the client refuses to start |
 | Credentials | Keep them out of committed YAML, headers, fixtures and rendered output |
 
 For paid, credentialed checks, use the model smoke scripts in
