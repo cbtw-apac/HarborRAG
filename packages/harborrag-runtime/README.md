@@ -52,13 +52,13 @@ For an existing local stack with data services and Temporal running, use
 check that the worker is polling and processing documents.
 
 The worker builds one production `IngestionRuntime` per process from the configured
-connector, parser, model, state, object, vector and graph settings, and polls the task
-queues named in `config/temporal.yaml`. Its configuration files default to the paths
+parser, model, state, object, vector and graph settings, and polls the task queues named in
+`config/temporal.yaml`. It takes its connections from the control database, into which the
+API imports `config/sources/connectors.yaml`. Its configuration files default to the paths
 below; the variables override them:
 
 ```bash
 export HARBORRAG_TEMPORAL_CONFIG_PATH=config/temporal.yaml
-export HARBORRAG_CONNECTOR_CONFIG_PATH=config/sources/connectors.yaml
 export HARBORRAG_PARSER_CONFIG_PATH=config/ingestion/parsers.yaml
 export HARBORRAG_MODEL_CONFIG_PATH=config/models/models.yaml
 python -m harborrag_runtime.temporal.worker

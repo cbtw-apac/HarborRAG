@@ -1,4 +1,4 @@
-"""Parser, chunker and representation-encoder selection for one run's pinned settings."""
+"""Chunker and representation-encoder selection for one run's pinned settings."""
 
 from __future__ import annotations
 
@@ -12,11 +12,10 @@ from harborrag_engine.ingestion.chunking.config import cap_chunking_config, pin_
 from harborrag_engine.ingestion.release.dependencies import DocumentParserPort
 from harborrag_engine.ingestion.representations.reuse import RepresentationReuseService
 from harborrag_runtime.config.chunking import ChunkingSettings
-from harborrag_runtime.config.parsers import ParserCatalog
 
 
 class RunTools:
-    """Boot parser, chunker and encoder, plus per-run variants built once per override."""
+    """Boot parser, chunker and encoder, plus per-run chunker and encoder variants."""
 
     def __init__(  # noqa: PLR0913 - the boot parser, chunker and encoder, plus their builders
         self,
@@ -24,7 +23,6 @@ class RunTools:
         parser: DocumentParserPort,
         chunker: BaseChunker,
         chunking: ChunkingSettings,
-        parsers: ParserCatalog,
         build_chunker: Callable[[ChunkingConfig], BaseChunker],
         representations: RepresentationReuseService | None = None,
         build_representations: Callable[[int], RepresentationReuseService] | None = None,
@@ -32,37 +30,22 @@ class RunTools:
         self._parser = parser
         self._chunker = chunker
         self._chunking = chunking
-        self._parsers = parsers
         self._build_chunker = build_chunker
         self._representations = representations
         self._build_representations = build_representations
-        self._parsers_by_override: dict[tuple[int | None, bool | None], DocumentParserPort] = {}
         self._chunkers: dict[tuple[int | None, int | None], BaseChunker] = {}
         self._representation_encoders: dict[int, RepresentationReuseService] = {}
 
     def parser_for(self, run: RunSettings | None) -> DocumentParserPort:
-        """Return the parser a run parses with.
+        """Return the parser a run parses with: always the boot parser.
 
         Args:
-            run: Pinned settings, or ``None`` for the boot parser.
+            run: Pinned settings, unused; no run setting varies parsing.
 
         Returns:
-            The boot parser, or a registry built with the run's
-            ``capture.max_pdf_pages`` and ``parsing.ocr.enabled`` values.
+            The boot parser, built once from ``config/ingestion/parsers.yaml``.
         """
-        if run is None:
-            return self._parser
-        overrides = (run.max_pdf_pages, run.ocr_enabled)
-        if overrides == (None, None):
-            return self._parser
-        cached = self._parsers_by_override.get(overrides)
-        if cached is None:
-            cached = self._parsers.build_registry(
-                max_pages=run.max_pdf_pages,
-                ocr_enabled=run.ocr_enabled,
-            )
-            self._parsers_by_override[overrides] = cached
-        return cached
+        return self._parser
 
     def chunker_for(self, run: RunSettings | None) -> BaseChunker:
         """Return the chunker a run chunks with.

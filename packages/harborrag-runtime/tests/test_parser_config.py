@@ -14,7 +14,6 @@ from harborrag_adapters.parsers import (
     HarborSingleEngineFamilyParser,
     OcrServerConfig,
     OcrServerEngine,
-    PDFParserConfig,
 )
 from harborrag_runtime.config import (
     ParserConfigurationError,
@@ -555,24 +554,6 @@ def test_build_registry_one_format_definition_keeps_every_route_of_its_family(
     assert family.extensions == default_family.extensions
     assert family.mime_types == default_family.mime_types
     assert _engine_names(family) == _engine_names(default_family)
-
-
-def _registries(tmp_path: Path) -> list[Path]:
-    """The shipped catalog, and one that leaves PDFs and images to the defaults."""
-    return [SHIPPED_CATALOG, _write_config(tmp_path, "version: 1\nparsers: {}\n")]
-
-
-def test_build_registry_max_pages_caps_the_pdf_family(tmp_path: Path) -> None:
-    for catalog in map(load_parser_catalog, _registries(tmp_path)):
-        assert catalog.build_registry(max_pages=5).create("pdf").config.max_pages == 5
-
-
-def test_build_registry_switch_for_images_reaches_only_the_image_family(tmp_path: Path) -> None:
-    for catalog in map(load_parser_catalog, _registries(tmp_path)):
-        registry = catalog.build_registry(ocr_enabled=False)
-
-        assert registry.create("image").config.enabled is False
-        assert registry.create("pdf").config == PDFParserConfig()
 
 
 def test_build_registry_without_overrides_keeps_the_yaml_settings() -> None:

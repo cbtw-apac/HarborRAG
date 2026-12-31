@@ -13,8 +13,8 @@ Typical usage example:
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from dataclasses import astuple, dataclass, replace
+from collections.abc import Callable, Sequence
+from dataclasses import astuple, dataclass, field, replace
 from enum import StrEnum
 from typing import assert_never
 
@@ -177,7 +177,9 @@ class LabelBackfillReport:
         unlabelled_points: The tenant's evidence points with no known source label; None
             in a dry run and in a run limited to named sources.
         unlabelled_graph_records: The tenant's must-label graph records with no known
-            source label; None in a dry run and in a run limited to named sources.
+            source label that no source's ``graph_mislabelled`` counts, such as those of a
+            document PostgreSQL no longer has; None in a dry run and in a run limited to
+            named sources.
         source_ids: Sources the run was limited to; empty for a run over the tenant.
         sources_without_documents: Named source IDs with no labelled document in
             PostgreSQL, such as a mistyped ID; each one is a gap.
@@ -247,10 +249,17 @@ def _source_gaps(row: SourceBackfillRow) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class _Run:
-    """One pass's request and the storage context of its tenant."""
+    """One pass's request, its tenant's storage context and what it found mislabelled.
+
+    Attributes:
+        request: The run's request, in the mode of this pass.
+        context: Storage context of the request's tenant.
+        mislabelled: Selections in which the pass counted a mislabelled graph record.
+    """
 
     request: LabelBackfillRequest
     context: StorageOperationContext
+    mislabelled: list[GraphLabelSelection] = field(default_factory=list)
 
     @property
     def writes(self) -> bool:
@@ -475,8 +484,13 @@ class SourceLabelBackfill:
     async def _label_graph(
         self, run: _Run, labels: SourceLabels, selection: GraphLabelSelection
     ) -> tuple[int, int]:
-        """Return the selected mislabelled records and, in APPLY, the records stamped."""
+        """Return the selected mislabelled records and, in APPLY, the records stamped.
+
+        A selection that holds a mislabelled record is noted on ``run``.
+        """
         mislabelled = await self._graph.count_mislabelled(labels, selection, context=run.context)
+        if mislabelled:
+            run.mislabelled.append(selection)
         if not run.writes or not mislabelled:
             return mislabelled, 0
         return mislabelled, await self._graph.stamp(labels, selection, context=run.context)
@@ -504,6 +518,10 @@ class SourceLabelBackfill:
         point of the collection is counted with no filter, so no empty list reaches
         the store.
 
+        A graph record that a source of the pass already counted as mislabelled is left
+        out. Only selections with such a record are left out, so a record goes uncounted
+        here only when its source's row has a gap.
+
         Args:
             run: The VERIFY pass.
             summary: The pass's unfiltered summary.
@@ -518,7 +536,9 @@ class SourceLabelBackfill:
         points = await self._vectors.count_records(
             EVIDENCE_INDEX, unknown_source, context=run.context
         )
-        records = await self._graph.count_unlabelled(known_source_ids=known, context=run.context)
+        records = await self._graph.count_unlabelled(
+            known_source_ids=known, reported=_merged(run.mislabelled), context=run.context
+        )
         return points, records
 
     def _report_scope(self, run: _Run, source_id: str, graph_updated: int) -> None:
@@ -566,6 +586,15 @@ class SourceLabelBackfill:
                     mode=run.request.mode,
                 )
             )
+
+
+def _merged(selections: Sequence[GraphLabelSelection]) -> GraphLabelSelection:
+    """Return one selection that names everything the given ones name."""
+    return GraphLabelSelection(
+        version_ids=tuple(item for each in selections for item in each.version_ids),
+        build_ids=tuple(item for each in selections for item in each.build_ids),
+        source_scope_ids=tuple(item for each in selections for item in each.source_scope_ids),
+    )
 
 
 def _sources_without_documents(

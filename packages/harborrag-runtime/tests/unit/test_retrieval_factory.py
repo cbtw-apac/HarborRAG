@@ -14,12 +14,15 @@ from harborrag_adapters.repositories.database.ingestion_control.source_scans imp
 )
 from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.ingestion.source_catalog import ReadableSource, SourceCatalogQuery
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.invariants import HarborInvariantError
+from harborrag_core.schemas.ids import DocumentId, TenantId
 from harborrag_core.security import AccessContext, AccessScope
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_core.topology.derived import ContextualIndexProfile
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 from harborrag_engine.security import AccessService, AccessServiceOptions
+from harborrag_runtime.application.composition.factories import AppServiceFactories
+from harborrag_runtime.application.composition.resources import AppResources
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.readers import open_reader_application
 from harborrag_runtime.composition.resources import build_ingestion_control
@@ -295,7 +298,7 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     or without the object store's host, whose links citations would then show.
     """
     monkeypatch.setenv("HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR", "5")
-    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://minio.example.test:9000")
+    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://rustfs.example.test:9000")
     access = _providers(monkeypatch).access
     built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
     monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
@@ -309,7 +312,7 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     assert service.access_service is access.service
     built_policy = built.call_args.kwargs["policy"]
     assert built_policy.over_fetch_factor == 5
-    assert built_policy.object_store_hosts == {"minio.example.test"}
+    assert built_policy.object_store_hosts == {"rustfs.example.test"}
 
 
 @pytest.mark.asyncio
@@ -355,6 +358,120 @@ async def test_retrieval_composition_checks_with_a_lent_access_service_it_does_n
     close_resources = built.call_args.kwargs["close_resources"]
     assert access.aclose not in close_resources
     assert len(close_resources) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_search_with_the_access_service_they_are_lent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The API's search and chat check access through the service the key check uses.
+
+    Mutant killed: the lent service dropped on the way to retrieval, so the API opens a
+    second access pool and closes it itself.
+    """
+    access = _providers(monkeypatch).access
+    settings = _with_summarization(tmp_path, enabled=False)
+    resources = AppResources(settings, factories=AppServiceFactories())
+    lent = _lent_access_service()
+
+    resources.lend_access(lent)
+    service = await resources.runtime_sdk()._retrieval_service()
+    await resources.aclose()
+
+    _access_opener().assert_not_called()
+    access.aclose.assert_not_awaited()
+    assert service.access_service is lent
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_open_their_own_access_pool_when_lent_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI process, which has no key check to share with, opens one pool and closes it.
+
+    Mutant killed: retrieval left without an access service unless one is lent.
+    """
+    access = _providers(monkeypatch).access
+    settings = _with_summarization(tmp_path, enabled=False)
+    resources = AppResources(settings, factories=AppServiceFactories())
+
+    await resources.runtime_sdk()._retrieval_service()
+    await resources.aclose()
+
+    _access_opener().assert_called_once()
+    access.start.assert_awaited_once()
+    access.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+@pytest.mark.parametrize("lent", [True, False], ids=["lent", "own"])
+async def test_app_resources_look_up_documents_with_the_access_service_they_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lent: bool
+) -> None:
+    """A lent access service looks documents up alone; without one, retrieval's does.
+
+    The API lends one, so reading a session's history after a restart needs no Qdrant, graph
+    or object store.
+
+    Mutants killed: the lookup always made through retrieval, so a history read fails while
+    a search store is down; a process that was lent no service left without a lookup.
+    """
+    providers = _providers(monkeypatch)
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+    service = Mock(spec=AccessService)
+    document_id, scope = DocumentId("document-1"), AccessScope.whole_tenant(_TENANT)
+    service.readable_documents.return_value = frozenset({document_id})
+    if lent:
+        resources.lend_access(service)
+    else:
+        providers.access.service = service
+
+    readable = await resources.readable_documents(scope, {document_id})
+    await resources.aclose()
+
+    assert readable == {document_id}
+    service.readable_documents.assert_awaited_once_with(scope, {document_id})
+    assert providers.vectors.connect.await_count == (0 if lent else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_open_no_store_to_look_up_no_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a lent access service too, looking up no documents opens no search store.
+
+    Mutant killed: the retrieval service opened first, so a page of history that cites
+    nothing fails while Qdrant or the graph store is down.
+    """
+    providers = _providers(monkeypatch)
+    providers.access.service = Mock(spec=AccessService)
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+
+    readable = await resources.readable_documents(AccessScope.whole_tenant(_TENANT), frozenset())
+    await resources.aclose()
+
+    providers.vectors.connect.assert_not_awaited()
+    assert readable == frozenset()
+
+
+@pytest.mark.acl
+def test_app_resources_refuse_an_access_service_lent_too_late(tmp_path: Path) -> None:
+    """Lending after the SDK is built raises, as the SDK would open a second pool in silence."""
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+    resources.runtime_sdk()
+
+    with pytest.raises(HarborInvariantError):
+        resources.lend_access(_lent_access_service())
 
 
 @pytest.mark.asyncio

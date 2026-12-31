@@ -281,6 +281,17 @@ def _finds_employees(target: E2eTarget, *, expected: bool) -> Callable[[], Await
     return check
 
 
+async def _wait_past_cache(
+    target: E2eTarget, condition: Callable[[], Awaitable[bool]], *, what: str
+) -> None:
+    """Give a change of access the longest cache time and ``SLACK`` to show, naming both."""
+    await wait_for(
+        condition,
+        within=target.cache_ttl + SLACK,
+        what=f"{what}, with a key cached for up to {target.cache_ttl},",
+    )
+
+
 async def _regrant_hr_employees(target: E2eTarget) -> None:
     """Grant HR reader on the EMPLOYEES source again and wait until hr.user finds EMPLOYEES again."""
     if await _hr_employees_grant_id(target) is None:
@@ -294,9 +305,9 @@ async def _regrant_hr_employees(target: E2eTarget) -> None:
             },
         )
         assert regranted.status_code == httpx.codes.CREATED
-    await wait_for(
+    await _wait_past_cache(
+        target,
         _finds_employees(target, expected=True),
-        within=target.cache_ttl + SLACK,
         what="hr.user finding CANARY-EMPLOYEES again",
     )
 
@@ -328,9 +339,9 @@ async def test_demo_revoke_hr_employees_grant_drops_employees_within_ttl_no_reem
     async with AsyncExitStack() as undo:
         undo.push_async_callback(_regrant_hr_employees, target)
         await remove(_admin(target), f"{ADMIN}/grants/{grant_id}")
-        await wait_for(
+        await _wait_past_cache(
+            target,
             _finds_employees(target, expected=False),
-            within=target.cache_ttl + SLACK,
             what="hr.user losing CANARY-EMPLOYEES",
         )
 
@@ -364,9 +375,7 @@ async def test_demo_revoked_key_401_within_ttl(target: E2eTarget) -> None:
             """Tell whether the revoked key's ``GET /v1/me`` answers 401."""
             return (await client.get("/v1/me")).status_code == httpx.codes.UNAUTHORIZED
 
-        await wait_for(
-            refused, within=target.cache_ttl + SLACK, what="the revoked key answering 401"
-        )
+        await _wait_past_cache(target, refused, what="the revoked key answering 401")
         search = await client.post("/v1/search", json={"query": "CANARY-TECH"})
     assert search.status_code == httpx.codes.UNAUTHORIZED
     assert envelope(search) == {

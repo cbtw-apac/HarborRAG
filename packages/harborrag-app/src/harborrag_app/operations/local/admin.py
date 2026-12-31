@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, get_args
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
 from harborrag_app.operations.results import Saved, Tagged
-from harborrag_app.operations.schemas.chat import MAX_PROJECT_REF_LENGTH, PROJECT_REF_PATTERN
+from harborrag_app.operations.schemas.common import MAX_ID_CHARACTERS
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
     ConnectionOut,
@@ -33,7 +33,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.connection import ConnectionStatus
-from harborrag_core.schemas.ids import ProjectId, TenantId
+from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, TenantId
 from harborrag_core.security import AccessScope
 from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
 from harborrag_engine.security.access_service import AccessRequest
@@ -156,6 +156,7 @@ class AdminOps:
             The stored connection, its new ETag and whether it was created.
 
         Raises:
+            ConnectionUnavailableError: The connection or its project is being deleted.
             HarborPreconditionFailedError: ``if_match`` or ``if_none_match`` does not hold.
         """
         scope.require(OPERATIONS["put_connection"].role)
@@ -277,6 +278,7 @@ class AdminOps:
             The stored project, its new ETag and whether it was created.
 
         Raises:
+            ConnectionUnavailableError: The project is being deleted.
             HarborPreconditionFailedError: ``if_match`` or ``if_none_match`` does not hold.
         """
         scope.require(OPERATIONS["put_project"].role)
@@ -302,7 +304,8 @@ class AdminOps:
             cascade: Also remove its connections, documents and secrets.
 
         Returns:
-            ``None`` when the empty project is gone, else the cascade's job.
+            ``None`` when the empty project is gone, else the cascade's job, which is the
+            running one's when the project is already being removed.
 
         Raises:
             HarborInUseError: It has connections and ``cascade`` is false.
@@ -337,9 +340,7 @@ class AdminOps:
         if scope.access is None:
             raise HarborAuthError(UNAUTHENTICATED)
         scope.require(OPERATIONS["list_searchable_connections"].role)
-        if len(project_id) > MAX_PROJECT_REF_LENGTH or not re.fullmatch(
-            PROJECT_REF_PATTERN, project_id
-        ):
+        if len(project_id) > MAX_ID_CHARACTERS or not re.fullmatch(RESOURCE_ID_PATTERN, project_id):
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         context = await self._app_service.authorize(
             scope.access,

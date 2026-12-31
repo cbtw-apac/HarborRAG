@@ -71,7 +71,7 @@ class FailureInboxRepository:
             error_category: Keep failures with this ``safe_error_code``.
             internal_stages: Keep failures at these internal pipeline stages.
             resolved: List resolved failures instead of unresolved ones.
-            q: Case-insensitive substring of document ID, source item ID or error code.
+            q: Case-insensitive substring of document ID, source item ID, title or error code.
             before: ``(failed_at, task_id, document_id)`` of the last item already seen.
             limit: Page size, 1 to 200.
             include_total: Set ``total`` to the number of matching items.
@@ -215,6 +215,14 @@ def _text(ranked: Subquery, key: str) -> ColumnElement[Any]:
     return accessor
 
 
+def _contains(column: ColumnElement[Any], q: str) -> ColumnElement[bool]:
+    """Whether ``column`` contains ``q`` in any case.
+
+    ``q`` is tried as typed and lowercased, because SQLite lowercases ASCII letters only.
+    """
+    return or_(*(column.icontains(text, autoescape=True) for text in dict.fromkeys((q, q.lower()))))
+
+
 def _category(ranked: Subquery) -> ColumnElement[Any]:
     return func.coalesce(_text(ranked, "safe_error_code"), _UNKNOWN_CATEGORY)
 
@@ -256,12 +264,12 @@ def _item_conditions(
     if stage_condition is not None:
         conditions.append(stage_condition)
     if q:
-        needle = q.lower()
         conditions.append(
             or_(
-                func.lower(ranked.c.document_id).contains(needle, autoescape=True),
-                func.lower(_text(ranked, "source_item_id")).contains(needle, autoescape=True),
-                func.lower(_text(ranked, "safe_error_code")).contains(needle, autoescape=True),
+                _contains(ranked.c.document_id, q),
+                _contains(_text(ranked, "source_item_id"), q),
+                _contains(_text(ranked, "safe_error_code"), q),
+                _contains(_text(ranked, "title"), q),
             )
         )
     return conditions

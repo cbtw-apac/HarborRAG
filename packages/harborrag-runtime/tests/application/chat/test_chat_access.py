@@ -7,6 +7,7 @@ every request it gets. People are synthetic. Each security test names the mutant
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 
 import pytest
@@ -18,7 +19,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest
-from harborrag_core.schemas.ids import SourceId, TenantId
+from harborrag_core.schemas.ids import DocumentId, SourceId, TenantId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     PROJECT_A,
@@ -85,6 +86,12 @@ class _RecordingRetrieval:
         """Record the request and decide it with the access service."""
         self.checks.append(request)
         return await self._access.check_request(caller, request)
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Look the documents up with the access service."""
+        return await self._access.readable_documents(scope, document_ids)
 
     async def search(self, request: RetrievalRequest) -> RetrievalResponse:
         """Record the search and return the scripted response, empty by default."""

@@ -12,8 +12,6 @@ from typing import TYPE_CHECKING
 
 from harborrag_core.security.citation_links import safe_citation_uri
 
-from .messages import answer_withheld
-
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -67,6 +65,10 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
     """
     n = item.get("n")
     page = item.get("page")
+    document_version_id = item.get("document_version_id")
+    document_kind = item.get("document_kind")
+    section_path = item.get("section_path")
+    source_item_id = item.get("source_item_id")
     return {
         "n": n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else position,
         "chunk_id": str(item.get("chunk_id", "")),
@@ -75,6 +77,14 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
         "snippet": str(item.get("snippet") or ""),
         "url": safe_citation_uri(item.get("url")),
         "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
+        "document_version_id": document_version_id
+        if isinstance(document_version_id, str)
+        else None,
+        "document_kind": document_kind if isinstance(document_kind, str) else None,
+        "section_path": [heading for heading in section_path if isinstance(heading, str)]
+        if isinstance(section_path, list)
+        else [],
+        "source_item_id": source_item_id if isinstance(source_item_id, str) else None,
     }
 
 
@@ -98,26 +108,24 @@ def _citations(raw: str | None) -> list[dict[str, object]]:
 
 
 def conversation_message_data(
-    message: ConversationMessage, *, session_id: str, reader_fingerprint: str
+    message: ConversationMessage, *, session_id: str, redacted: bool
 ) -> dict[str, object]:
     """Project one stored message as the explorer ``Message``.
 
     Only an assistant answer carries ``mode``, ``citations``, ``trace_id`` and
-    ``feedback``. A user message reads ``None``, ``[]``, ``None`` and ``None``. An answer
-    stored under another scope fingerprint than the reader's, or under none, is redacted.
-    Its ``content`` is empty, it has no citations and ``redacted`` is true. The user's own
-    questions are never redacted.
+    ``feedback``. A user message reads ``None``, ``[]``, ``None`` and ``None``. A redacted
+    answer has empty ``content``, no citations and ``redacted`` true.
 
     Args:
         message: The stored message.
         session_id: The session it belongs to.
-        reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
+        redacted: Whether ``AnswerReader.withheld`` keeps this answer from the reader. The
+            user's own questions are never redacted.
 
     Returns:
         The message's fields, ``redacted`` included.
     """
     answer = message.role == "assistant"
-    redacted = answer_withheld(message, reader_fingerprint)
     return {
         "message_id": message.message_id,
         "session_id": session_id,

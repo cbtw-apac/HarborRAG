@@ -23,6 +23,9 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
     ACCESS_MAX_OVERFLOW,
     ACCESS_POOL_SIZE,
 )
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    DOCUMENT_CHECK_CONNECTIONS,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_engine.security.access_admin_service import AccessAdminService
@@ -299,6 +302,16 @@ def test_unverified_keys_can_hold_only_part_of_the_access_pool() -> None:
     next one already runs.
     """
     assert 2 * UNVERIFIED_KEY_READS < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
+
+
+def test_searches_and_unverified_keys_together_leave_a_connection_for_a_known_key() -> None:
+    """Kills a share for searches that, with the one for unverified keys, takes the whole pool.
+
+    The reads for unverified keys count twice, as above.
+    """
+    held = DOCUMENT_CHECK_CONNECTIONS + 2 * UNVERIFIED_KEY_READS
+
+    assert held < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
 
 
 def test_select_access_resources_reads_the_environment(

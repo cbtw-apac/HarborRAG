@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from app_test_access import AccessFixture
@@ -25,6 +26,9 @@ from harborrag_core.ingestion import (
 )
 from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.operations import IngestionOperations
+from harborrag_runtime.application.ingestion.service import IngestionApplicationService
+from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.ingestion_contracts import IngestionGateway
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
 
 pytestmark = pytest.mark.unit
@@ -40,6 +44,7 @@ _KEYS = {
     "counters",
     "stages",
     "error_category",
+    "error_message",
     "triggered_by",
     "settings_revision",
     "connection_revision",
@@ -81,6 +86,14 @@ class _Runs:
             )
             if task.task_id == task_id
             else task
+            for task in self.tasks
+        ]
+
+    def failed_as(self, task_id: str, *, error_code: str, detail: str | None = None) -> None:
+        """Record ``task_id``'s failure summary the way ``sources.fail`` does."""
+        summary = {"error_code": error_code, **({"error_detail": detail} if detail else {})}
+        self.tasks = [
+            task.model_copy(update={"summary": summary}) if task.task_id == task_id else task
             for task in self.tasks
         ]
 
@@ -217,6 +230,46 @@ def test_list_returns_the_ingestion_shape_newest_first_for_the_tenant(client: Te
     assert set(response.json()["items"][0]) == _KEYS
     assert response.json()["items"][0]["connection_id"] == "demo-wiki"
     assert response.json()["next_cursor"] is None
+
+
+def test_get_reconciles_pause_and_unpause_made_outside_the_api(
+    client: TestClient, runs: _Runs, world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = AsyncMock(spec=IngestionGateway)
+    gateway.execution_status.return_value = "running"
+
+    async def provide_gateway() -> IngestionGateway:
+        return gateway
+
+    service = IngestionApplicationService(
+        RuntimeSettings(),
+        client_provider=provide_gateway,
+        task_store_provider=_provide(runs),
+        source_input_builder=AsyncMock(),
+    )
+    monkeypatch.setattr(world.submitter, "reconcile_task", service.reconcile_task)
+    runs.add(
+        "ing_active",
+        tenant="acme",
+        source_key=str(runs.tasks[0].request["connection_id"]),
+        status=IngestionTaskState.RUNNING,
+        age=4,
+    )
+    path = f"{_LIST}/ing_active"
+    assert client.get(path).json()["status"] == "running"
+
+    gateway.execution_status.return_value = "paused"
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert set(response.json()) == _KEYS
+    assert response.json()["status"] == "paused"
+    assert response.json()["finished_at"] is None
+
+    gateway.execution_status.return_value = "running"
+    assert client.get(path).json()["status"] == "running"
+    gateway.pause.assert_not_awaited()
+    gateway.resume.assert_not_awaited()
 
 
 def test_stages_carry_each_run_s_failure_steps(client: TestClient, runs: _Runs) -> None:
@@ -430,6 +483,38 @@ def test_get_reads_one_run_with_its_connection(client: TestClient) -> None:
     assert set(response.json()) == _KEYS
     assert response.json()["status"] == "failed"
     assert response.json()["project_id"] == "demo"
+
+
+def test_a_blocked_destination_names_the_host_in_error_message(
+    client: TestClient, runs: _Runs
+) -> None:
+    """A run the destination policy refused carries the same detail ``/test`` does."""
+    runs.failed_as(
+        "ing_bad",
+        error_code="destination_blocked",
+        detail=(
+            "127.0.0.1 resolves to the private address 127.0.0.1; list the host or its "
+            "network in HARBORRAG_CONNECTOR_ALLOWED_HOSTS to allow it"
+        ),
+    )
+
+    response = client.get(f"{_LIST}/ing_bad").json()
+
+    assert response["error_category"] == "destination_blocked"
+    assert response["error_message"] == (
+        "127.0.0.1 resolves to the private address 127.0.0.1; list the host or its "
+        "network in HARBORRAG_CONNECTOR_ALLOWED_HOSTS to allow it"
+    )
+
+
+def test_an_ordinary_failure_leaves_error_message_unset(client: TestClient, runs: _Runs) -> None:
+    """A failure that declared no safe detail keeps its message out of the API."""
+    runs.failed_as("ing_bad", error_code="source_unavailable")
+
+    response = client.get(f"{_LIST}/ing_bad").json()
+
+    assert response["error_category"] == "source_unavailable"
+    assert response["error_message"] is None
 
 
 def test_a_run_of_another_tenant_is_not_found_and_not_listed(client: TestClient) -> None:

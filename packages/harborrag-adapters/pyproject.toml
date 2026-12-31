@@ -1,13 +1,13 @@
 [project]
 name = "harborrag-adapters"
-version = "2.0.0"
+version = "2.0.1"
 description = "Provider adapters for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0",
+    "harborrag-core==2.0.1",
     "python-dotenv>=1,<2",
     "requests>=2.28.0",
     "sqlalchemy[asyncio]>=2.0,<3",
@@ -66,7 +66,7 @@ markup = [
 ]
 image = ["Pillow>=10.0.0"]
 llm = [
-    "litellm>=1.106.0,<1.106.5",
+    "litellm>=1.110.0,<1.111",
     "pydantic>=2.13,<3",
     "PyYAML>=6.0,<7",
 ]
@@ -77,7 +77,7 @@ opentelemetry = [
     "opentelemetry-sdk>=1.45.1,<2",
 ]
 test = [
-    "litellm>=1.106.0,<1.106.5",
+    "litellm>=1.110.0,<1.111",
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",

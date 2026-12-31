@@ -65,6 +65,7 @@ async def test_messages_come_back_newest_first(
                 "assistant",
                 "in the wiki",
                 token_count=3,
+                citations_json="[]",
                 access_fingerprint=DEFAULT_READER_FINGERPRINT,
             ),
         ),
@@ -120,12 +121,15 @@ async def test_a_partial_answer_is_left_out_of_history(
 
 
 @pytest.mark.asyncio
-async def test_unparseable_stored_citations_read_back_as_none(
+async def test_an_answer_with_unparseable_stored_citations_reads_back_redacted(
     client: TestClient,
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
-    """An older or hand-edited payload must not turn a read into a 500."""
+    """An older or hand-edited payload must not turn a read into a 500.
+
+    Nothing tells which documents the answer cites, so it is kept back.
+    """
     await seed(
         access,
         service,
@@ -145,7 +149,7 @@ async def test_unparseable_stored_citations_read_back_as_none(
 
     assert response.status_code == 200
     answer = response.json()["items"][0]
-    assert (answer["content"], answer["citations"], answer["redacted"]) == ("answer", [], False)
+    assert (answer["content"], answer["citations"], answer["redacted"]) == ("", [], True)
 
 
 @pytest.mark.asyncio

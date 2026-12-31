@@ -5,6 +5,7 @@ Messages carry IDs and fixed codes only, never document content, names or secret
 
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import ClassVar
 
 
 class HarborError(Exception):
@@ -104,7 +105,12 @@ class KeyChecksBusyError(HarborAuthorizationUnavailableError):
     """Too many keys nobody verified lately wait to be checked, so this one was not.
 
     Nothing is known about the key, which may be invented, so it must open no session.
+
+    Attributes:
+        retry_after_seconds: How long a client should wait before it sends the key again.
     """
+
+    retry_after_seconds: ClassVar[int] = 1
 
 
 class AccessChangeNotAppliedError(HarborAuthorizationUnavailableError):
@@ -288,8 +294,9 @@ class CanaryRefusal(StrEnum):
 
 _CANARY_FIXES: Mapping[CanaryRefusal, str] = {
     CanaryRefusal.NO_ACTING_ADMIN: (
-        "the corpus admin needs an admin grant on the whole tenant; add it back to its"
-        " corpus admin group, then reset again"
+        "the corpus admin needs an admin grant on the whole tenant; as a current admin of"
+        " the tenant, create the corpus admin user if it is missing and add it to a group"
+        " that holds that grant, then reset again"
     ),
 }
 
@@ -406,7 +413,7 @@ class IngestionIdempotencyConflictError(HarborConflictError):
 
 
 class IngestionRetryConflictError(HarborConflictError):
-    """There is nothing to retry, or the run is not yet complete enough to retry."""
+    """The run has nothing to retry, has not ended, or was processed with another profile."""
 
     error_code = "invalid_state"
 

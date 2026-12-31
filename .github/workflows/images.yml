@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, dev/**, release/**]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -17,7 +17,6 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
-         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
          github.event.pull_request.number ||
          (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
          github.run_id }}
@@ -27,10 +26,8 @@ concurrency:
 
 jobs:
   images:
-    name: >-
-      ${{ (github.event.pull_request.draft || (github.event.action == 'edited' && !github.event.changes.base))
-          && 'Images deferred' || 'Image Summary' }}
-    if: github.event.pull_request.draft != true && (github.event.action != 'edited' || github.event.changes.base)
+    name: ${{ github.event.pull_request.draft && 'Images deferred' || 'Image Summary' }}
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

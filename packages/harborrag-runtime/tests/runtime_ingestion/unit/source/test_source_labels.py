@@ -64,7 +64,7 @@ def _projects(*, tenant_id: str = TENANT) -> FakeProjectRepository:
 def _settings(tmp_path: Path) -> RuntimeSettings:
     """Return settings whose parser catalog is a minimal file under ``tmp_path``."""
     parsers = tmp_path / "parsers.yaml"
-    parsers.write_text("version: 1\n", encoding="utf-8")
+    parsers.write_text("version: 1\nparsers: {}\n", encoding="utf-8")
     return RuntimeSettings(parser_config_path=parsers)
 
 

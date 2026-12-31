@@ -476,7 +476,7 @@ def test_an_operator_without_a_user_name_is_recorded_by_uid(monkeypatch):
     def no_passwd_entry() -> str:
         raise KeyError("getpwuid(): uid not found")
 
-    monkeypatch.setattr(auth_keys.getpass, "getuser", no_passwd_entry)
+    monkeypatch.setattr("getpass.getuser", no_passwd_entry)
     monkeypatch.setattr(auth_keys.socket, "gethostname", lambda: "host")
 
     assert auth_keys.operator_identity() == f"uid-{os.getuid()}@host"
@@ -486,7 +486,7 @@ def test_list_works_for_a_user_with_no_passwd_entry(monkeypatch):
     def no_passwd_entry() -> str:
         raise KeyError("getpwuid(): uid not found")
 
-    monkeypatch.setattr(auth_keys.getpass, "getuser", no_passwd_entry)
+    monkeypatch.setattr("getpass.getuser", no_passwd_entry)
     listing = AsyncMock(return_value=[])
     monkeypatch.setattr(api_key_operations, "list_keys", listing)
 

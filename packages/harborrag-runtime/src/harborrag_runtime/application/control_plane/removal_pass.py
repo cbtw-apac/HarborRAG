@@ -16,12 +16,12 @@ from typing import TYPE_CHECKING, Final
 from harborrag_core.base import utc_now
 from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.job import Job, JobStatus
-from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
+from harborrag_core.observability.log_events import log_event, log_failure
 from harborrag_runtime.composition import ControlPlaneRepositories
 
 from .connection_models import ConnectionKey, GrantsNaming
 from .grant_guard import refuse_if_granted
-from .removal_hold import RemovalFailure, RemovalHold, removal_error
+from .removal_hold import RemovalFailure, RemovalHold, removal_error, removal_failure_kind
 
 if TYPE_CHECKING:
     from harborrag_runtime.composition.connection_removal import ConnectionRemoval
@@ -80,7 +80,7 @@ class RemovalPass:
                 logger,
                 "control_plane.connection_removal_failed",
                 error,
-                FailureKind.EXPECTED,
+                removal_failure_kind(error),
                 job_id=hold.job_id,
                 tenant_id=current.tenant_id,
                 connection_id=current.connection_id,

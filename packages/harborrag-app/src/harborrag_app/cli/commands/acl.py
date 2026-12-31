@@ -5,13 +5,13 @@ command prints the tenants, the counts, the file's path and the snapshot digest.
 that fails before replacement preserves the old keys file. A directory sync failure
 after replacement leaves the new file visible. The guard, the source
 folders and the destination, including that this user can write them, are all checked
-before the stack's stores are opened.
+before the stack's stores are opened. Once they are open, a failure also prints the
+warnings logged until then, which name a key left live or a store that did not close.
 """
 
 from __future__ import annotations
 
 import asyncio
-import getpass
 import json
 import os
 import stat
@@ -31,6 +31,7 @@ from harborrag_app.cli.acl_canary_sink import OperationsSourceSink
 from harborrag_app.cli.commands.auth_keys import (
     _make_private_directories,
     _sync_directory,
+    _write_and_close,
     runtime_settings,
 )
 from harborrag_app.cli.environment import refuse_checkout_write
@@ -41,7 +42,14 @@ from harborrag_app.cli.globals import (
     YesOption,
     current_globals,
 )
-from harborrag_app.cli.invoke import DEBUG_HINT, ReportedError, run_standalone, setup_error
+from harborrag_app.cli.invoke import (
+    DEBUG_HINT,
+    ReportedError,
+    release_held_logs,
+    run_standalone,
+    setup_error,
+)
+from harborrag_app.cli.local_mode import os_user_name
 from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody, error_body
@@ -57,6 +65,7 @@ from harborrag_engine.security import MAX_LIFETIME, check_reset_allowed
 from harborrag_runtime.config.checkout import (
     LOCAL_SOURCE_PATH,
     LOCAL_SOURCE_ROOT,
+    STACK_LOCAL_SOURCE_ROOT,
     checkout_local_source_dir,
 )
 
@@ -121,7 +130,6 @@ def canary_reset(
     destination = keys_out if keys_out is not None else root / DEFAULT_KEYS_PATH
     worker_root = _worker_root()
     host_root = _host_root(root)
-    check_keys_destination(destination)
     refuse_checkout_write()
 
     async def call() -> object:
@@ -136,13 +144,18 @@ def canary_reset(
         check_reset_allowed(CANARY_CORPUS, tenants, environment=settings.env)
         validate_canary_database(settings, stack_dsn=os.environ.get(CONTROL_DB_VARIABLE, ""))
         await asyncio.to_thread(check_canary_folder, host_root)
+        check_keys_destination(destination)
         started = utc_now()
         async with invoke.local_operations(settings=settings) as operations:
             sink = OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
-            await sink.check_held_sources()
-            outcome = await _reset(settings, sink, destination)
-            _write_new_keys(destination, _keys_payload(outcome.result, settings.env, started))
-            _report_unclosed_stores(outcome.unclosed, destination)
+            try:
+                await sink.check_held_sources()
+                outcome = await _reset(settings, sink, destination)
+                _write_new_keys(destination, _keys_payload(outcome.result, settings.env, started))
+                _report_unclosed_stores(outcome.unclosed, destination)
+            except Exception:
+                release_held_logs()
+                raise
         return _summary(outcome.result, destination)
 
     run_standalone(call, globals=resolved, tenant_scoped=False)
@@ -217,10 +230,7 @@ def write_keys_file(path: Path, payload: Mapping[str, object]) -> None:
     text = json.dumps(dict(payload), indent=2, default=_revealed) + "\n"
     descriptor, temporary = tempfile.mkstemp(dir=parent, prefix=_TEMPORARY_PREFIX, suffix=".json")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_and_close(descriptor, text)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -239,7 +249,7 @@ async def _reset(
 
     try:
         return await access_operations.reset_canary(
-            settings, sink, operator=f"canary-reset:cli:{getpass.getuser()}"
+            settings, sink, operator=f"canary-reset:cli:{os_user_name()}"
         )
     except Exception as failure:
         if _wrote_nothing(failure):
@@ -261,17 +271,18 @@ def _failed_reset(failure: Exception, destination: Path) -> ErrorBody:
 
     A failed reset revokes every key it issued. When some could not be revoked, the
     engine's note says how many, and the message gives that note instead. A note that
-    closing the access stores failed as well comes after it. Either way the old keys file
-    may hold revoked keys, so the message says to reset again. The status, code and
-    details stay the failure's own. A configuration error keeps its own message, as a
-    failed setup prints it.
+    closing the access stores failed as well comes after it, and any other note is left
+    out. Either way the old keys file may hold revoked keys, so the message says to reset
+    again. The status, code and details stay the failure's own. A configuration error
+    keeps its own message, as a failed setup prints it.
     """
+    from harborrag_engine.security.canary_reset import UNREVOKED_KEYS_NOTE
     from harborrag_runtime.security.access_operations import UNCLOSED_STORES_NOTE
 
     body = _failure_body(failure)
     notes = [str(note).rstrip(".") for note in getattr(failure, "__notes__", ())]
     unclosed = [note for note in notes if note.startswith(UNCLOSED_STORES_NOTE)]
-    unrevoked = [note for note in notes if note not in unclosed]
+    unrevoked = [note for note in notes if UNREVOKED_KEYS_NOTE in note]
     revoked = "; ".join(unrevoked) if unrevoked else "every key it issued is revoked"
     also = "".join(f"; {note}" for note in unclosed)
     message = (
@@ -414,16 +425,13 @@ def _revealed(value: object) -> object:
 
 
 def _worker_root() -> PurePosixPath:
-    """Return the folder the stack's workers read local sources from, as they see it."""
-    value = os.environ.get(LOCAL_SOURCE_ROOT, "").strip()
-    if not value:
-        raise typer.BadParameter(
-            "not set; it is the folder the stack's workers read local sources from, such as "
-            "/data/sources; add it to env/.env.database, as env-example/.env.database.example "
-            "has it",
-            param_hint=LOCAL_SOURCE_ROOT,
-        )
-    root = PurePosixPath(value)
+    """Return the folder the stack's workers read local sources from, as they see it.
+
+    It is the path the Compose files mount, unless ``HARBORRAG_LOCAL_SOURCE_ROOT`` names
+    the root of workers started another way. That value is read unstripped, as the check
+    of a saved connection reads it, so the two never disagree part way through a reset.
+    """
+    root = PurePosixPath(os.environ.get(LOCAL_SOURCE_ROOT) or STACK_LOCAL_SOURCE_ROOT)
     if not root.is_absolute():
         raise typer.BadParameter("must be an absolute path", param_hint=LOCAL_SOURCE_ROOT)
     return root
@@ -435,6 +443,11 @@ def _host_root(root: Path) -> Path:
         folder = checkout_local_source_dir(root, os.environ)
     except ValueError as error:
         raise typer.BadParameter(str(error), param_hint=LOCAL_SOURCE_PATH) from None
+    if folder is None:
+        raise typer.BadParameter(
+            "not set in env/.env.connector; set it to the folder scripts/deployment/dev.sh mounts",
+            param_hint=LOCAL_SOURCE_PATH,
+        )
     if not folder.is_dir():
         raise typer.BadParameter(
             f"{folder} is not a folder; set {LOCAL_SOURCE_PATH} in env/.env.connector to the "

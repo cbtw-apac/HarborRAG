@@ -120,5 +120,5 @@ using `cacheable=False` and durable extraction artifacts.
   public clients.
 - `test_chat_backends.py` in the same folder checks the direct SDK, LiteLLM Router and
   LiteLLM Proxy transports separately.
-- Checks against real, credentialed providers are in the marked smoke suite under
-  `packages/harborrag-adapters/tests/models/smoke/`.
+- Checks against real, credentialed providers are standalone scripts, which pytest never
+  collects, under `packages/harborrag-adapters/tests/models/smoke/`.

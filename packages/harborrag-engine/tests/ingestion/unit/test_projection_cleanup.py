@@ -11,6 +11,7 @@ from typing import cast
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import CleanupJobState, ProjectionCleanupJob
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.ports.document_release import DocumentControlPort
@@ -291,7 +292,7 @@ async def test_run_pending_when_the_job_cannot_be_given_back_logs_it_and_stops(
     """A database error while the job is given back does not replace the cancellation.
 
     Mutants killed: the error let out, which the caller would record as a failed removal;
-    the error dropped without a log line.
+    the error dropped without a log line; the line without a traceback.
     """
     world = _World()
 
@@ -309,3 +310,33 @@ async def test_run_pending_when_the_job_cannot_be_given_back_logs_it_and_stops(
 
     assert "could not be given back" in caplog.text
     assert "ConnectionResetError" in caplog.text
+    assert "database went away" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("cause", "has_traceback"),
+    [
+        pytest.param(HarborUnavailableError("graph store down"), False, id="store-down"),
+        pytest.param(KeyError("a bug"), True, id="unexpected"),
+    ],
+)
+async def test_run_pending_when_a_delete_fails_logs_where_an_unexpected_error_came_from(
+    caplog: pytest.LogCaptureFixture, cause: Exception, has_traceback: bool
+) -> None:
+    """An unreachable store needs no traceback; any other error is a bug to locate.
+
+    Kills the mutants that log every cause alike, with a traceback or without one.
+    """
+    world = _World()
+
+    async def refuse(*_: object, **__: object) -> None:
+        raise cause
+
+    world.delete_graph = refuse
+
+    with caplog.at_level(logging.ERROR):
+        await world.clean()
+
+    (record,) = caplog.records
+    assert "Projection cleanup failed" in record.getMessage()
+    assert bool(record.exc_info) is has_traceback

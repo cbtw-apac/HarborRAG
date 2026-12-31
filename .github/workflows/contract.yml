@@ -9,7 +9,7 @@ name: API Contract
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   push:
@@ -19,7 +19,6 @@ on:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
-         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
          (github.event.label && github.event.label.name != 'contract-break-approved' && github.run_id) ||
          github.event.pull_request.number ||
          (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
@@ -36,12 +35,10 @@ jobs:
     # A skipped label or draft event must not overwrite the required check.
     name: >-
       ${{ (github.event.pull_request.draft ||
-          (github.event.action == 'edited' && !github.event.changes.base) ||
           (github.event.label && github.event.label.name != 'contract-break-approved'))
           && 'Contract deferred' || 'Contract Summary' }}
     if: >-
       github.event.pull_request.draft != true &&
-      (github.event.action != 'edited' || github.event.changes.base) &&
       (!github.event.label || github.event.label.name == 'contract-break-approved')
     runs-on: ubuntu-latest
     timeout-minutes: 15

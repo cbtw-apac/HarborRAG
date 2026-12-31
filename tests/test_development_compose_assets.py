@@ -11,6 +11,10 @@ from typing import Any
 import pytest
 import yaml
 
+from harborrag_core.testing.control_plane_fakes import (
+    FakeConnectionRepository,
+    FakeProjectRepository,
+)
 from harborrag_runtime.config.connectors.importing import ConnectionImportService
 from harborrag_runtime.config.settings import (
     REMOVED_ACCESS_VARIABLES,
@@ -79,11 +83,27 @@ def test_compose_files_require_operator_supplied_passwords() -> None:
     monitoring = (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
 
     assert "POSTGRES_PASSWORD:?" in database
-    assert "MINIO_ROOT_PASSWORD:?" in database
+    assert "RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_PASSWORD:?" in database
     assert "GRAFANA_ADMIN_PASSWORD:?" in monitoring
     assert "postgres-change-me" not in database
-    assert "minio-change-me" not in database
+    assert "change-me-rustfs" not in database
     assert "GRAFANA_ADMIN_PASSWORD:-admin" not in monitoring
+
+
+def test_the_object_store_and_its_client_are_pinned_by_digest() -> None:
+    """Both images are fixed, and the client stays out of a normal start.
+
+    Kills: an image tag that can move to a release nobody tested, and the client started with
+    the data services.
+    """
+    stack = yaml.safe_load(
+        (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
+    )
+    services = stack["services"]
+
+    assert re.fullmatch(r"rustfs/rustfs:1\.1\.0@sha256:[0-9a-f]{64}", services["rustfs"]["image"])
+    assert re.fullmatch(r"rustfs/rc:v0\.1\.40@sha256:[0-9a-f]{64}", services["rustfs-cli"]["image"])
+    assert services["rustfs-cli"]["profiles"] == ["mcp-access"]
 
 
 def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
@@ -298,23 +318,6 @@ def test_falkordb_constraints_use_restart_safe_snapshot_persistence() -> None:
     assert "--appendonly yes" not in falkordb_service
 
 
-def test_worker_source_mount_comes_from_the_connector_environment() -> None:
-    """The worker's source mount comes from LOCAL_SOURCE_PATH in env/.env.connector.
-
-    The mount is not a separate setting. The startup script derives it.
-    """
-    temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
-    script = DEV_SCRIPT.read_text(encoding="utf-8")
-    temporal_env_example = (ROOT / "env-example/.env.temporal.example").read_text(encoding="utf-8")
-
-    assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal
-    assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal_env_example
-    assert "${HARBORRAG_LOCAL_SOURCE_DIR:-" in temporal
-    assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
-    assert "s/^LOCAL_SOURCE_PATH=//p" in script
-    assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script
-
-
 def test_worker_config_paths_are_absolute_container_paths() -> None:
     """The worker's configuration paths are absolute paths inside the image.
 
@@ -386,7 +389,7 @@ def test_mcp_compose_reaches_fixed_backends_on_the_data_network() -> None:
     assert "name: harborrag-data-network" in mcp
     assert "@postgres:5432/" in mcp
     for fixed_address in (
-        "HARBORRAG_OBJECT_STORE_ENDPOINT_URL: http://minio:9000",
+        "HARBORRAG_OBJECT_STORE_ENDPOINT_URL: http://rustfs:9000",
         "HARBORRAG_QDRANT_URL: http://qdrant:6333",
         "HARBORRAG_FALKORDB_HOST: falkordb",
     ):
@@ -472,40 +475,31 @@ def _service(path: str, name: str) -> dict[str, Any]:
     return service
 
 
-def test_the_api_reads_the_same_local_sources_as_the_workers() -> None:
-    """Connection tests run in the API, so it must see the folder runs read, read-only."""
-    api = _service("deploy/compose/docker-compose.yml", "api")
-    worker = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")
+@pytest.mark.unit
+@pytest.mark.parametrize(("suffix", "service"), [("", "api"), (".temporal", "temporal-worker")])
+def test_local_source_mount_is_read_only_and_never_creates_a_directory(
+    suffix: str, service: str
+) -> None:
+    """Mount one source that dev.sh can move away, and refuse to scan an empty root."""
+    base = _service(f"deploy/compose/docker-compose{suffix}.yml", service)
 
-    def source_mounts(service: dict[str, Any]) -> list[str]:
-        return [
-            str(volume)
-            for volume in service.get("volumes") or []
-            if ":/data/sources" in str(volume)
-        ]
+    assert base["environment"]["LOCAL_SOURCE_PATH"] == "/data/sources"
+    assert base["environment"]["HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT"] == "true"
 
-    api_mounts, worker_mounts = source_mounts(api), source_mounts(worker)
-    assert api_mounts == worker_mounts
-    assert len(api_mounts) == 1 and api_mounts[0].endswith(":/data/sources:ro")
-    assert api["environment"]["LOCAL_SOURCE_PATH"] == worker["environment"]["LOCAL_SOURCE_PATH"]
-
-
-class _FreshInstallStore:
-    """Project and connection store of an install that holds nothing yet."""
-
-    async def get(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    async def get_by_source_key(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    (mount,) = [volume for volume in base["volumes"] if isinstance(volume, dict)]
+    assert mount["type"] == "bind"
+    assert mount["source"] == "${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}"
+    assert mount["target"] == "/data/${HARBORRAG_LOCAL_SOURCE_NAME:-sources}"
+    assert mount["read_only"] is True
+    assert mount["bind"]["create_host_path"] is False
 
 
 def test_the_api_has_every_variable_the_connector_import_reads() -> None:
     """The first-start import runs in the API: it reads plain values there, secrets stay out."""
     environment = set(_service("deploy/compose/docker-compose.yml", "api")["environment"])
     importer = ConnectionImportService(
-        projects=_FreshInstallStore(),
-        connections=_FreshInstallStore(),
+        projects=FakeProjectRepository(),
+        connections=FakeConnectionRepository(),
         environ=dict.fromkeys(environment, "set"),
     )
 

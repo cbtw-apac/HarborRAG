@@ -18,7 +18,9 @@ filters that narrow the search to matching chunks.
 Facets select whole entities and need the summary pipeline. Evidence chunks can
 be filtered directly too: every chunk of a Jira issue document (its summary,
 description and comments) carries the issue's typed custom fields under
-`fields.<key>`.
+`fields.<key>`. You can filter only on the fields that the source scope declares as
+[facets](#facets-the-filterable-part-of-a-card) in `config/graph/build.yaml`. The next
+ingestion run indexes them; a filter on any other field is refused.
 
 - An attachment, such as a design document, is a document of its own and does not copy
   the fields. A `fields.*` filter is first resolved to the matching issues, then the
@@ -33,9 +35,12 @@ description and comments) carries the issue's typed custom fields under
   a warning in the worker log.
 - Free-text custom fields are left out; they are searchable as evidence
   instead.
+- A cascading select, such as a country and its city, keeps both levels, so a filter on
+  either one matches the issue.
 
-Values keep their Jira type and match exactly, case included. A scalar is an
-equality, a list is "any of", and a mapping of bounds is a numeric range:
+Values keep their Jira type and match exactly, case included. One string, number or
+`true`/`false` is an equality, a list of strings is "any of", and a mapping of bounds is a
+numeric range:
 
 ```json
 {
@@ -46,9 +51,9 @@ equality, a list is "any of", and a mapping of bounds is a numeric range:
 ```
 
 A filter matching more than 10,000 issues is rejected with a request to narrow
-it. A `fields.*` filter cannot be combined with other `should` alternatives,
-and it switches off entity-lane enrichment for that request, so no chunk of a
-non-matching issue is fused back in.
+it. A `fields.*` filter cannot be combined with other `should` alternatives.
+Entity-lane enrichment then adds only evidence that matches the filter, so no
+chunk of a non-matching issue is fused back in.
 
 The field map and the attachment-to-issue link are written at ingestion, so
 documents ingested earlier gain them when they are next reprocessed.
@@ -82,10 +87,12 @@ Matching rules:
 - A string matches exactly.
 - A list matches any of its members; its items must be unique strings.
 - `created_at` and `last_modified` take exact ISO-8601 strings, not ranges.
-- Every indexed key above matches exactly. A range such as `{"gte": ...}` on
-  one of them is rejected with `exact_match_only`.
-- Range bounds (`gte`, `gt`, `lte`, `lt`) apply only to `fields.<key>` and
-  `facet.<name>` fields stored as numbers.
+- Every indexed key above holds text and takes strings only, so write a page ID as
+  `"123456"`. A number, `true`, `false` or a range such as `{"gte": ...}` on one of them
+  is rejected, and the error says to pass a string or a list of strings.
+- A number, such as `5` or `3.5`, and the range bounds `gte`, `gt`, `lte` and `lt` match
+  only `fields.<key>` and `facet.<name>` fields stored as numbers. A number of more than
+  64 bits is rejected.
 
 ```json
 {
@@ -168,6 +175,8 @@ tenants:
             field: status
           - name: component
             field: "Component"
+          - name: team
+            field: "Team"
           - name: story_points
             field: "Story Points"
             type: integer
@@ -262,14 +271,14 @@ To run it without Docker from a checkout, start the stack and run
 `scripts/deployment/dev.sh mcp-access` first. `--local-stack-root` then takes
 only the database name, the published ports and the read-only accounts'
 passwords from `env/.env.database`, including the `harborrag_search` login it
-reads permissions with. It never takes the Postgres owner or MinIO root
+reads permissions with. It never takes the Postgres owner or RustFS root
 credentials, `HARBORRAG_SECRETS_ENCRYPTION_KEY`, or the
 `HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL. An
 `--http` run also ignores a `HARBORRAG_MCP_API_KEY` written in any env file.
 From the repository root:
 
 ```bash
-uv sync --all-packages --extra ui
+uv sync --all-packages --extra production --extra ui
 uv run harborrag-mcp-ui --check --local-stack-root .
 uv run harborrag-mcp-ui --http --local-stack-root .
 ```

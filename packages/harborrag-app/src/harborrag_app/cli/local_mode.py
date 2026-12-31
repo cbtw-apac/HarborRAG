@@ -12,6 +12,7 @@ Start from: cli_scope.
 from __future__ import annotations
 
 import getpass
+import os
 from datetime import timedelta
 
 from harborrag_app.operations.principal import Principal
@@ -50,11 +51,23 @@ def cli_principal(tenant_id: str) -> Principal:
         The local principal, holding that one tenant.
     """
     return Principal(
-        subject=f"cli:{getpass.getuser()}",
+        subject=f"cli:{os_user_name()}",
         role="owner",
         tenant_ids=frozenset({tenant_id}),
         token_kind="cli",
     )
+
+
+def os_user_name() -> str:
+    """Return the OS user's name, or ``uid-<number>`` for a user that has none.
+
+    A container that runs as an arbitrary user ID has no passwd entry. Looking its name
+    up raises ``KeyError`` on Python 3.12 and ``OSError`` from 3.13.
+    """
+    try:
+        return getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        return f"uid-{os.getuid()}" if hasattr(os, "getuid") else "unknown"
 
 
 def local_operator_access(tenant_id: str) -> CallerAccess:

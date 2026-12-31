@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -74,7 +74,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 KEY = ScheduleKey(TENANT, "nightly")
 WRITE = ScheduleWrite(project_id="demo", connection_id="demo-tickets", interval="PT1H")
-DUE = datetime(2026, 11, 27, 2, 0, tzinfo=UTC)
+DUE = utc_now() + timedelta(hours=1)
+"""When a slot of a schedule that a test creates comes due."""
 UNCONDITIONAL = WriteConditions()
 
 
@@ -156,6 +157,14 @@ def _world(*, connection_status: str = "active", **settings: object) -> _World:
 
 async def _put(world: _World, write: ScheduleWrite = WRITE, key: ScheduleKey = KEY) -> Any:
     return await world.service.put(key, write, actor="u_ops", conditions=UNCONDITIONAL)
+
+
+async def _create_again(world: _World, *, at: datetime) -> None:
+    """Delete the schedule and create one with its ID, for another connection, at ``at``."""
+    await world.service.delete(KEY)
+    await _put(world, replace(WRITE, connection_id="demo-wiki"))
+    created = world.schedules.rows[(TENANT, "nightly")]
+    world.schedules.rows[(TENANT, "nightly")] = replace(created, created_at=at)
 
 
 async def test_put_creates_a_schedule_and_sets_its_timer() -> None:
@@ -585,6 +594,35 @@ async def test_run_slot_queues_one_slot_and_requeues_it_without_a_new_record() -
         "queued",
     ]
     assert world.schedules.waiting == {}
+
+
+@pytest.mark.parametrize(
+    ("created_at", "runs"),
+    [(DUE, 1), (DUE + timedelta(microseconds=1), 0)],
+    ids=["due-at-its-creation", "due-before-its-creation"],
+)
+async def test_a_slot_that_waited_never_runs_a_schedule_created_after_it(
+    created_at: datetime, runs: int
+) -> None:
+    """The slot of a deleted schedule keeps waiting, and another schedule can take the ID.
+
+    Kills the mutants: the new schedule's connection ingested outside its timetable, with a
+    slot in its history from before it existed; a schedule's own first slot ignored.
+    """
+    world = _world()
+    await _put(world, replace(WRITE, if_running="queue"))
+    world.starter.errors.append(
+        HarborAlreadyRunningError("busy", details={"ingestion_id": "ing_busy"})
+    )
+    await world.service.run_slot(KEY, due_at=DUE)
+    await _create_again(world, at=created_at)
+    world.starter.calls.clear()
+
+    start = await world.service.run_slot(KEY, due_at=DUE, attempt=SlotAttempt.AFTER_WAIT)
+
+    assert start.outcome == ("started" if runs else "ignored")
+    assert len(world.starter.calls) == runs
+    assert len(world.schedules.slots.get((TENANT, "nightly"), [])) == runs
 
 
 @pytest.mark.parametrize(

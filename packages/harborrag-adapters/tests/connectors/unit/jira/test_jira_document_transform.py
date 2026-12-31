@@ -278,6 +278,40 @@ def test_typed_custom_fields_become_one_exact_filterable_map() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("option", "text", "filter_value"),
+    [
+        (
+            {"value": "Country A", "id": "1", "child": {"value": "City B", "id": "2"}},
+            "Location: Country A\nCity B",
+            ["Country A", "City B"],
+        ),
+        ({"value": "Country A", "id": "1"}, "Location: Country A", "Country A"),
+    ],
+    ids=["both-levels", "first-level-only"],
+)
+def test_a_cascading_select_keeps_every_level_that_is_set(
+    option: dict[str, object], text: str, filter_value: str | list[str]
+) -> None:
+    """Jira nests the second level under ``child``, so it is searchable and filterable
+    only when the nested option is read as well as the first one."""
+
+    raw, parsed, document = make_inputs(fields={"summary": "Office", "customfield_1": option})
+    raw.raw["names"] = {"customfield_1": "Location"}
+    raw.raw["schema"] = {
+        "customfield_1": {
+            "type": "option-with-child",
+            "custom": "com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect",
+        },
+    }
+
+    result = JiraDocumentTransform().transform(raw, parsed, document)
+
+    assert result.content[-1].metadata["field"] == "custom_fields"
+    assert result.content[-1].content == text
+    assert result.provenance.extra["fields"] == {"location": filter_value}
+
+
 def test_a_field_name_that_cannot_be_a_key_falls_back_to_the_field_id() -> None:
     """Two names that normalize alike must not overwrite each other, and a name the
     knowledge store rejects as runtime state must not fail the document version."""

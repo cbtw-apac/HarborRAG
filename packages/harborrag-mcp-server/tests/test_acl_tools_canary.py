@@ -440,6 +440,23 @@ async def test_user_filter_on_an_ungranted_source_returns_empty(world: CanarySea
     assert _document_ids(tech) == _documents_of("tech")
 
 
+async def test_a_page_id_sent_as_a_number_is_refused(world: CanarySearchWorld) -> None:
+    """A number on a text key tells the caller to send text, instead of finding nothing.
+
+    Kills: the value check left out of the search, which answers an empty result.
+    """
+    async with _session(world, "eng.user") as session:
+        answer = await _call(
+            session, SEARCH_TOOL, {"query": "CANARY-TECH", "filters": {"page_id": 123456}}
+        )
+
+    assert answer.is_error
+    (text,) = answer.texts
+    assert text.startswith("invalid_request: ")
+    assert "page_id are exact-match only; pass a string" in text
+    assert world.raw_calls == []
+
+
 async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
     world: CanarySearchWorld,
 ) -> None:

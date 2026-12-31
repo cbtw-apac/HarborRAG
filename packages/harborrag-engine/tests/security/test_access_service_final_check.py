@@ -1,8 +1,8 @@
-"""Access service final check that re-verifies each candidate document before return."""
+"""Access service checks of documents: the final check of search results, and stored answers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -234,3 +234,72 @@ async def test_final_check_store_unavailable_raises_and_returns_nothing(
 
     with pytest.raises(HarborAuthorizationUnavailableError):
         await _service(store).final_check(scope, hits, ref=_ref_of)
+
+
+@pytest.mark.asyncio
+async def test_readable_documents_are_known_active_and_in_scope(store: InMemoryAccessStore) -> None:
+    """Of the documents asked about, only an ACTIVE one in scope is readable, in one lookup.
+
+    The others are an EMPLOYEES note without an ACTIVE version, a TECH document outside
+    hr.user's grants and an unknown document.
+
+    Mutants killed: an unknown document counted as readable; the ACTIVE version or the
+    labels not checked; one lookup per document.
+    """
+    scope = await _scope(store, "hr.user")
+    readable = store.document("employees", "note-1.md")
+    retired = replace(store.document("employees", "note-2.md"), active_version_id=None)
+    foreign = store.document("tech", "canary.md")
+    store.put_document(retired)
+    store.calls["document_facts"] = 0
+
+    result = await _service(store).readable_documents(
+        scope,
+        {
+            readable.document_id,
+            retired.document_id,
+            foreign.document_id,
+            DocumentId("doc_missing"),
+        },
+    )
+
+    assert result == {readable.document_id}
+    assert store.calls["document_facts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_documents_in_scope_keep_a_retired_one_and_drop_a_foreign_one(
+    store: InMemoryAccessStore,
+) -> None:
+    """Only the labels decide here: a retired document in scope counts, a foreign one never.
+
+    Mutants killed: the ACTIVE version required, which hides a retired page from its own
+    attachments; the labels not checked; an unknown document counted; an outage read as
+    "none in scope".
+    """
+    scope = await _scope(store, "hr.user")
+    retired = replace(store.document("employees", "note-2.md"), active_version_id=None)
+    foreign = store.document("tech", "canary.md")
+    store.put_document(retired)
+    asked = {retired.document_id, foreign.document_id, DocumentId("doc_missing")}
+
+    assert await _service(store).documents_in_scope(scope, asked) == {retired.document_id}
+
+    store.fail = True
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await _service(store).documents_in_scope(scope, asked)
+
+
+@pytest.mark.asyncio
+async def test_readable_documents_store_unavailable_raises_unless_none_is_asked_about(
+    store: InMemoryAccessStore,
+) -> None:
+    """An outage raises, so nobody takes it for "not readable"; no document needs no read."""
+    scope = await _scope(store, "hr.user")
+    document_id = store.document("employees", "note-1.md").document_id
+    store.fail = True
+
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await _service(store).readable_documents(scope, {document_id})
+
+    assert await _service(store).readable_documents(scope, set()) == frozenset()

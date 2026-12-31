@@ -69,15 +69,56 @@ change applies from the next run on every worker, with no restart.
 
 ## Where the first connections come from
 
-`config/sources/connectors.yaml` is read once, when the API first starts on an install
-that holds no project and no connection yet. Its entries become connections in project
-`default` of the tenant that `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). Each
-YAML key becomes the connection's `connection_id` and its `source_key`, so the entry
-`jira-main` becomes the connection `default/jira-main`. The attempt is recorded, a
-failed one too, and the file is never read again. After that, change connections
-through the API or the `harborrag connections` commands. The file format is in
-[Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading/README.md).
+The API imports `config/sources/connectors.yaml` on the first start of an empty
+installation. Each YAML key becomes a connection in its declared project or
+`default`, under `HARBORRAG_TENANT_ID`. For example, `jira-main` becomes
+`default/jira-main`. The API records the import attempt, including failures.
+See [Connector configuration](configuration/connector-config.md) for the file format.
+
+### Refresh imported connections
+
+The development Compose API rereads the file at startup to find environment
+mappings. For the shipped mappings, edit `env/.env.connector` and run
+`scripts/deployment/dev.sh up` to reload the API and worker environments.
+Restarting an existing container reuses its old environment. Set
+`HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable refresh.
+Outside development Compose the default is off.
+
+| Change | What happens at startup |
+| --- | --- |
+| Environment-backed settings | The API validates and saves changed values for enabled, import-managed connections in the same project. |
+| Missing or invalid values, including a list containing only commas or spaces | The API skips the whole connection. Its previous filters still apply. |
+| Worker token value | The worker reads the referenced variable at the start of a run. A successful authentication clears a previous authentication warning. |
+| New YAML entry, project reassignment or static setting | Use the connection management API or CLI to create or update the connection. |
+| Connection edited or deleted through the API or CLI | The operator’s changes take precedence. Deleted connections stay deleted. |
+| Missing or changed credential endpoint | [Supply the endpoint and credential together](#repair-a-credential-endpoint). |
+
+For custom mappings, put each non-secret variable in `env/.env.api` or explicitly
+pass it through the API service’s `environment` block in
+`deploy/compose/docker-compose.yml`. Keep connector tokens in `env/.env.connector`
+for the worker.
+
+### Repair a credential endpoint
+
+If a connection was imported without a URL, or the URL changed, the API logs
+`config.connector_refresh_endpoint_changed` when it detects the new destination.
+Verify the destination before supplying a credential. For example, to repair
+`default/jira-main`, prepare a connection body using the
+[save example](#3-save-the-connection). Include the correct URL, email and
+**all filters and settings you want to keep**. Omit `api_token` from the file.
+
+```bash
+harborrag connections update default/jira-main -f jira-main.yaml --secret-prompt api_token
+harborrag connections test default/jira-main
+```
+
+The prompt accepts the token without echoing it. This update stores the credential
+encrypted in the control database and transfers management of the connection to
+the operator. Use the API or CLI for subsequent edits.
+
+An entry with a `project_id` goes to that project instead. The import keeps the ID as
+written, even one that `PUT /v1/admin/projects/{project_id}` refuses, such as `Team.A`.
+You can list, read and delete such a project, but not rename it.
 
 ## Before you start
 
@@ -191,13 +232,15 @@ these fields, `tenant_id` is your Microsoft Entra tenant, not a HarborRAG tenant
 
 The API cannot show the device-code sign-in prompt, so sign in from a terminal. On the
 local stack, put the connection's IDs in `env/.env.connector` as `MICROSOFT_TENANT_ID`
-and `MICROSOFT_CLIENT_ID`, then run:
+and `MICROSOFT_CLIENT_ID`, then run, with the tenant the connection belongs to (the
+`X-Tenant-Id` it was created with):
 
 ```bash
-scripts/deployment/dev.sh sharepoint-login
+scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant-id>
 ```
 
-It signs in inside the worker image and keeps the sign-in in the worker's
+Without `--tenant`, the sign-in is stored for the worker's `HARBORRAG_TENANT_ID`
+(`DEFAULT`), and a connection in any other tenant cannot use it. It signs in inside the worker image and keeps the sign-in in the worker's
 `harborrag-sharepoint-tokens` volume. Elsewhere, run the sign-in on a host whose
 `token_cache_path` the workers can also read:
 
@@ -348,7 +391,7 @@ project-scoped ingestor or admin gets `403 forbidden` for now.
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
 | `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets and the settings saved for its ingestions are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself, but not its files in the object store. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. While a cleanup of the connection's documents keeps failing, the connection stays `deleting`; see [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting). |
-| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. A `project_id` that a search's `project_ids` would refuse, such as one over 128 characters, answers `422 validation_error`. |
+| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. |
 
 A connection deleted without `purge=true` keeps its source row with the status
 `deleted`, because its documents in Postgres still name that source. The row is hidden
@@ -369,28 +412,52 @@ A retry of an ingestion from before the delete can fail, because the settings sa
 are gone. Start a new ingestion of the revived connection instead: it indexes every document
 again, the failed ones included.
 
+Once a removal has run, with or without `purge=true`, stored chat answers that cite the
+connection's documents come back redacted, and no later turn sends them to the model. The
+answers themselves stay stored; see
+[Redacted answers](chat/memory.md#redacted-answers).
+
 A purge leaves the files that the connection's ingestions stored in the object store: the
 documents as they were fetched, and the text and chunks made from them. The retention
 sweep finds such files through the Postgres history, so after a purge it no longer
 removes them.
+
+If [summarization](configuration/graph-build-config.md#summarization) is on, a purge also
+deletes the connection's summary cards from the table `summary_cache`, except a card that
+another connection's content also produced. Two kinds of card stay in that table, because
+nothing there says which connection they came from: cards of earlier document versions, and
+partial cards of content that needed more than one model call.
 
 `DELETE /v1/admin/projects/{project_id}` removes a project that has no live
 connections. When its only connections are deleted ones, it purges them inside the
 request, with or without `cascade=true`, then deletes the project. If that purge fails,
 the answer is `503`, the project stays, and sending the same request again tries the
 purge again. A purge waits while a cleanup of the connection's documents keeps failing,
-so each retry answers `503` until that cleanup succeeds. A project that still has a live
+so each retry answers `503` until that cleanup succeeds. If the API stops before the
+request ends, an API process finishes the delete, unless the project has a live connection
+or an access grant by then: the project then stays. A project that still has a live
 connection, one still `deleting` included, answers `409 in_use` unless you send
 `cascade=true`. Then a background job purges the deleted connections first, then the live
 ones, and an API process retries it every 60 seconds until the project is gone. To find a
 cleanup that keeps failing, see
 [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
 
+A delete answers `409 already_running` while an ingestion of the connection runs, or of a
+connection in the project. `details.ingestion_id` names the run, so you can cancel it or
+wait for it. For a project, `details.connection_ref` names the connection too.
+
+While a project is being deleted, a `PUT` of it or of a connection in it answers
+`409 invalid_state`, because the delete would take what you save. Sending the `DELETE` with
+`cascade=true` again returns the `job_id` of the removal that is already running. Once the
+project is gone, you can use its `project_id` for a new one.
+
 A purge or a project delete answers `409 in_use` while an access grant names what it would
 delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
 removed takes no new grant. If a purge still finds a grant once it has started, it removes
-nothing, and the job's `last_error` says why. The API tries again every minute, so revoking
-the grant is enough to let it finish.
+nothing, and the API logs `control_plane.connection_removal_failed`, or
+`control_plane.project_removal_failed` for a project, with the `job_id` the delete returned
+and `error_code=in_use`. It tries again every minute, so revoking the grant is enough to
+let it finish.
 
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see
@@ -405,8 +472,9 @@ source names it; see [Administer Access](access-administration.md#4-grant-the-gr
 ## Start and control ingestions
 
 These routes need the `ingestor` role. A run reads the connection as it was when the run
-started; a change applies from the next run. A connection imported from
-`connectors.yaml` sits in project `default`, with its YAML key as `connection_id`.
+started; a change applies from the next run. A connection imported from `connectors.yaml`
+sits in project `default`, unless its entry sets `project_id`, with its YAML key as
+`connection_id`.
 
 ### `POST /v1/admin/ingestions`
 
@@ -454,9 +522,20 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
-`error_category`, `triggered_by`, `settings_revision`, `connection_revision`,
-`workflow_id`, `run_id`, `trace_id`, `links` (`temporal`, `grafana`, `langfuse`),
-`created_at`, `finished_at`.
+`error_category`, `error_message`, `triggered_by`, `settings_revision`,
+`connection_revision`, `workflow_id`, `run_id`, `trace_id`, `links` (`temporal`,
+`grafana`, `langfuse`), `created_at`, `finished_at`.
+
+`error_message` explains a run that stopped on a blocked address (`destination_blocked`): it
+names the host and `HARBORRAG_CONNECTOR_ALLOWED_HOSTS`. It is `null` for every other failure.
+
+When a run is still active, this read checks its workflow. If it was terminated in
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If it is paused in
+Temporal, the run reads as `paused` until it is unpaused there or resumed here. That pause
+stops only the run's own workflow: a batch it already started carries on, so `counters`
+can still change. If Temporal cannot be reached, the stored status is returned and the
+next read can retry. Listing runs does not perform this check: a run paused in Temporal is
+listed, and filtered by `status`, under its stored status, such as `running`.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
@@ -490,10 +569,12 @@ pause (15 s for the run to take the pause, then 10 s for the paused status), 10 
 resume and 30 s for cancel. If the wait ends first, the answer is the run as it stands.
 
 - `pause` is allowed from `queued` or `running`, and `cancel` from `queued`, `running`
-  or `paused`. `resume` is allowed from `paused`, and from `running` while the workflow
-  holds a pause it has not applied yet, such as one sent during discovery; resuming
-  takes that pause back. Any other state, including `running` with no pending pause,
-  is `409 invalid_state`, and the run is unchanged.
+  or `paused`. `resume` is allowed from `paused`, and from `queued` or `running` while the
+  workflow holds a pause it has not applied yet, such as one sent during discovery;
+  resuming takes that pause back. Any other state, including `queued` or `running` with no
+  pending pause, is `409 invalid_state`, and the run is unchanged.
+- A run paused in the Temporal UI counts as `paused`: `resume` unpauses it, and `pause` is
+  `409 invalid_state`.
 - `cancel` starts no further document and cancels the documents in flight. Each of them
   is recorded as a failure with the category `document_release_cancelled`, so
   `retry-failures` can run it again. A document caught while it publishes finishes publishing instead, and counts
@@ -506,7 +587,8 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   `409 already_running`.
 - A retry run, started by `retry-failures` or `POST /v1/admin/failures/retry`, can be
   cancelled but not paused or resumed: `pause` and `resume` on it are
-  `409 invalid_state`.
+  `409 invalid_state`. One paused in the Temporal UI can only be unpaused
+  there, and a cancel takes effect once it is.
 - Cancelling a run whose Temporal workflow was already terminated records it as
   `cancelled`. So does cancelling a running or paused run, or a retry run, whose
   workflow Temporal no longer has, for example after its history passed the namespace
@@ -515,14 +597,15 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   started or was lost, records it as `cancelled` at once, with `error_category`
   `workflow_not_found`. If a start of that workflow races the cancel, the run's first
   activity refuses the cancelled run, so it stays `cancelled`.
-- A run paused by HarborRAG still shows as Running in the Temporal UI. The Current
-  Details of its `harborrag-source:<ingestion_id>` workflow read
-  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
-  while it is paused, and `Cancelling at HarborRAG's request since <time>` while a
-  cancel is pending, with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are
-  empty while the run runs; its batch and document workflows have none. Pause and
-  resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
-  native pause can hang the run on Temporal 1.31.
+- With `workflow.native_pause` on, as in the shipped `config/temporal.yaml`, a run paused
+  by HarborRAG shows as Paused in the Temporal UI. With it off, the run shows as Running,
+  and the Current Details of its `harborrag-source:<ingestion_id>` workflow read
+  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`.
+  While a cancel is pending they read `Cancelling at HarborRAG's request since <time>`,
+  with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are empty while the run
+  runs; its batch and document workflows have none. Pause and resume a run here or with
+  `harborrag ingestions`, not in the Temporal UI, whose native pause can hang the run on
+  Temporal 1.31.
 
 With native pause enabled, you can also choose **Unpause** on the paused
 `harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
@@ -532,8 +615,23 @@ before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume en
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
 Starts a new run for the documents that failed in a `succeeded`, `failed` or `cancelled`
-run with `counters.failed` above 0 (otherwise `409 invalid_state`). Answers `202` with
+run and can be retried. It answers `409 invalid_state` when the run is still active or no
+failure can be retried, even with `counters.failed` above 0. Answers `202` with
 the new run and its `Location`.
+
+It also answers `409 invalid_state`, and starts nothing, when the run was processed with a
+different processing configuration from the one in use now. That happens after an upgrade
+that changes how documents are processed, or after a change to the deployment's parser,
+chunking or embedding configuration. A retry reuses the work the run stored, so it cannot
+switch to the new configuration. The message names the parts that differ, such as
+`chunk_strategy`. Start a new ingestion of the connection instead: it
+[reprocesses the documents](configuration/runtime-settings.md#what-reprocesses-on-the-next-sync)
+with the current configuration. Changing a runtime setting such as `chunking.max_tokens`
+does not block a retry, because the run keeps the settings it started with.
+
+The API compares the run with its own configuration, not with a worker's. After editing
+`parsers.yaml` or `chunking.yaml`, restart both the API and the workers. While they differ,
+the API can refuse a retry that a worker not yet restarted would still accept.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/events`
 
@@ -550,6 +648,9 @@ after `run.completed`.
   expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
   read, one `error` event `{"code", "message"}` ends the stream, with the code the same
   call would get now, such as `unauthenticated`.
+- When the run's events can no longer be read, for example because Postgres went down, one
+  `error` event ends the stream too, such as `dependency_unavailable`. Reconnect with
+  `Last-Event-ID` to continue after the last event you got.
 - A run that ended gets its `run.completed` when a watcher reads it, once, even if no
   event was sent live. Reconnecting to an ended run with nothing stored after
   `Last-Event-ID` answers `204`, so a browser `EventSource` stops reconnecting.
@@ -571,9 +672,12 @@ A run in another tenant is `404`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/documents`
 
-One item per document: `document_ref`, `document_id`, `status` (`succeeded`, `skipped`
-or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or `publish`),
-`error_category` and `duration_ms` (`null` for now). Filter with `status=all` (default),
+One item per document: `document_ref`, `title`, `document_id`, `status` (`succeeded`,
+`skipped` or `failed`), `stage` (`capture`, `interpret`, `commit`, `derive` or
+`publish`), `error_category` and `duration_ms` (`null` for now). `document_ref` is the
+connector's own identifier for the document and stays stable even when the title
+changes; `title` is the document's readable name (its filename, page title or issue
+summary) and is `null` when the connector has none. Filter with `status=all` (default),
 `succeeded`, `skipped` or `failed`; page with `limit` (default 20, 1 to 100) and
 `cursor`.
 
@@ -592,13 +696,14 @@ These routes need the `ingestor` role.
 
 ### `GET /v1/admin/failures`
 
-The failure inbox: each document's latest failed result in the tenant. Filter with
-`project_id`, `connection_ref`, `error_category` (`unknown` matches failures without a
-code), `stage` (`capture` also matches stages with no mapping), `q` and `resolved`
-(default `false`; a document is resolved once a later result for it succeeded, was
-unchanged, skipped or removed). The response carries `counts` per `error_category` over
-the whole filter; `total` is present only with `include_total=true`. Page with `limit`
-and `cursor`.
+The failure inbox: each document's latest failed result in the tenant. Each item has a
+`title`, the document's readable name, alongside its `document_ref`; `q` matches both.
+Filter with `project_id`, `connection_ref`, `error_category` (`unknown` matches failures
+without a code), `stage` (`capture` also matches stages with no mapping), `q` and
+`resolved` (default `false`; a document is resolved once a later result for it
+succeeded, was unchanged, skipped or removed). The response carries `counts` per
+`error_category` over the whole filter; `total` is present only with
+`include_total=true`. Page with `limit` and `cursor`.
 
 ### `POST /v1/admin/failures/retry`
 
@@ -606,9 +711,11 @@ Retries unresolved failures. The body has exactly one of `ids` (failure IDs) or 
 (`connection_ref`, `error_category`, `stage`), else `422 validation_error`. It starts
 one retry run per original run and answers `202` with
 `{"ingestion_id", "ingestion_ids", "queued"}`: the first new run, every new run, and the
-number of documents queued. Runs that cannot be retried are skipped, and only started
-runs are reported. When no unresolved, retryable failure matches, no run starts and the
-answer is `409 invalid_state`, so a `202` always means at least one run started.
+number of documents queued. Runs that cannot be retried, including those processed with
+[a different processing configuration](#post-v1adminingestionsingestion_idretry-failures),
+are skipped, and only started runs are reported. When every matching run is refused, the
+answer is the first refusal. When no unresolved, retryable failure matches, no run starts
+and the answer is `409 invalid_state`, so a `202` always means at least one run started.
 
 ## Secrets
 
@@ -620,6 +727,18 @@ A secret field accepts a value or a reference:
 | `"api_token": {"secret_ref": "env:JIRA_TOKEN"}` | A reference: the worker reads `JIRA_TOKEN` from its own environment when the run starts. Only `config/sources/connectors.yaml` and the `harborrag connections` commands can set one; the API answers `422` and asks for the value. |
 | The field left out, or its status sent back | The stored value or reference is kept. Re-saving a form without the key keeps it. |
 | `"api_token": null` | Refused with `422` and `required`; the stored value is kept. Every secret is required by its auth method, so switch `method` to drop it. |
+
+If a sync fails with `env_secret_unavailable`, check the worker log for
+`connections.env_secret_unavailable`. The reason is `unset` when the variable is
+absent and `empty` when it is blank or contains only whitespace. The worker logs
+only approved connector variable names. For a custom name, `env_var=hidden`
+means you need to check the reference in the connection configuration.
+Set the variable in the worker environment, recreate the worker and start a new sync.
+
+A missing stored secret or an unconfigured resolver stops ingestion with
+`secret_unavailable`. Neither failure triggers an automatic retry. An API connection
+test can also report `secret_unavailable` when only the worker has the variable.
+The API cannot determine whether the worker has it.
 
 A stored secret is kept only for the same auth method and the same endpoint. Switching
 `method` drops the old method's secrets, and they are deleted like a replaced secret.
@@ -667,7 +786,8 @@ and `env/.env.api` (tests):
 HARBORRAG_CONNECTOR_ALLOWED_HOSTS=jira.acme.internal,10.20.0.0/16
 ```
 
-Each process reads these variables once, when it starts, so a change needs a restart.
+Each process reads these variables once, when it starts, so recreate the containers after a
+change.
 
 Connectors ignore `HTTP_PROXY` and `HTTPS_PROXY` and connect directly, so a proxy
 variable never switches these checks off. To send connector traffic through a proxy,
@@ -735,8 +855,9 @@ media type when the name has none, so `allowed_extensions: [pdf]` keeps a PDF ca
            "allowed_extensions": ["pdf", "docx"], "excluded_extensions": ["exe"]}
 ```
 
-Changing a filter keeps the connection's source scope. The next full sync removes
-documents for files the filter now drops; an incremental sync leaves them in place.
+Changing a filter keeps the connection's source scope. Documents for files the filter now
+drops are removed after two completed runs in a row, `incremental` or `force`. A run
+narrowed with `updated_after` never removes documents.
 
 ## Document limits
 
@@ -781,9 +902,15 @@ is set, `source_path` must be an absolute path inside that directory, and a symb
 link out of it is refused too.
 
 - Only `HARBORRAG_LOCAL_SOURCE_ROOT` sets the root. `LOCAL_SOURCE_PATH` does not.
-- Set the same value on the API, the workers and the `harborrag` CLI. The compose files
-  set it for the API and the workers. From a checkout, the CLI reads it from
-  `env/.env.database`.
+- Set the same value on the API and the workers. The compose files do.
+- Leave it unset for the `harborrag` CLI on the host of the Compose stack. The CLI checks
+  `source_path` against its own value, so with a container path such as `/data/sources` it
+  refuses folders on this machine, and with a folder on this machine it refuses the
+  stack's connections. The CLI reads the variable from its environment or, in a checkout,
+  from `env/.env.database`.
+- A connection the stack ingests names the folder as the containers see it, such as
+  `/data/sources`. The CLI also saves a folder that only this machine has, and the worker
+  then refuses to ingest it; see [Troubleshooting](troubleshooting/README.md).
 - `harborrag connections test` and `harborrag ingestions start --inline` look for the
   folder on the machine where the CLI runs, not in the containers.
 - Without a root, the API refuses `local_file` connections with `422` on
@@ -813,6 +940,11 @@ Errors use `{"error": {"code", "message", "details", "trace_id"}}`. A
 `credentials.<name>`, `config.<name>` or `advanced.<name>`. The CLI prints the same
 envelope on stderr with `-o json`, and exits with the code its
 [status maps to](cli-reference/README.md#read-errors-and-exit-codes).
+
+An ID in an admin path, filter or body is `422 validation_error` when it is empty, holds a
+control character or is longer than 128 characters (192 for a `connection_ref`). To list
+everything, leave a filter out instead of sending it empty. A name or description may hold
+any character except NUL.
 
 ## Removed routes
 

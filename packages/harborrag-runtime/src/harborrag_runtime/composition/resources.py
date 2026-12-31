@@ -239,7 +239,7 @@ def resource_hints(settings: RuntimeSettings) -> dict[str, str]:
     if provider == "s3":
         object_store = (
             "check HARBORRAG_OBJECT_STORE_* credentials and that the S3 endpoint "
-            "(MinIO locally) is running"
+            "(RustFS locally) is running"
         )
     elif provider == "filesystem":
         object_store = "check that HARBORRAG_OBJECT_STORE_ROOT is a writable directory"

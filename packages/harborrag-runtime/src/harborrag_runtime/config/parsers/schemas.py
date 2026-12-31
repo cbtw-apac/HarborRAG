@@ -118,11 +118,13 @@ class ParserCatalog:
         parsers: Definitions by name, in YAML order.
         source_path: File the catalog was loaded from.
         version: Configuration format version of that file.
+        parser_profile: Identity of the source bytes, absent for in-memory catalogs.
     """
 
     parsers: Mapping[str, ParserDefinition]
     source_path: Path
     version: int
+    parser_profile: str | None = None
 
     def __post_init__(self) -> None:
         """Copy the parser map into a read-only view."""
@@ -175,23 +177,14 @@ class ParserCatalog:
         """
         return self.get(name).build(overrides=overrides)
 
-    def build_registry(
-        self,
-        *,
-        max_pages: int | None = None,
-        ocr_enabled: bool | None = None,
-    ) -> HarborParserRegistry:
+    def build_registry(self) -> HarborParserRegistry:
         """Build the default parser registry with the enabled definitions in place.
 
         A definition takes over only the formats its engines read: a ``docx``
         definition replaces the engine for Word, OpenDocument and RTF files and keeps
         the ``epub`` engine of the document family. A ``pdf`` or ``image`` definition
         replaces the whole family. Families no definition configures keep their
-        default engines, with the overrides below applied.
-
-        Args:
-            max_pages: ``capture.max_pdf_pages`` override of the PDF family.
-            ocr_enabled: ``parsing.ocr.enabled`` override of the image family.
+        default engines.
 
         Returns:
             A new registry of default and configured families.
@@ -201,10 +194,10 @@ class ParserCatalog:
                 family, or a definition fails to build.
         """
         configured: dict[str, tuple[str, HarborParser]] = {}
-        for definition in self._registry_definitions():
-            parser = definition.build(
-                overrides=_run_overrides(definition, max_pages=max_pages, ocr_enabled=ocr_enabled)
-            )
+        for definition in self.parsers.values():
+            if not definition.enabled:
+                continue
+            parser = definition.build()
             existing = configured.get(parser.parser_name)
             if existing is not None:
                 raise ParserConfigurationError(
@@ -220,42 +213,6 @@ class ParserCatalog:
                 default if replacement is None else _merge_family(default, replacement[1])
             )
         return HarborParserFactory().create_registry(families=parser_families)
-
-    def reads_images(self) -> bool:
-        """Return whether ``build_registry`` reads the text in images unless a run says otherwise."""
-        return all(
-            definition.settings.get("enabled", True) is True
-            for definition in self._registry_definitions()
-            if definition.parser == "image"
-        )
-
-    def _registry_definitions(self) -> list[ParserDefinition]:
-        """Return the enabled definitions, and the default ones of ``pdf`` and ``image``.
-
-        A default stands in when no enabled definition configures its type, so run
-        overrides reach that family too.
-        """
-        enabled = [item for item in self.parsers.values() if item.enabled]
-        configured = {item.parser for item in enabled}
-        return enabled + [item for item in _DEFAULT_DEFINITIONS if item.parser not in configured]
-
-
-_DEFAULT_DEFINITIONS = (
-    ParserDefinition("default-pdf", "pdf", engine=PageEngineDefinition("ocr-server")),
-    ParserDefinition("default-image", "image", engine=PageEngineDefinition("ocr-server")),
-)
-"""The families the default registry builds for files a page engine reads."""
-
-
-def _run_overrides(
-    definition: ParserDefinition, *, max_pages: int | None, ocr_enabled: bool | None
-) -> dict[str, object]:
-    """Return the run's values under the setting names of the definition's parser."""
-    if definition.parser == "pdf" and max_pages is not None:
-        return {"max_pages": max_pages}
-    if definition.parser == "image" and ocr_enabled is not None:
-        return {"enabled": ocr_enabled}
-    return {}
 
 
 def _merge_family(default: HarborParser, configured: HarborParser) -> HarborParser:

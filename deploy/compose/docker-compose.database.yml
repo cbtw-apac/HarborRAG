@@ -79,30 +79,44 @@ services:
     networks:
       - harborrag-data-network
 
-  minio:
-    # Chainguard's free tier publishes only :latest, so it is pinned by digest. Runs as
-    # uid 65532; the image's /data is world-writable, so a fresh volume needs no chown.
-    image: cgr.dev/chainguard/minio:latest@sha256:4cf4831a2bbcf13ddca09c1cbcc9faff716dd3c4247e0babc32864b8ee8e0034
+  rustfs:
+    # Never older than 1.1.0: releases up to 1.0.7 let a restricted account past its policy
+    # (GHSA-5w3q-7xwp-p66h). Runs as uid 10001, which owns the image's /data, so a fresh
+    # volume needs no chown.
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
     restart: unless-stopped
-    command:
-      - server
-      - /data
-      - --console-address
-      - ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-harborrag}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in the database environment file}
+      # RustFS only warns when a login is missing and starts with a well-known default one,
+      # so Compose has to refuse a blank password.
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ROOT_USER:-harborrag}
+      RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_PASSWORD:?set RUSTFS_ROOT_PASSWORD in the database environment file}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      # The image logs to files in /logs; blank sends the log to 'docker logs'.
+      RUSTFS_OBS_LOG_DIRECTORY: ""
     ports:
-      - "${HARBORRAG_DATA_BIND_ADDRESS:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000"
-      - "${HARBORRAG_DATA_BIND_ADDRESS:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${HARBORRAG_DATA_BIND_ADDRESS:-127.0.0.1}:${RUSTFS_API_PORT:-9000}:9000"
+      - "${HARBORRAG_DATA_BIND_ADDRESS:-127.0.0.1}:${RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
       interval: 5s
       timeout: 5s
       retries: 20
       start_period: 10s
+    networks:
+      - harborrag-data-network
+
+  # RustFS's command-line client, which 'scripts/deployment/dev.sh mcp-access' runs once to
+  # create the MCP server's user. The client inside the rustfs image is older and takes a new
+  # user's secret only as a command argument.
+  rustfs-cli:
+    image: rustfs/rc:v0.1.40@sha256:2efea3a709947d58b6d501aa62272dad09970de8225664875e7b3f733d558f43
+    profiles: ["mcp-access"]
+    entrypoint: ["sh", "-c"]
+    environment:
+      RUSTFS_ROOT_USER: ${RUSTFS_ROOT_USER:-harborrag}
+      RUSTFS_ROOT_PASSWORD: ${RUSTFS_ROOT_PASSWORD:?set RUSTFS_ROOT_PASSWORD in the database environment file}
     networks:
       - harborrag-data-network
 
@@ -116,4 +130,4 @@ volumes:
   falkordb_data:
   redis_data:
   pg_data:
-  minio_data:
+  rustfs_data:

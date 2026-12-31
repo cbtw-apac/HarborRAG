@@ -6,16 +6,14 @@ so a run setting enters it the same way the run's parser and chunker apply it.
 
 from __future__ import annotations
 
-from hashlib import sha256
-from pathlib import Path
+from collections.abc import Callable
 
 from harborrag_core.ingestion import ProcessingProfile
 from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_engine.ingestion.chunking.config import cap_chunking_config, pin_chunking_overlap
-from harborrag_runtime.config.chunking import chunking_settings_from
+from harborrag_runtime.config.chunking import ChunkingSettings, chunking_settings_from
 from harborrag_runtime.config.errors import ParserConfigurationError
-from harborrag_runtime.config.parsers import load_parser_catalog
 from harborrag_runtime.config.settings import RuntimeSettings
 
 from .chunking_profile import chunk_strategy_fingerprint
@@ -25,7 +23,7 @@ GRAPH_PROJECTION_VERSION = "graph-v5-unique-visible-edges"
 """Source assertions and metadata observations have independent document supports. Legacy
 scope-owned assertions are rejected on reads until rebuilt and retired.
 """
-VECTOR_PROJECTION_SCHEMA = "vector-v2"
+VECTOR_PROJECTION_SCHEMA = "vector-v4"
 
 
 def build_processing_profile(
@@ -33,6 +31,7 @@ def build_processing_profile(
     *,
     chunking_config: ChunkingConfig | None = None,
     chunking_strategies: tuple[ChunkStrategy, ...] = (),
+    chunking_settings: ChunkingSettings | None = None,
     run_settings: RunSettings | None = None,
 ) -> ProcessingProfile:
     """Build the deterministic processing identity shared by clients and workers.
@@ -42,26 +41,29 @@ def build_processing_profile(
         chunking_config: Profiles that replace those of ``chunking.yaml``. The
             refiner choice always comes from the file or its defaults.
         chunking_strategies: Extra chunking strategies of this deployment.
+        chunking_settings: Chunking settings a process captured at start. When given,
+            the file is not read again, so the identity matches the chunker the process
+            runs with. Without it, the file is read now.
         run_settings: Per-run overrides. They change the identity only when
-            they change the effective parser, its OCR or the chunking limits and
-            overlap, the same way the run's parser and chunker apply them.
+            they change the chunking limits and overlap, the same way the
+            run's chunker applies them.
 
     Returns:
         The identity every stage of the run compares against stored work.
 
     Raises:
-        ParserConfigurationError: The parser catalog file is missing or
-            unreadable, or is invalid when a run overrides OCR.
+        ParserConfigurationError: The parser catalog file is missing, unreadable or invalid.
     """
-    chunking = chunking_settings_from(settings)
+    chunking = chunking_settings or chunking_settings_from(settings)
     chunk_config = chunking_config or chunking.config
-    parser_profile = _parser_catalog_digest(settings.parser_config_path)
+    parser_profile = settings.parser_catalog.parser_profile
+    if parser_profile is None:
+        raise ParserConfigurationError("The parser catalog has no source identity")
     if run_settings is not None:
         if run_settings.chunk_max_tokens is not None:
             chunk_config = cap_chunking_config(chunk_config, run_settings.chunk_max_tokens)
         if run_settings.chunk_overlap_tokens is not None:
             chunk_config = pin_chunking_overlap(chunk_config, run_settings.chunk_overlap_tokens)
-        parser_profile = _run_parser_profile(parser_profile, settings, run_settings)
     return ProcessingProfile(
         parser_profile=parser_profile,
         normalizer_version=CANONICAL_NORMALIZER_VERSION,
@@ -77,28 +79,24 @@ def build_processing_profile(
     )
 
 
-def _run_parser_profile(base: str, settings: RuntimeSettings, run_settings: RunSettings) -> str:
-    """Append the run's switch for reading images to ``base`` when it changes parsing."""
-    if run_settings.ocr_enabled is None:
-        return base
-    catalog = load_parser_catalog(settings.parser_config_path)
-    if run_settings.ocr_enabled == catalog.reads_images():
-        return base
-    return f"{base}+ocr-{'on' if run_settings.ocr_enabled else 'off'}"
+def expected_processing_for(
+    settings: RuntimeSettings,
+    *,
+    chunking_settings: ChunkingSettings,
+    chunking_strategies: tuple[ChunkStrategy, ...] = (),
+) -> Callable[[RunSettings | None], ProcessingProfile]:
+    """Return the processing identity a worker started with ``chunking_settings`` expects.
 
+    The chunking settings are the ones the process captured at start, so editing the file
+    afterwards does not change what this worker accepts.
+    """
 
-def configuration_file_digest(prefix: str, path: Path) -> str:
-    """Return ``prefix`` plus a short digest of the file's bytes."""
-    digest = sha256(path.read_bytes()).hexdigest()[:16]
-    return f"{prefix}-{digest}"
+    def expected(run_settings: RunSettings | None) -> ProcessingProfile:
+        return build_processing_profile(
+            settings,
+            chunking_settings=chunking_settings,
+            chunking_strategies=chunking_strategies,
+            run_settings=run_settings,
+        )
 
-
-def _parser_catalog_digest(path: Path) -> str:
-    """Digest the parser catalog, reporting a missing file as a configuration error."""
-    try:
-        return configuration_file_digest("parser", path)
-    except OSError as error:
-        reason = error.strerror or type(error).__name__
-        raise ParserConfigurationError(
-            f"Parser configuration file cannot be read: {path} ({reason})"
-        ) from error
+    return expected

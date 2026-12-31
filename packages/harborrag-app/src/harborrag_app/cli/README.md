@@ -70,6 +70,7 @@ One module per command group in `commands/`:
 | `harborrag source-types` | `list` | `commands/source_types.py` |
 | `harborrag connections` | `list`, `get`, `create`, `update`, `delete`, `test` | `commands/connections.py` |
 | `harborrag ingestions` | `start`, `list`, `get`, `pause`, `resume`, `cancel`, `retry-failures` | `commands/ingestions.py` |
+| `harborrag schedules` | `list`, `get`, `create`, `update`, `pause`, `resume`, `trigger`, `delete` | `commands/schedules.py` |
 | `harborrag failures` | `list`, `retry` | `commands/failures.py` |
 | `harborrag settings` | `schema`, `get`, `set`, `import`, `export` | `commands/settings.py` |
 | `harborrag chat` | none | `commands/chat.py` |
@@ -146,8 +147,8 @@ The loading is in `environment.py`:
   exactly as in `scripts/deployment/dev.sh`.
 - `env/.env.api` and `env/.env.database` are not loaded wholesale: they point services at
   in-cluster hostnames and at the API's own control-plane DSN, which a host CLI cannot
-  reach. From the checkout's `env/.env.database`, the CLI reads only the MinIO root pair
-  (the host reaches the same MinIO on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
+  reach. From the checkout's `env/.env.database`, the CLI reads only the RustFS root pair
+  (the host reaches the same RustFS on `localhost`), `HARBORRAG_LOCAL_SOURCE_ROOT`, and an
   uncommented `HARBORRAG_CONTROL_DB_URL` line, with the
   `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
   `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
@@ -168,24 +169,20 @@ scripts/deployment/dev.sh up --build
 
 ## Diagnose a control-plane schema error
 
-A command that calls an operation refuses to start when the control-plane database is
-not usable, and exits 6:
+A command that calls an operation stops when the control-plane database cannot be reached
+or migrated, and exits 1:
 
 ```text
-error 503 dependency_unavailable: Control plane is not ready. Refusing to run against a database whose schema may be stale; run 'harborrag doctor' for diagnostics. (set HARBORRAG_LOG_LEVEL=DEBUG for details) (trace 1a2b3c4d…)
+error 500 internal_error: control-plane migrations failed; inspect the startup logs (trace 1a2b3c4d…)
 ```
 
-`harborrag doctor` stays available precisely when the control plane is degraded. The
-message leaves out the underlying database error; run with `HARBORRAG_LOG_LEVEL=DEBUG`,
-or run `harborrag doctor`, to see which migration failed. The check is
-`control_plane_failure()` in `invoke.py`.
-
-When the migrations themselves fail, composition stops with
-`control-plane migrations failed; inspect the startup logs` and logs an `ERROR` line from
-`harborrag.runtime.composition` whose message reads:
+`harborrag doctor` still runs then. The message leaves out the underlying database error,
+and the CLI does not print its logs by default. Run the command again with
+`HARBORRAG_LOG_LEVEL=INFO` to see the `ERROR` line from `harborrag.runtime.composition`,
+whose message reads:
 
 ```text
-control_plane.migration_failed database_kind=... error_type=... hint=...
+control_plane.migration_failed error_type=... database_kind=... hint=...
 ```
 
 A `hint=` saying the schema exists but is not stamped means the schema was created
@@ -210,7 +207,8 @@ control database.
 
 Logs go to stderr at `WARNING` by default. While an operation runs, `invoke.py` holds
 the CLI's log records back, prints them after a success and drops them after a failure,
-so a failure's stderr is its error report alone, as over HTTP. Set
+so a failure's stderr is its error report alone, as over HTTP. `acl canary-reset` prints
+them after a failure too, because they give key IDs its error report leaves out. Set
 `HARBORRAG_LOG_LEVEL=INFO` or `DEBUG` to turn the hold off; `DEBUG` also prints the
 cause and traceback of a failure as it happens. Disable color with either form:
 
@@ -240,11 +238,11 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_QDRANT_URL` | `http://localhost:6333` | Vector retrieval |
 | `HARBORRAG_FALKORDB_HOST` | `localhost` | Graph expansion |
 | `HARBORRAG_FALKORDB_PORT` | `6379` | Graph expansion |
-| `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` | `http://localhost:9000` | S3 or MinIO object store holding canonical chunk content |
+| `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` | `http://localhost:9000` | S3-compatible object store holding canonical chunk content |
 | `HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID` | unset | Object-store credential |
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph projection name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; tenant graphs take their names from `HARBORRAG_STORAGE_NAMESPACE_PREFIX` |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
 From a checkout the CLI reads only the tenant line of `env/.env.api`, or of the file
@@ -253,9 +251,9 @@ a removed shared-tenant corpus setting is set in its environment; see
 [Run from a repository checkout](../../../../../docs/users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `chat` reads its passages from the same object store the worker wrote them to. The
-Compose worker uses `http://minio:9000` on the shared Docker network, while the CLI on
-the host defaults to `http://localhost:9000`: the same MinIO container through its
-published port. They diverge if you change `MINIO_API_PORT` or run the CLI against
+Compose worker uses `http://rustfs:9000` on the shared Docker network, while the CLI on
+the host defaults to `http://localhost:9000`: the same RustFS container through its
+published port. They diverge if you change `RUSTFS_API_PORT` or run the CLI against
 another deployment; then point `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` at the worker's
 store.
 

@@ -21,8 +21,6 @@ harborrag settings schema                                 # list the accepted ke
 | `retrieval.rerank` | boolean | tenant, project | `live` | `false` |
 | `capture.max_document_mb` | integer 1-100 | tenant, project, connection | `next_ingestion` | `20` |
 | `capture.file_types` | list of file types from the shared list | tenant, project, connection | `next_ingestion` | the shared list |
-| `capture.max_pdf_pages` | integer 1-2000 | tenant, project, connection | `next_ingestion` | `200` |
-| `parsing.ocr.enabled` | boolean | tenant, project, connection | `next_ingestion` | `true` |
 | `chunking.max_tokens` | integer 64-4096 | tenant, project, connection | `next_ingestion` | `1200` |
 | `chunking.overlap_tokens` | integer 0-512, below `chunking.max_tokens` | tenant, project, connection | `next_ingestion` | `null` |
 | `embedding.batch_size` | integer 1-256 | tenant, project | `next_ingestion` | `32` |
@@ -52,12 +50,8 @@ single value matches what runs use today; see
   only on Jira and Confluence) and never adds a type: `md`, `markdown`, `txt`, `pdf`,
   `docx`, `doc`, `epub`, `odt`, `pptx`, `csv`, `xlsx`, `png`, `jpg`, `jpeg`, `html` (dot
   and case optional). A list sharing no type with the connection's fails the run. As
-  with [File type filters](../connections.md#file-type-filters), a full sync removes
-  documents of dropped types; an incremental sync leaves them.
-- `capture.max_pdf_pages` replaces `max_pages` of the `parser: pdf` definition in
-  `config/ingestion/parsers.yaml`; a longer PDF is reported as failed.
-- `parsing.ocr.enabled: false` stops reading the text in images; each image becomes an
-  empty document. PDFs are always read.
+  with [File type filters](../connections.md#file-type-filters), documents of
+  dropped types are removed after two completed runs in a row.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -112,8 +106,6 @@ profile or step or is out of range (such as the shipped 12 document attempts).
 | `retrieval.top_k` | `tools.vector_search.defaults.top_k` in `config/mcp/server.yaml` (MCP); `HARBORRAG_CHAT_RETRIEVAL_TOP_K` (chat) |
 | `capture.max_document_mb` | each connection's `max_file_size_bytes` or `max_attachment_size_bytes`, 20 MiB when unset |
 | `capture.file_types` | each connection's `allowed_extensions` |
-| `capture.max_pdf_pages` | `max_pages` of the enabled `parser: pdf` definition in `config/ingestion/parsers.yaml` |
-| `parsing.ocr.enabled` | `enabled` in the `settings` of the `image` definition in `config/ingestion/parsers.yaml` |
 | `chunking.max_tokens` | `maximum_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `chunking.overlap_tokens` | `overlap_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `ingestion.concurrency` | `ingestion.document_concurrency` in `config/temporal.yaml` or `HARBORRAG_TEMPORAL_INGESTION_DOCUMENT_CONCURRENCY` |
@@ -141,11 +133,12 @@ set; see
   `top_k`); the rerank model orders them and chat keeps the first `top_k`.
 - Results carry `rerank_score` in `metadata` (not in chat citations). `relevance` stays
   the lane's similarity, which `HARBORRAG_CHAT_RETRIEVAL_MIN_RELEVANCE` and the MCP
-  `score_threshold` compare against. A rerank provider error fails the retrieval.
+  `score_threshold` compare against. A rerank provider error fails the retrieval: while
+  the provider is down, HTTP chat answers `503 dependency_unavailable`.
 - `PATCH` and `harborrag settings import` refuse `true` with `422 validation_error`
   (`field = "retrieval.rerank"`) unless the catalog names a rerank model.
-- The API reads the rerank model at startup: restart it after you set or remove
-  `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
+- The API reads the rerank model at startup: recreate its container after you set or
+  remove `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
   serves retrieval order and logs a warning per turn.
 
 ## What reprocesses on the next sync
@@ -156,16 +149,22 @@ chunked, including the parsing and chunking settings.
 > **Warning:** these changes make the next sync of each affected connection reprocess
 > **all** of its documents:
 >
-> - the first `parsing.*` or `chunking.*` override that changes how its documents are
->   parsed or chunked, and removing that override again;
-> - any edit to `config/ingestion/parsers.yaml`, for every connection, with or without
->   a `parsing.*` override. HarborRAG never edits the shipped `parsers.yaml` and
->   `chunking.yaml`, because their bytes are part of the identity.
+> - Changing effective chunking rules in `config/ingestion/chunking.yaml` or adding,
+>   changing or removing a `chunking.*` override that affects the result. The chunking
+>   fingerprint uses normalized settings and component versions. Comments, formatting
+>   and mapping order alone leave it unchanged.
+> - Changing any byte of `config/ingestion/parsers.yaml`, including comments. The new
+>   catalog takes effect on restart and applies to every connection.
 
 An override that matches what already applies changes nothing (for example
-`parsing.ocr.enabled: true` while images are already read, or `chunking.max_tokens` at or above
-every profile's `maximum_tokens`). `capture.*`, `embedding.*`, `ingestion.*`,
-`retrieval.*` and `schedules.*` keys never change the identity.
+`chunking.max_tokens` at or above every profile's `maximum_tokens`). `capture.*`,
+`embedding.*`, `ingestion.*`, `retrieval.*` and `schedules.*` keys never change the
+identity.
+
+The [parser catalog](parser-config.md) sets the page reader, page limit and image settings
+for every connection. Deploy the same file to the API and worker and restart both together.
+Different catalogs can cause API and scheduled runs to alternate between processing
+identities and reprocess the same documents repeatedly.
 
 ## Read and change settings over HTTP
 
@@ -224,25 +223,29 @@ projects:
 connections:
   "demo/docs-folder":
     chunking.max_tokens: 512
-    parsing.ocr.enabled: false
+    chunking.overlap_tokens: 64
 ```
 
 ## Import and export from the CLI
 
 `harborrag settings import settings.yaml` is a dry run; `--apply` writes the file as
 one revision, and `--prune` also removes stored overrides the file lacks, at any level.
-An invalid file exits `2`, names the file and key, and applies nothing; boot-only keys
-are reported and skipped. `harborrag settings export --level tenant --file settings.yaml`
-writes registry keys only (stdout without `--file`; every level without
-`--level`), skipping overrides of deleted projects or connections with a note on
-stderr. Both take global options such as `-o json` and `--tenant` (default:
-`HARBORRAG_TENANT_ID`, else the profile's tenant, else the tenant in `env/.env.api`,
-else `DEFAULT`). Imports are logged under the operator's `user@host`.
-`import --apply` into a tenant with no data asks before creating it; without a
-terminal it exits 2 unless you pass `--yes`. From a repository checkout,
-`settings import --apply` and `settings export --file` refuse the local SQLite control
-database until `HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; see
-[Run from a repository checkout](../cli-reference/README.md#run-from-a-repository-checkout).
+An invalid file exits `2`, names the file and key, and applies nothing. Imports report
+and skip boot-only keys and the four [retired parser settings](../upgrading/2.0.1.md#parser-settings).
+Retired rows stay in storage but are excluded from active settings, drift checks and
+exports. Pruning leaves these rows and their revision history intact.
+
+`harborrag settings export --level tenant --file settings.yaml` writes registry keys
+only (stdout without `--file`; every level without `--level`), skipping overrides of
+deleted projects or connections with a note on stderr. Both take global options such as
+`-o json` and `--tenant` (default: `HARBORRAG_TENANT_ID`, else the profile's tenant,
+else the tenant in `env/.env.api`, else `DEFAULT`). Imports are logged under the
+operator's `user@host`. `import --apply` into a tenant with no data asks before creating
+it; without a terminal it exits 2 unless you pass `--yes`. From a repository checkout,
+`settings import --apply` refuses the local SQLite control database until
+`HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; `settings export` only reads,
+so it runs there too. See [Run from a repository
+checkout](../cli-reference/README.md#run-from-a-repository-checkout).
 
 ## Propagation and outages
 

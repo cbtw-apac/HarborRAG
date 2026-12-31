@@ -896,7 +896,8 @@ async def test_reset_refuses_clearly_when_the_corpus_admin_cannot_act() -> None:
     assert refused.value.tenant_id == TENANT_A
     assert str(refused.value) == (
         f"canary reset refused: no_acting_admin, tenant {TENANT_A}: the corpus admin needs an"
-        " admin grant on the whole tenant; add it back to its corpus admin group, then reset"
+        " admin grant on the whole tenant; as a current admin of the tenant, create the corpus"
+        " admin user if it is missing and add it to a group that holds that grant, then reset"
         " again"
     )
     assert world.sink.calls == ["sources", "sources"]

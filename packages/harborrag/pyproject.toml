@@ -1,6 +1,6 @@
 [project]
 name = "harborrag"
-version = "2.0.0"
+version = "2.0.1"
 description = "Meta-package public facade for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
@@ -19,9 +19,9 @@ dependencies = [
     # yield a usable command. ``harborrag-mcp-server`` does not belong here -- it
     # carries fastmcp and jsonschema, which no base install should pull in, and the
     # ``mcp`` extra already reaches it.
-    "harborrag-app==2.0.0",
-    "harborrag-core==2.0.0",
-    "harborrag-runtime==2.0.0",
+    "harborrag-app==2.0.1",
+    "harborrag-core==2.0.1",
+    "harborrag-runtime==2.0.1",
 ]
 
 [project.urls]
@@ -31,26 +31,26 @@ Issues = "https://github.com/cbtw-apac/HarborRAG/issues"
 
 [project.optional-dependencies]
 local = [
-    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,llm,parsers,qdrant,s3,tables]==2.0.0",
+    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,llm,parsers,qdrant,s3,tables]==2.0.1",
 ]
-chat = ["harborrag-adapters[llm]==2.0.0"]
-cli = ["harborrag-app==2.0.0"]
+chat = ["harborrag-adapters[llm]==2.0.1"]
+cli = ["harborrag-app==2.0.1"]
 server = [
-    "harborrag-app[api]==2.0.0",
-    "harborrag-runtime[reader]==2.0.0",
+    "harborrag-app[api]==2.0.1",
+    "harborrag-runtime[reader]==2.0.1",
 ]
-temporal = ["harborrag-runtime[temporal]==2.0.0"]
-mcp = ["harborrag-mcp-server[reader]==2.0.0"]
-qdrant = ["harborrag-adapters[qdrant]==2.0.0"]
-falkordb = ["harborrag-adapters[falkordb]==2.0.0"]
-postgres = ["harborrag-adapters[control-plane,postgres]==2.0.0"]
-s3 = ["harborrag-adapters[s3]==2.0.0"]
-redis = ["harborrag-adapters[redis]==2.0.0"]
+temporal = ["harborrag-runtime[temporal]==2.0.1"]
+mcp = ["harborrag-mcp-server[reader]==2.0.1"]
+qdrant = ["harborrag-adapters[qdrant]==2.0.1"]
+falkordb = ["harborrag-adapters[falkordb]==2.0.1"]
+postgres = ["harborrag-adapters[control-plane,postgres]==2.0.1"]
+s3 = ["harborrag-adapters[s3]==2.0.1"]
+redis = ["harborrag-adapters[redis]==2.0.1"]
 all = [
-    "harborrag-adapters[parsers]==2.0.0",
-    "harborrag-app[api]==2.0.0",
-    "harborrag-mcp-server[mcp]==2.0.0",
-    "harborrag-runtime[production,temporal]==2.0.0",
+    "harborrag-adapters[parsers]==2.0.1",
+    "harborrag-app[api]==2.0.1",
+    "harborrag-mcp-server[mcp]==2.0.1",
+    "harborrag-runtime[production,temporal]==2.0.1",
 ]
 
 [build-system]

@@ -7,7 +7,7 @@ Split out of ``service.py`` so the service keeps only the turn's control flow
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -16,9 +16,10 @@ from harborrag_core.models.chat import HarborChatRequest
 from harborrag_core.ports.config_store import ConfigProvider
 from harborrag_core.ports.conversation import ConversationHistoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_engine.chat.scope import RetrievalScope
+from harborrag_engine.chat.scope import SOURCE_SCOPE_FILTER, RetrievalScope
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
+from harborrag_runtime.memory.messages import AnswerReader
 from harborrag_runtime.sdk import HarborRAG
 
 from ..memory.context import empty_memory_context, recent_memory_context
@@ -67,6 +68,15 @@ class PreparedTurn:
     request: HarborChatRequest
     results: tuple[RetrievalResult, ...]
     context: MemoryContext
+    allowed_source_scopes: frozenset[str] | None = None
+
+
+def _allowed_source_scopes(filters: Mapping[str, object]) -> frozenset[str] | None:
+    """Return the source scopes the turn is narrowed to, or None for the caller's whole scope."""
+    value = filters.get(SOURCE_SCOPE_FILTER)
+    if isinstance(value, str):
+        return frozenset((value,))
+    return frozenset(value) if isinstance(value, list) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,12 +86,12 @@ class TurnScope:
     Attributes:
         retrieval: The caller's scope narrowed to the turn's projects and connections,
             which retrieval searches.
-        fingerprint: ``caller_scope_fingerprint`` of the caller. The turn's answer is
-            stored under it, and only stored answers made under it reach the prompt.
+        reader: The caller as a reader of stored answers. The turn's answer is stored under
+            its fingerprint, and no answer withheld from it reaches a prompt.
     """
 
     retrieval: RetrievalScope
-    fingerprint: str
+    reader: AnswerReader
 
 
 async def prepare_turn(
@@ -95,9 +105,9 @@ async def prepare_turn(
     """Load the last three exchanges, search the raw query, and build the request.
 
     Context is loaded before the current question is persisted, so the prompt
-    contains that question once; a one-off question has none. An answer in those
-    exchanges made under another fingerprint than ``scope.fingerprint`` stays out of the
-    prompt, while its question goes in. Retrieval reads only ``scope.retrieval.access``,
+    contains that question once; a one-off question has none. An exchange whose answer is
+    withheld from ``scope.reader`` stays out of the prompt, its question included.
+    Retrieval reads only ``scope.retrieval.access``,
     within ``scope.retrieval.filters``, at the ``retrieval.top_k`` and
     ``retrieval.rerank`` of the identity's project. It searches passages flat: chat never
     observes the graph or adds graph guidance, whatever ``chat_retrieval_graph_search``
@@ -117,12 +127,11 @@ async def prepare_turn(
         The model request, the passages it holds, and the replayed history.
     """
     context = (
-        await recent_memory_context(
-            resources.memory, identity, query, reader_fingerprint=scope.fingerprint
-        )
+        await recent_memory_context(resources.memory, identity, query, reader=scope.reader)
         if identity.session_id is not None
         else empty_memory_context(query)
     )
+    allowed = _allowed_source_scopes(scope.retrieval.filters)
     response = await search_documents(
         resources.runtime(),
         context,
@@ -134,6 +143,14 @@ async def prepare_turn(
         response.results,
         minimum=resources.settings.chat_retrieval_min_relevance,
     )
+    if allowed is not None:
+        # Require positive scope membership before numbering or rendering any hit.
+        results = tuple(
+            result
+            for result in results
+            if isinstance(scope_id := result.metadata.get(SOURCE_SCOPE_FILTER), str)
+            and scope_id in allowed
+        )
     evidence = (
         ChatEvidence.prepare(
             replace(response, results=results),
@@ -156,4 +173,6 @@ async def prepare_turn(
         trace_id=options.trace_id,
         key_id=options.key_id,
     )
-    return PreparedTurn(request, evidence.passages if evidence is not None else results, context)
+    return PreparedTurn(
+        request, evidence.passages if evidence is not None else results, context, allowed
+    )

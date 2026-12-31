@@ -219,5 +219,5 @@ jobs:
     if: needs.determine-package.outputs.package == 'harborrag'
     uses: ./.github/workflows/docs-dispatch.yml
     secrets:
-      DOCS_DISPATCH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+      DOCS_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.DOCS_DISPATCH_APP_PRIVATE_KEY }}
       DEV_TEAMS_WEBHOOK_URL: ${{ secrets.DEV_TEAMS_WEBHOOK_URL }}

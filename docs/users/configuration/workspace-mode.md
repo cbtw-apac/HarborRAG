@@ -77,10 +77,11 @@ profile (in `~/.config/harborrag/config.yaml`) is chosen only by `--profile` or
 ### CLI
 
 Pass `--tenant` to every command of a workflow; it is the only tenant scope of a CLI
-command. Connections are stored per tenant and project, so the same name in two tenants is
-two separate connections. Connections imported from `config/sources/connectors.yaml` exist
-only in the import tenant, under project `default`: starting `default/harborrag-workspace`
-with `--tenant tenant-1` answers `422 reference_not_found`.
+command. Connections are stored per tenant and project. Project IDs are unique across
+tenants: one that another tenant uses answers `409 already_exists`, so give each tenant its
+own. Connections imported from `config/sources/connectors.yaml` exist only in the import
+tenant: starting `default/harborrag-workspace` with `--tenant tenant-1` answers
+`422 reference_not_found`.
 
 To ingest for another tenant, create its own project and connection. From a repository
 checkout these writes refuse the local SQLite control database until
@@ -91,9 +92,9 @@ The first write into an empty tenant asks before it creates the tenant; answer `
 [Manage projects and connections](../cli-reference/README.md#manage-projects-and-connections).
 
 ```bash
-harborrag projects create demo --project-name Demo --tenant tenant-1
-harborrag connections create demo/handbook -f handbook.yaml --tenant tenant-1
-harborrag ingestions start demo/handbook --wait --tenant tenant-1
+harborrag projects create tenant-1-demo --project-name Demo --tenant tenant-1
+harborrag connections create tenant-1-demo/handbook -f handbook.yaml --tenant tenant-1
+harborrag ingestions start tenant-1-demo/handbook --wait --tenant tenant-1
 harborrag chat "Summarize the deployment requirements." --tenant tenant-1 -o json
 ```
 
@@ -115,7 +116,13 @@ form as the CLI's connection ref:
 ```python
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext, AccessScope
-from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
+from harborrag_runtime.sdk import (
+    ExecutionMode,
+    HarborRAG,
+    HarborRAGConfig,
+    IngestionRequest,
+    RetrievalRequest,
+)
 
 tenant = TenantId("tenant-1")
 access = AccessContext(
@@ -123,8 +130,11 @@ access = AccessContext(
 )
 
 async def index_and_search() -> None:
-    async with HarborRAG(HarborRAGConfig()) as harbor:
-        await harbor.ingestion.run(IngestionRequest(access=access, connector_name="demo/handbook"))
+    config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
+    async with HarborRAG(config) as harbor:
+        await harbor.ingestion.run(
+            IngestionRequest(access=access, connector_name="tenant-1-demo/handbook")
+        )
         response = await harbor.retrieval.search(
             RetrievalRequest(access=access, query="deployment requirements", top_k=5)
         )
@@ -179,7 +189,8 @@ sources the key's grants cover. Chat sessions and `Idempotency-Key`
 replay belong to the caller, not the key, so a person's other keys reach the same
 sessions. A key moved from an earlier release keeps its old owner, such as `user-alex`,
 so it still reaches the sessions it started. Reading a session's messages redacts each
-answer made under other access than the key has in the tenant now.
+answer made under other access than the key has in the tenant now, and each one that cites
+a document the key can no longer read.
 
 Order of failure: a missing, invalid, expired or revoked key returns `401`; an invalid
 tenant shape returns `422`; a target outside the grants returns `404`, hiding whether it
@@ -318,7 +329,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `400 tenant_required` | The key's grants span every tenant; send `X-Tenant-Id` or `?tenant_id=`. |
 | API returns `401` | Check that the `Authorization: Bearer <key>` header is present and the key is neither expired nor revoked. `harborrag auth keys list` shows its state. |
 | API returns `403 forbidden` | The key's role is too low for the route; a grant with a higher role is needed. |
-| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, or they were stored before 2.1.0. Ask again to get an answer under the key's current access; see [Redacted answers](../chat/memory.md#redacted-answers). |
+| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, a document they cite was removed, or they were stored before 2.1.0. Ask again to get an answer from what the key may read now; see [Redacted answers](../chat/memory.md#redacted-answers). |
 | API returns `404` for a known item | The item is outside the key's grants, or in another tenant; check the key's tenant and grants with `GET /v1/me`. |
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |

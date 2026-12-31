@@ -182,6 +182,25 @@ async def test_a_refresh_that_times_out_keeps_the_last_snapshot(
 
 
 @pytest.mark.asyncio
+async def test_a_service_that_reads_no_freshness_exports_nothing(
+    app_log: pytest.LogCaptureFixture,
+) -> None:
+    """An app service of the user's own may not read the sources, which is not a failure.
+
+    Kills the mutants: the refresh time exported although nothing was read; and a warning
+    logged every minute.
+    """
+    metrics = ApiMetrics(version="test")
+
+    await api_app._refresh_source_freshness_once(MockAppService(), metrics)
+
+    exposition = metrics.render().decode()
+    for name in (*_SOURCE_GAUGES, SOURCE_STATE_REFRESH_METRIC):
+        assert _samples(exposition, name) == []
+    assert app_log.records == []
+
+
+@pytest.mark.asyncio
 async def test_a_refresh_cut_short_by_the_cap_logs_both_counts(
     app_log: pytest.LogCaptureFixture,
 ) -> None:

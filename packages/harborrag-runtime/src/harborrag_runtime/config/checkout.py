@@ -22,12 +22,12 @@ OWNER_PASSWORD = "POSTGRES_PASSWORD"  # noqa: S105 - a variable name, not a valu
 CONTROL_DB_URL = "HARBORRAG_CONTROL_DB_URL"
 SECRETS_ENCRYPTION_KEY = "HARBORRAG_SECRETS_ENCRYPTION_KEY"  # noqa: S105 - a variable name
 LOCAL_SOURCE_ROOT = "HARBORRAG_LOCAL_SOURCE_ROOT"
+STACK_LOCAL_SOURCE_ROOT = "/data/sources"
+"""The local source root the Compose files set for the API and the workers."""
 TENANT_ID = "HARBORRAG_TENANT_ID"
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"
 LOCAL_SOURCE_PATH = "LOCAL_SOURCE_PATH"
-DEFAULT_LOCAL_SOURCE_PATH = "docs"
-"""The host folder ``scripts/deployment/dev.sh`` mounts when nothing names one."""
 
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 """The ``${NAME}`` and ``${NAME:-default}`` references the env-example files use."""
@@ -60,7 +60,7 @@ def read_compose_env_file(path: Path) -> dict[str, str]:
 
 
 def checkout_object_store_credentials(path: Path) -> dict[str, str]:
-    """Map the MinIO root pair of ``path`` to the object-store settings a host CLI reads.
+    """Map the RustFS root pair of ``path`` to the object-store settings a host CLI reads.
 
     Nothing else in ``env/.env.database`` is mapped, Postgres passwords above all. The
     control database comes from that file only through an explicit
@@ -70,7 +70,7 @@ def checkout_object_store_credentials(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     values = read_compose_env_file(path)
-    user, password = values.get("MINIO_ROOT_USER"), values.get("MINIO_ROOT_PASSWORD")
+    user, password = values.get("RUSTFS_ROOT_USER"), values.get("RUSTFS_ROOT_PASSWORD")
     if not user or not password:
         return {}
     return {
@@ -215,13 +215,13 @@ def checkout_local_source_root(path: Path) -> str | None:
     return root or None
 
 
-def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
+def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path | None:
     """Return the host folder ``scripts/deployment/dev.sh`` mounts for local sources.
 
     It is read as dev.sh reads it: the last ``LOCAL_SOURCE_PATH`` line of the connector
     env file, which ``CONNECTOR_ENV_FILE`` in ``environ`` may name instead of
-    ``env/.env.connector``. A missing file or a blank value gives ``docs``. A relative
-    path, without a leading ``./``, is anchored at ``root``. An exported
+    ``env/.env.connector``. dev.sh mounts no folder when the value is blank or the file is
+    missing. A relative path, without a leading ``./``, is anchored at ``root``. An exported
     ``LOCAL_SOURCE_PATH`` is ignored, as dev.sh ignores it.
 
     Args:
@@ -229,15 +229,18 @@ def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
         environ: Process environment, read only for ``CONNECTOR_ENV_FILE``.
 
     Returns:
-        The folder, whether it exists or not.
+        The folder, whether it exists or not, or None when nothing names one.
 
     Raises:
-        ValueError: The connector env file cannot be parsed.
+        ValueError: The connector env file cannot be parsed, or the one that
+            ``CONNECTOR_ENV_FILE`` names is missing.
     """
     configured = environ.get(CONNECTOR_ENV_OVERRIDE, "").strip()
     env_file = root / (configured or CONNECTOR_ENV_FILE)
-    values = read_compose_env_file(env_file) if env_file.is_file() else {}
-    folder = values.get(LOCAL_SOURCE_PATH, "").strip() or DEFAULT_LOCAL_SOURCE_PATH
+    values = read_compose_env_file(env_file) if configured or env_file.is_file() else {}
+    folder = values.get(LOCAL_SOURCE_PATH, "").strip()
+    if not folder:
+        return None
     return Path(folder) if Path(folder).is_absolute() else root / folder.removeprefix("./")
 
 

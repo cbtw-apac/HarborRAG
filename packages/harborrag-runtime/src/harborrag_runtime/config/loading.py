@@ -1,3 +1,5 @@
+"""Shared YAML decoding and validation for runtime configuration files."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -70,6 +72,29 @@ def read_yaml_file(
     Raises:
         ConfigurationError: If the path is not a file or YAML cannot be decoded.
     """
+    source_path, value, _ = read_yaml_with_source(path, label=label, error_type=error_type)
+    return source_path, value
+
+
+def read_yaml_with_source(
+    path: str | Path,
+    *,
+    label: str,
+    error_type: ConfigurationErrorType = ConfigurationError,
+) -> tuple[Path, object, bytes]:
+    """Read and decode YAML while retaining the exact bytes for configuration identity.
+
+    Args:
+        path: Configuration file to resolve and read.
+        label: Configuration name for error messages.
+        error_type: Exception type for file and decoding errors.
+
+    Returns:
+        Resolved path, decoded YAML and the original file bytes.
+
+    Raises:
+        ConfigurationError: The file is missing, unreadable or invalid.
+    """
     source_path = Path(path).expanduser().resolve()
     if not source_path.is_file():
         # An absolute container path (e.g. `/app/config/ingestion/parsers.yaml`) that is
@@ -90,15 +115,16 @@ def read_yaml_file(
         raise error_type(f"{label} file does not exist: {source_path}{hint}")
 
     try:
+        source = source_path.read_bytes()
         # _UniqueKeyLoader derives from yaml.SafeLoader and only overrides the
         # mapping constructor, so no arbitrary object construction is possible.
         value = yaml.load(  # noqa: S506  # nosemgrep: coderabbit.deserialization.python-yaml-unsafe-load
-            source_path.read_text(encoding="utf-8"),
+            source.decode("utf-8"),
             Loader=_UniqueKeyLoader,
         )
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise error_type(f"Could not read {label} {source_path}: {exc}") from exc
-    return source_path, value
+    return source_path, value, source
 
 
 def require_string_mapping(

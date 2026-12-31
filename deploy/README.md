@@ -23,9 +23,10 @@ which environment file, and what a production deployment still needs are in
 
 ## Add a local Grafana dashboard
 
-Put exported dashboard JSON in `deploy/grafana/dashboards/`. The monitoring Compose file
-mounts the directory read-only at `/var/lib/grafana/dashboards`. Grafana loads the files
-into the **HarborRAG** folder using `grafana/provisioning/dashboards/dashboards.yml`.
+Put exported dashboard JSON in the `online/`, `offline/` or `shared/` subfolder of
+`deploy/grafana/dashboards/`. The monitoring Compose file mounts the directory read-only at
+`/var/lib/grafana/dashboards`. Grafana loads each subfolder into the folder of the same name,
+**Online**, **Offline** or **Shared**, using `grafana/provisioning/dashboards/dashboards.yml`.
 See [Run the monitoring stack](../docs/developers/deployment/README.md#run-the-monitoring-stack).
 
 ## Run the API as exactly one process

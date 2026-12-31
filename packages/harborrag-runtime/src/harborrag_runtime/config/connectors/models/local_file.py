@@ -17,7 +17,7 @@ LOCAL_SOURCE_ROOT_VARIABLE = "HARBORRAG_LOCAL_SOURCE_ROOT"
 
 
 def local_source_root(environ: Mapping[str, str] | None = None) -> Path | None:
-    """The directory local connections must stay inside, when the install sets one.
+    """Return the directory local connections must stay inside, if configured.
 
     Read only from ``HARBORRAG_LOCAL_SOURCE_ROOT``; ``LOCAL_SOURCE_PATH`` names a
     host or connectors.yaml path and never sets the root.
@@ -38,6 +38,33 @@ def local_source_issues(config: Mapping[str, Any]) -> list[FieldIssue]:
     if not path.resolve().is_relative_to(root):
         return [FieldIssue("config.source_path", f"must be inside {root}")]
     return []
+
+
+def check_local_source_mount(source_path: object) -> None:
+    """Reject an empty replacement mount before a scan can retire earlier documents.
+
+    Check only the root itself. Empty subfolders are valid, and saving a connection
+    does not require access to the worker's file system. Any other ``OSError``, such as
+    a network share that drops for a moment, passes through so the run can retry it.
+
+    Raises:
+        ValueError: The deployment requires a populated root and it is empty, missing,
+            not a directory or not permitted.
+
+    """
+    if os.environ.get("HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT") != "true":
+        return
+    root = local_source_root()
+    if root is None or not isinstance(source_path, (str, Path)):
+        return
+    if Path(source_path).expanduser().resolve() != root:
+        return
+    try:
+        with os.scandir(root) as entries:
+            if next(entries, None) is None:
+                raise ValueError("local source root is empty")
+    except (FileNotFoundError, NotADirectoryError, PermissionError) as error:
+        raise ValueError("local source root is unavailable") from error
 
 
 def local_source_api_issues(config: Mapping[str, Any]) -> list[FieldIssue]:

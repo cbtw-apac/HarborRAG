@@ -27,6 +27,7 @@ from harborrag_app.operations.schemas.chat import (
 )
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborNotFoundError, ModeUnavailableError
+from harborrag_core.models.errors import HarborEmbedAuthenticationError
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.grants import CallerKind, GrantRole, ResourceRef
 from harborrag_runtime.application.chat.completion_request import (
@@ -322,6 +323,24 @@ def test_cli_chat_outside_dev_without_the_access_login_names_the_setting(
     message = json.loads(err)["error"]["message"]
     assert "HARBORRAG_ACCESS_DB_URL" in message
     assert INTERNAL_MESSAGE not in message
+
+
+def test_a_model_that_refuses_the_key_prints_its_own_error(
+    fake: FakeOperations, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The operator reads why the model failed, which HTTP hides from its callers.
+
+    Mutant killed: ``_reported`` passing a model error to ``error_body``, which prints the
+    opaque internal error.
+    """
+    fake.errors["create_chat_completion"] = HarborEmbedAuthenticationError(
+        "AuthenticationError: provider request failed with status 401"
+    )
+
+    code, _, err = _run(capsys, "hello", "-o", "json")
+
+    assert code == 1
+    assert "failed with status 401" in json.loads(err)["error"]["message"]
 
 
 @pytest.mark.acl

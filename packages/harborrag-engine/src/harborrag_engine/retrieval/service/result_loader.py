@@ -6,15 +6,14 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
-from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
-from harborrag_core.models.errors import HarborEmbedError
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
 from harborrag_core.security.citation_links import safe_citation_locator
 
 from .contracts import RetrievalPolicy
+from .errors import model_outage_as_unavailable
 from .payload import optional_text, section_path
 from .validation import required_text, required_text_values
 
@@ -36,11 +35,18 @@ class EvidenceResultLoader:
         embed_client: AsyncHarborEmbedClientProtocol,
         policy: RetrievalPolicy,
     ) -> None:
+        """Bind query embeddings to the index dimensions in the retrieval policy."""
         self._embed = embed_client
         self._policy = policy
 
     async def dense_vector(self, query: str) -> tuple[float, ...]:
         """Embed ``query`` as a non-cacheable query vector.
+
+        Args:
+            query: The question to search for.
+
+        Returns:
+            The vector, with the policy's number of dimensions.
 
         Raises:
             HarborUnavailableError: The embedding model is down, slow or rate limited, so a
@@ -55,12 +61,8 @@ class EvidenceResultLoader:
             cacheable=False,
             sensitive=True,
         )
-        try:
+        with model_outage_as_unavailable("embedding"):
             response = await self._embed.aembed(request=request)
-        except HarborEmbedError as error:
-            if not error.retryable:
-                raise
-            raise HarborUnavailableError("the embedding model is unavailable") from error
         value = response.embeddings[0].value
         if not isinstance(value, tuple):
             raise ValueError("retrieval requires a float query embedding")
@@ -92,8 +94,11 @@ class EvidenceResultLoader:
                 failures += 1
                 logger.warning(
                     "Skipping malformed or unreadable retrieval candidate",
-                    extra={"request_id": request_id, "candidate_id": str(candidate.id)},
-                    exc_info=(type(result), result, result.__traceback__),
+                    extra={
+                        "request_id": request_id,
+                        "candidate_id": str(candidate.id),
+                        "error_code": type(result).__name__,
+                    },
                 )
                 continue
             if isinstance(result, BaseException):
@@ -126,6 +131,7 @@ class EvidenceResultLoader:
         metadata: dict[str, object] = {
             "document_id": required_text(payload, "document_id"),
             "document_version_id": required_text(payload, "document_version_id"),
+            "document_kind": optional_text(payload, "document_kind"),
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),

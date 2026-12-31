@@ -181,12 +181,24 @@ class GraphPathSearchTool(BaseTool):
         output_schema=success_or_failure_schema(
             {
                 "type": "object",
-                "required": ["ok", "outcome", "paths", "diagnostics", "completion"],
+                "required": [
+                    "ok",
+                    "outcome",
+                    "paths",
+                    "diagnostics",
+                    "completion",
+                ],
                 "properties": {
                     "ok": {"const": True},
                     "outcome": {
                         "type": "string",
-                        "enum": ["matched", "no_path_within_bounds"],
+                        "enum": [
+                            "matched",
+                            "no_path_within_bounds",
+                            "start_node_not_found",
+                            "end_node_not_found",
+                            "both_nodes_not_found",
+                        ],
                     },
                     "paths": {
                         "type": "array",
@@ -248,9 +260,10 @@ class GraphPathSearchTool(BaseTool):
                 "graph_path_search", exc, narrow="max_depth, max_paths or relationship_types"
             )
         diagnostics = response.diagnostics
+        outcome = response.outcome or ("matched" if response.paths else "no_path_within_bounds")
         return {
             "ok": True,
-            "outcome": "matched" if response.paths else "no_path_within_bounds",
+            "outcome": outcome,
             "paths": [compact_path(item) for item in response.paths],
             "diagnostics": diagnostics,
             "completion": completion(diagnostics),

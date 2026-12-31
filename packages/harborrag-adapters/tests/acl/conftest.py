@@ -44,7 +44,11 @@ from harborrag_core.schemas.ids import (
     new_grant_id,
 )
 from harborrag_core.security.access_rules import DocumentFacts
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, TENANT_A
+from harborrag_core.security.canary_corpus import (
+    CANARY_CORPUS,
+    CANARY_ISSUED_AT,
+    CanaryCorpus,
+)
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_runtime.testing.acl_postgres import database_from_template, enable_login
@@ -157,13 +161,14 @@ class InMemoryWorld:
     """``PermissionWorld`` over ``InMemoryAccessStore``; a round trip is one method call.
 
     Args:
-        store: The in-memory store, built from the canary corpus.
-        raw_keys: The raw key of each key name.
+        corpus: The corpus to load, with keys issued at ``CANARY_ISSUED_AT``.
     """
 
-    def __init__(self, store: InMemoryAccessStore, raw_keys: Mapping[str, str]) -> None:
-        self._store = store
-        self._raw_keys = raw_keys
+    def __init__(self, corpus: CanaryCorpus) -> None:
+        self._corpus = corpus
+        self._store, self._raw_keys = InMemoryAccessStore.from_corpus(
+            corpus, issued_at=CANARY_ISSUED_AT
+        )
 
     @property
     def reader(self) -> PermissionReader:
@@ -220,13 +225,13 @@ class InMemoryWorld:
         self._store.add_project(tenant_id, project_id)
 
     async def grant_every_tenant(self, group_name: str) -> None:
-        """Seed a reader grant over every tenant for ``group_name``."""
-        group_id = self._store.group_id(group_name)
+        """Seed a reader grant over every tenant for ``group_name``, in its own tenant."""
+        tenant_id = TenantId(self._corpus.group(group_name).tenant_id)
         self._store.seed_grant(
             Grant(
                 new_grant_id(),
-                group_id,
-                ResourceRef(TenantId(TENANT_A), all_tenants=True),
+                self._store.group_id(group_name),
+                ResourceRef(tenant_id, all_tenants=True),
                 GrantRole.READER,
             )
         )
@@ -338,19 +343,26 @@ def world_backend(request: pytest.FixtureRequest, tmp_path: Path) -> WorldBacken
             raise ValueError(f"unknown world backend {other!r}")
 
 
+@pytest.fixture
+def world_corpus() -> CanaryCorpus:
+    """Return the corpus ``permission_world`` loads; a test parametrizes it to load another."""
+    return CANARY_CORPUS
+
+
 @pytest_asyncio.fixture
-async def permission_world(world_backend: WorldBackend | None) -> AsyncIterator[PermissionWorld]:
+async def permission_world(
+    world_backend: WorldBackend | None, world_corpus: CanaryCorpus
+) -> AsyncIterator[PermissionWorld]:
     """Yield the canary corpus behind the parametrized ``PermissionReader``."""
     if world_backend is None:
-        store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
-        yield InMemoryWorld(store, raw_keys)
+        yield InMemoryWorld(world_corpus)
         return
     owner = create_control_plane_engine(
         world_backend.owner_url.render_as_string(hide_password=False), poolclass=NullPool
     )
     try:
         world = await SqlCanaryWorld.seed(
-            owner, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+            owner, world_corpus, environment="dev", issued_at=CANARY_ISSUED_AT
         )
         world.open_reader(world_backend.reader_url.render_as_string(hide_password=False))
         try:

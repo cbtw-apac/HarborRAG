@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from pydantic import SecretStr
@@ -37,6 +37,7 @@ from .environment import (
     env_hint,
     models_check,
     packages_check,
+    removed_settings_check,
     settings_error_detail,
     source_root_check,
 )
@@ -54,6 +55,14 @@ _TEMPORAL_HINT = (
     "Durable mode needs the Temporal stack (scripts/deployment/dev.sh up in a checkout)."
 )
 
+_GUIDE = "see 'Remove rows in the wildcard tenant' in the 2.1.0 upgrade guide"
+_WILDCARD_HINT = "Run the guide's query to list the tables that hold such rows, then remove them."
+_UNREADABLE_HINT = (
+    "Look for 'fails validation' in the warnings doctor logs, unless HARBORRAG_LOG_LEVEL is "
+    "ERROR or higher: each gives a project or connection ID."
+)
+_HIDDEN_ROWS_HINT = "Check that the control database answers, then run doctor again."
+
 
 async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> DoctorReport:
     """Run every check and list the tenants that hold data.
@@ -64,9 +73,12 @@ async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> Doctor
 
     Returns:
         The checks in order: project and configuration, control plane, readiness, object
-        store.
+        store, tenants.
     """
     checks: list[Check] = [_project_check(), packages_check()]
+    removed = removed_settings_check()
+    if removed is not None:
+        checks.append(removed)
     settings = _settings(checks)
     if settings is None:
         return DoctorReport(tuple(checks))
@@ -79,9 +91,8 @@ async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> Doctor
     try:
         checks.extend(await _readiness_checks(settings, service))
         checks.extend(await asyncio.to_thread(_object_store_checks, settings))
-        tenants, tenant_check = await _tenants(service)
-        if tenant_check is not None:
-            checks.append(tenant_check)
+        tenants, tenant_checks = await _tenants(service)
+        checks.extend(tenant_checks)
         return DoctorReport(tuple(checks), diagnostics=_diagnostics(service), tenants=tenants)
     finally:
         if service is not None:
@@ -226,7 +237,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
     """Check that the configured object store is reachable.
 
     The runtime never touches the S3 endpoint for non-S3 providers, so probing it could only report
-    a false failure or a false pass. Not every S3-compatible store serves MinIO's health route, so
+    a false failure or a false pass. Not every S3-compatible store serves RustFS's health route, so
     the probe falls back to the port. A store that is reachable but where nothing could sign a
     request is never reported as verified. Failures report only the S3 error code, never the key,
     the secret or botocore's message.
@@ -241,7 +252,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
             Check("object store", "services", "skip", "no endpoint configured", required=False)
         )
         return checks
-    error = probes.http_ok(endpoint.rstrip("/") + "/minio/health/live")
+    error = probes.http_ok(endpoint.rstrip("/") + "/health/live")
     if error is not None:
         host, port = probes.host_port(endpoint, default_port=9000)
         error = probes.tcp_reachable(host, port)
@@ -279,7 +290,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
                     ),
                     hint=(
                         "Set HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID/SECRET_ACCESS_KEY "
-                        "(checkout: MINIO_ROOT_* in env/.env.database)"
+                        "(checkout: RUSTFS_ROOT_* in env/.env.database)"
                     ),
                 )
             )
@@ -399,12 +410,48 @@ def _temporal_probe(service: BaseAppService | None) -> ReadinessCheck:
     return probe
 
 
-async def _tenants(service: BaseAppService | None) -> tuple[tuple[str, ...], Check | None]:
-    """The tenants holding data, or a failed check when the control plane cannot be read."""
+async def _tenants(service: BaseAppService | None) -> tuple[tuple[str, ...], list[Check]]:
+    """List the tenants holding data, with a check for each thing there is to report.
+
+    The checks warn about rows that no listing shows, or fail when the tenants cannot be
+    read.
+    """
     if service is None:
-        return (), None
+        return (), []
     try:
-        return tuple(await service.tenants_with_data()), None
+        tenants = tuple(await service.tenants_with_data())
     except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
         logger.debug("Tenants could not be listed", exc_info=True)
-        return (), Check("tenants", SERVICES_GROUP, "fail", check_error_detail(exc))
+        return (), [Check("tenants", SERVICES_GROUP, "fail", check_error_detail(exc))]
+    return tenants, await _hidden_row_checks(service)
+
+
+async def _hidden_row_checks(service: BaseAppService) -> list[Check]:
+    """Warn about the stored rows that no listing shows, by table, or that they are unknown.
+
+    Only table names and counts are shown. A row's ID and content can hold what a user typed.
+    """
+    try:
+        hidden = await service.hidden_rows()
+    except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
+        logger.debug("Hidden rows could not be counted", exc_info=True)
+        detail = f"rows that no listing shows could not be checked: {check_error_detail(exc)}"
+        return [_row_warning("hidden rows", detail, hint=_HIDDEN_ROWS_HINT)]
+    warnings = []
+    if wildcard := _per_table({rows.table: rows.wildcard for rows in hidden}):
+        detail = f"rows are stored in tenant *, which no tenant can read: {wildcard}; {_GUIDE}"
+        warnings.append(_row_warning("wildcard tenant", detail, hint=_WILDCARD_HINT))
+    if invalid := _per_table({rows.table: rows.invalid for rows in hidden}):
+        detail = f"rows fail validation, so listings leave them out: {invalid}"
+        warnings.append(_row_warning("unreadable rows", detail, hint=_UNREADABLE_HINT))
+    return warnings
+
+
+def _per_table(counts: Mapping[str, int]) -> str:
+    """Render the tables with a count, such as ``2 in projects``; empty when none has one."""
+    return ", ".join(f"{count} in {table}" for table, count in counts.items() if count)
+
+
+def _row_warning(name: str, detail: str, *, hint: str) -> Check:
+    """Return a warning about stored rows, which never fails the report."""
+    return Check(name, SERVICES_GROUP, "warn", detail, hint=hint, required=False)

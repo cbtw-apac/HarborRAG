@@ -13,9 +13,9 @@ configuration.
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
 > its next sync; see
 > [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
-> To stop reading images for one tenant, project or connection, use the
-> `parsing.ocr.enabled` [runtime setting](runtime-settings.md#settings-and-their-levels)
-> instead.
+> The page reader, page limit and image settings apply to every tenant, project and
+> connection. Restart the API and worker after changing the mounted catalog. Rebuild and
+> redeploy images that bundle the file.
 
 ## When the file is checked
 
@@ -23,11 +23,15 @@ The API and the ingestion worker load the file at startup and stop with a
 configuration error if it is invalid. If it is missing, the worker does not start; the
 API starts with a warning but cannot start an ingestion until the file exists.
 `harborrag doctor` runs the same check (`parsers catalog`) without starting either.
+Each runtime computes its processing identity from the same bytes it loads on the
+first successful read. Editing the file or replacing a symlink leaves the loaded
+catalog and its identity unchanged until restart.
+
 Loading rejects a field, parser type or backend HarborRAG does not have; a setting the
 parser or its engine does not have, or a value it does not accept; a `pdf` or `image`
 definition without exactly one engine; and two enabled definitions for the same parser
-family. Errors name the definition, engine, setting and accepted values, and the value given unless it
-may hold a credential, as a URL can:
+family. Errors name the definition, engine, setting and accepted values, and the value
+given unless it may hold a credential, as a URL can:
 
 ```text
 parser 'pdf' engine (ocr-server) has an invalid setting: ocr-server url must be an http:// or https:// address or null, got str

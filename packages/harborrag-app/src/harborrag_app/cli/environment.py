@@ -40,7 +40,7 @@ They mirror the files dev.sh manages and Compose mounts into the worker, so a la
 moves them stays the same for the CLI and the containers. ``env/.env.api`` and
 ``env/.env.database`` are not loaded whole. They point services at in-cluster hostnames and
 at the API's own control-plane DSN, which would repoint a host CLI at addresses it cannot
-reach. Of ``env/.env.database`` only the MinIO root pair, ``HARBORRAG_LOCAL_SOURCE_ROOT``
+reach. Of ``env/.env.database`` only the RustFS root pair, ``HARBORRAG_LOCAL_SOURCE_ROOT``
 and an explicit ``HARBORRAG_CONTROL_DB_URL`` line, with the secrets key of that database,
 are read. Of ``env/.env.api`` only ``HARBORRAG_TENANT_ID`` is read, and it is kept out of
 the environment so a profile's tenant still outranks it.
@@ -106,10 +106,10 @@ def _record_stack_tenant(path: Path | None) -> None:
 
 
 def _apply_database_values(path: Path) -> bool:
-    """Export the MinIO pair, control DB line and local source root of ``path``, if any is set."""
+    """Export the RustFS pair, control DB line and local source root of ``path``, if any is set."""
     applied = False
     if _apply_object_store_credentials(path):
-        logger.info("Applied the MinIO credentials from %s", path)
+        logger.info("Applied the RustFS credentials from %s", path)
         applied = True
     if _apply_control_db_url(path):
         logger.info("Applied %s from %s", CONTROL_DB_URL, path)
@@ -122,21 +122,29 @@ def _apply_database_values(path: Path) -> bool:
 
 def _database_env_file(base: Path) -> Path | None:
     """Return the env/.env.database whose selected keys the CLI may use, if any."""
-    return _checkout_env_file(base, "DATABASE_ENV_FILE", "env/.env.database")
+    return checkout_env_file(base, "DATABASE_ENV_FILE", "env/.env.database")
 
 
 def _api_env_file(base: Path) -> Path | None:
     """Return the env/.env.api whose tenant line the CLI may use, if any."""
-    return _checkout_env_file(base, "API_ENV_FILE", "env/.env.api")
+    return checkout_env_file(base, "API_ENV_FILE", "env/.env.api")
 
 
-def _checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
+def checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
     """Return the stack file ``relative`` the CLI may read selected keys from, if any.
 
     Only a repository checkout runs the dev stack that file describes. Any other directory
     that happens to hold one is not that stack. The file is the checkout root's own, since
     ``base`` may be a directory below that root. An explicit ``override`` variable, named
     as dev.sh names it, is the operator's choice and is honoured anywhere.
+
+    Args:
+        base: Directory a relative override and the checkout search start from.
+        override: Variable that may name the file instead.
+        relative: The file's path from the checkout root.
+
+    Returns:
+        The file, whether it exists or not, or ``None`` outside a checkout.
     """
     explicit = os.environ.get(override, "").strip()
     if explicit:
@@ -154,7 +162,7 @@ def _checkout_env_file(base: Path, override: str, relative: str) -> Path | None:
 
 
 def _apply_object_store_credentials(path: Path) -> bool:
-    """Export the MinIO pair from ``path`` where unset, and tell whether anything was set.
+    """Export the RustFS pair from ``path`` where unset, and tell whether anything was set.
 
     A project's own .env or an exported variable outranks the checkout's pair.
     """

@@ -34,6 +34,7 @@ from harborrag_core.ports.labels import VectorPayloadMaintenancePort
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.testing.label_fakes import InMemoryVectorPayloads
 from harborrag_engine.ingestion import EVIDENCE_INDEX, VectorProjectionPolicy
+from harborrag_engine.ingestion.projections.vector import SourceFieldIndex
 
 TENANT = "CANARY-TENANT-A"
 DOCUMENTS = ("doc-alpha", "doc-beta")
@@ -46,6 +47,8 @@ BACKENDS = [
     pytest.param("live", marks=pytest.mark.integration),
 ]
 MISSING_INDEX = "no_such_index"
+NUMBER_FIELD = "story_points"
+"""A payload field indexed as a number, like a source field declared as a number facet."""
 
 pytestmark = [
     pytest.mark.acl,
@@ -209,7 +212,11 @@ class QdrantWorld:
 
     async def seed(self, records: Sequence[VectorIndexRecord]) -> None:
         """Create the evidence collection if needed, then upsert the records."""
-        spec = VectorProjectionPolicy(dimension=DIMENSION).index(EVIDENCE_INDEX, tenant_id=TENANT)
+        policy = VectorProjectionPolicy(
+            dimension=DIMENSION,
+            field_indexes={TENANT: (SourceFieldIndex(NUMBER_FIELD, numeric=True),)},
+        )
+        spec = policy.index(EVIDENCE_INDEX, tenant_id=TENANT)
         await self._repository.ensure_index(spec, context=self._context)
         await self._repository.upsert_records(EVIDENCE_INDEX, records, context=self._context)
 
@@ -332,6 +339,32 @@ async def test_count_counts_points_missing_the_key_under_not_in(
         EVIDENCE_INDEX, without_source_label([LABELS.source_id]), context=context
     )
     assert unlabelled == 3
+
+
+@pytest.mark.asyncio
+async def test_count_compares_a_number_by_value(payload_store: PayloadWorld) -> None:
+    """Kills the mutant that sends a number to Qdrant as an exact ``match``.
+
+    Source fields store their numbers as decimals. With ``match``, a live server finds no
+    point for the whole number 5 and leaves none out for "not 5". It refuses a decimal.
+    """
+    records = [
+        record.model_copy(update={"payload": {**record.payload, NUMBER_FIELD: points}})
+        for record, points in zip(seed_records(2), (5.0, 3.5), strict=True)
+    ]
+    await payload_store.seed(records)
+
+    async def count(operator: FilterOperator, value: float) -> int:
+        condition = VectorFilterCondition(field=NUMBER_FIELD, operator=operator, value=value)
+        return await payload_store.store.count_records(
+            EVIDENCE_INDEX, VectorFilter(must=[condition]), context=payload_store.context
+        )
+
+    assert await count(FilterOperator.EQUALS, 5) == 1
+    assert await count(FilterOperator.EQUALS, 3.5) == 1
+    assert await count(FilterOperator.EQUALS, 4) == 0
+    assert await count(FilterOperator.NOT_EQUALS, 5) == 1
+    assert await count(FilterOperator.NOT_EQUALS, 3.5) == 1
 
 
 @pytest.mark.asyncio

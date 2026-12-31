@@ -187,6 +187,7 @@ async def test_reviving_with_another_source_type_is_refused(
 
     kept, _ = await connections.list(tenant_ids=SCOPE, status="deleted")
     assert refused.value.details == {"field": "source_type"}
+    assert "again with its old source_type" in str(refused.value)
     assert [(row.id, row.source_type, row.status) for row in kept] == [
         (deleted.id, "jira", "deleted")
     ]

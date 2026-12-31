@@ -259,6 +259,10 @@ def _filter_value(field: JiraCustomFieldMetadata) -> FieldFilterValue | None:
 
 
 def _member_texts(value: object) -> list[str]:
+    """Return each member of a raw field value: list items, or a cascading select's levels.
+
+    Jira nests the second level of a cascading select under ``child`` of the first.
+    """
     if isinstance(value, bool):
         return []
     if isinstance(value, str):
@@ -268,7 +272,7 @@ def _member_texts(value: object) -> list[str]:
     if isinstance(value, dict):
         for key in ("value", "displayName", "name", "key"):
             if isinstance(value.get(key), str) and value[key].strip():
-                return [value[key].strip()]
+                return [value[key].strip(), *_member_texts(value.get("child"))]
         return []
     if isinstance(value, list):
         return [text for item in value for text in _member_texts(item)]
@@ -333,6 +337,9 @@ def field_text(value: object) -> str:
     descriptions, comments, and rendered custom fields routinely carry tables,
     and flattening one emits a bare cell per line, so the rows and columns that
     give each cell its meaning would never reach chunk context.
+
+    Each option of a multi-select, and each level of a cascading select, is on
+    its own line, because summary facets read one member per line.
     """
     if value is None:
         return ""
@@ -346,7 +353,7 @@ def field_text(value: object) -> str:
             return adf_text
         for key in ("displayName", "name", "value", "key", "emailAddress"):
             if value.get(key):
-                return compact_text(str(value[key]))
+                return compact_text(f"{value[key]}\n{field_text(value.get('child'))}")
         nested_parts = [field_text(item) for item in value.values()]
         return compact_text("\n".join(part for part in nested_parts if part))
     if isinstance(value, list):

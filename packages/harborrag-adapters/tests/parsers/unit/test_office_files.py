@@ -269,6 +269,30 @@ def test_the_content_decides_the_format_when_the_name_is_wrong(
     assert "Release checklist" in _parse(content, filename).content
 
 
+@pytest.mark.parametrize(
+    "content",
+    [build_xlsx_bytes([["header"], ["value"]]), _xls([["header"], ["value"]])],
+    ids=["openxml", "binary"],
+)
+def test_a_workbook_named_csv_is_read_as_a_workbook(content: bytes) -> None:
+    """Graph can report a CSV name with Excel's media type, and its rows are not text."""
+    document = _parse(content, "report.csv", "application/vnd.ms-excel")
+
+    assert document.parser_name == "excel"
+    assert _elements(document) == [("table", "header\nvalue")]
+
+
+@pytest.mark.parametrize("filename", ["notes.xlsx", "notes.xls"])
+def test_a_cell_with_separators_stays_one_cell(filename: str) -> None:
+    """Tabs and line breaks delimit the rendered table, so a cell cannot hold them."""
+    rows: list[list[object]] = [["id", "note"], ["1", "first\nsecond\tthird"]]
+    content = build_xlsx_bytes(rows) if filename.endswith("x") else _xls(rows)
+
+    document = _parse(content, filename)
+
+    assert _elements(document) == [("table", "id\tnote\n1\tfirst second third")]
+
+
 def _encrypted_xls() -> bytes:
     """Build a workbook stream whose second record says the rest is encrypted."""
     beginning = struct.pack("<HHHHHHII", 0x0809, 16, 0x0600, 0x0005, 0, 0, 0, 0)

@@ -15,14 +15,17 @@ from harborrag_adapters.repositories import (
     HarborStorageValidationError,
 )
 from harborrag_core.ingestion import FailureCategory, IngestionFailureClassifier
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED
+from harborrag_core.ingestion.run_contracts import RetiredParserSettingsError
+from harborrag_runtime.connections.secrets import EnvSecretUnavailableError, SecretUnavailableError
 
 
 def _object_store_errors() -> tuple[type[BaseException], ...]:
     """Return the botocore errors an object store raises, empty without the S3 extra.
 
     ``ClientError`` is what an unmapped object-store response raises, such as
-    ``XMinioStorageFull``, ``SlowDown`` or ``InternalError``. The connection
-    errors cover an unreachable endpoint.
+    ``SlowDown`` or ``InternalError``. The connection errors cover an unreachable
+    endpoint.
     """
     try:
         from botocore.exceptions import (  # type: ignore[import-untyped]  # no stubs
@@ -60,6 +63,26 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
         known_failures=(
+            # A worker without the variable stays without it until it is restarted with
+            # a new environment: retrying the activity only delays the failure.
+            (
+                EnvSecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "env_secret_unavailable",
+            ),
+            (
+                SecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "secret_unavailable",
+            ),
+            (
+                RetiredParserSettingsError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "retired_parser_settings",
+            ),
             (
                 ParserUnavailableError,
                 FailureCategory.INVALID_CONFIGURATION,
@@ -71,7 +94,7 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
                 BlockedDestinationError,
                 FailureCategory.INVALID_CONFIGURATION,
                 False,
-                "destination_blocked",
+                DESTINATION_BLOCKED,
             ),
             (
                 HarborStorageAuthorizationError,

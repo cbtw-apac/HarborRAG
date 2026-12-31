@@ -22,7 +22,7 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.events import HarborEvent
-from harborrag_core.models.chat import HarborChatRequest, HarborChatResponse
+from harborrag_core.models.chat import HarborChatRequest, HarborChatStreamChunk
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade, FakeRuntime
@@ -95,27 +95,31 @@ def test_ingestion_stream_ends_with_one_error_frame_after_its_key_is_revoked(
     assert _frames(response.text) == [("run.status", {"n": 1}), UNAUTHENTICATED_FRAME]
 
 
-def test_chat_stream_of_a_key_revoked_during_the_turn_sends_only_the_error_frame(
+def test_chat_stream_of_a_key_revoked_during_the_turn_ends_before_the_answer(
     monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
-    """An answer finished after its key was revoked is not sent; one error frame is.
+    """An answer that starts after its key was revoked is not sent; one error frame is.
+
+    The events sent while the key still held stay; no text and no ``run.completed`` follow.
 
     Kills the mutant: the chat stream sent without re-running the key check, so a revoked
     key still receives the answer it asked for.
     """
 
+    answer = "Rollback takes two steps"
+
     class _RevokedWhileAnswering(FakeChatFacade):
-        async def complete(
+        async def stream(
             self, request: HarborChatRequest, *, prompt: object | None = None
-        ) -> HarborChatResponse:
-            response = await super().complete(request, prompt=prompt)
+        ) -> AsyncIterator[HarborChatStreamChunk]:
             _revoke(access)
             await asyncio.sleep(0.06)
-            return response
+            async for chunk in super().stream(request, prompt=prompt):
+                yield chunk
 
     service = MockAppService()
     service.use_runtime(
-        FakeRuntime(_RevokedWhileAnswering(ChatScript(answer="DEMO-1 [1]")), service.retrieval)
+        FakeRuntime(_RevokedWhileAnswering(ChatScript(answer=answer)), service.retrieval)
     )
 
     with _client(service, monkeypatch) as client:
@@ -126,8 +130,11 @@ def test_chat_stream_of_a_key_revoked_during_the_turn_sends_only_the_error_frame
         )
 
     assert response.status_code == 200
-    assert _frames(response.text) == [UNAUTHENTICATED_FRAME]
-    assert "DEMO-1" not in response.text
+    frames = _frames(response.text)
+    assert [name for name, _ in frames] == ["run.started", "retrieval.results", "error"]
+    assert frames[-1] == UNAUTHENTICATED_FRAME
+    assert answer not in response.text
+    assert "id: 3\nevent: error\n" in response.text
 
 
 @pytest.mark.parametrize("access", [timedelta(seconds=60)], indirect=True)

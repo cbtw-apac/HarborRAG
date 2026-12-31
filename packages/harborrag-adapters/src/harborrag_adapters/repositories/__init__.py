@@ -60,6 +60,9 @@ if TYPE_CHECKING:
     from harborrag_adapters.repositories.database.control_plane.graph_conflicts import (
         SqlGraphConflictRepository,
     )
+    from harborrag_adapters.repositories.database.control_plane.hidden_rows import (
+        count_hidden_rows,
+    )
     from harborrag_adapters.repositories.database.control_plane.jobs import (
         SqlActivityRepository,
         SqlJobRepository,
@@ -273,6 +276,7 @@ __all__ = [
     "UnfinishedCleanupError",
     "UnresolvedSourceRelation",
     "acl_tables_writable",
+    "count_hidden_rows",
     "create_access_engine",
     "create_control_plane_engine",
     "create_session_factory",
@@ -360,6 +364,7 @@ _EXPORT_MODULES = {
     "UnfinishedCleanupError": "harborrag_adapters.repositories.database.ingestion_control.connection_records",
     "UnresolvedSourceRelation": "harborrag_adapters.repositories.database.ingestion_control.unresolved_relations",
     "acl_tables_writable": "harborrag_adapters.repositories.database.control_plane.access_reader_grants",
+    "count_hidden_rows": "harborrag_adapters.repositories.database.control_plane.hidden_rows",
     "create_access_engine": "harborrag_adapters.repositories.database.control_plane.engine",
     "create_control_plane_engine": "harborrag_adapters.repositories.database.control_plane.engine",
     "create_session_factory": "harborrag_adapters.repositories.database.control_plane.engine",

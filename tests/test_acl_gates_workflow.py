@@ -242,10 +242,7 @@ def test_test_summary_fails_when_any_job_fails(
     check = summary["steps"][1]
     assert check["env"]["JOB_RESULTS"] == "${{ toJSON(needs) }}"
     assert check["run"] == "python3 -m scripts.ci_summary"
-    assert (
-        summary["if"]
-        == "always() && (github.event.action != 'edited' || github.event.changes.base)"
-    )
+    assert summary["if"] == "always()"
     assert _needs(summary) == set(jobs) - {SUMMARY_JOB}
 
     monkeypatch.chdir(tmp_path)

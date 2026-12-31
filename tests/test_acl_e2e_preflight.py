@@ -43,7 +43,6 @@ BEHIND = min(preflight.shipped_revisions() - {HEAD})
 """A revision this checkout ships below its head."""
 AHEAD = "9999_ahead_of_head"
 """A revision this checkout does not ship, as newer code would stamp."""
-SOURCE_ROOT = "/data/sources"
 REDIRECT_TARGET = "/elsewhere"
 """Where the stub stack's redirects point."""
 REDIRECTS = range(300, 400)
@@ -202,7 +201,6 @@ def checkout(tmp_path: Path, stack: StubStack, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(preflight.API_URL, stack.url)
     monkeypatch.setenv(preflight.MCP_URL, f"{stack.url}/mcp")
     monkeypatch.setenv(preflight.CONTROL_DB_URL, STACK_DSN)
-    monkeypatch.setenv(preflight.LOCAL_SOURCE_ROOT, SOURCE_ROOT)
     monkeypatch.setattr(cli_environment, "_stack_tenant_id", cli_environment.stack_tenant_id())
     monkeypatch.setattr(preflight, "find_legacy_checkout", lambda: None)
     yield tmp_path
@@ -225,7 +223,7 @@ def harness(
 
 @pytest.mark.unit
 def test_preflight_passes_on_a_ready_stack(harness: Harness) -> None:
-    """A dev stack that is ready, at this checkout's head, with a source root passes.
+    """A dev stack that is ready, at this checkout's head, passes.
 
     Kills the mutants: a probe of the wrong path, such as ``/healthz`` on the API; a
     revision compared against something other than the packaged head.
@@ -515,32 +513,16 @@ def test_preflight_never_prints_the_database_url(dsn: str, error: str, harness: 
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("value", [None, "  "])
-def test_preflight_names_the_missing_source_root(value: str | None, harness: Harness) -> None:
-    """Without ``HARBORRAG_LOCAL_SOURCE_ROOT`` the reset cannot write its corpus, so it refuses.
-
-    Kills the mutants: no source-root check; a blank value taken as set.
-    """
-    harness.set(preflight.LOCAL_SOURCE_ROOT, value)
-
-    assert preflight.LOCAL_SOURCE_ROOT in harness.refusal()
-
-
-@pytest.mark.unit
 def test_preflight_reads_the_checkout_env_files_first(harness: Harness) -> None:
-    """The database and the source root come from ``env/.env.database``, as the CLI reads them.
+    """The database comes from ``env/.env.database``, as the CLI reads it.
 
     Kills the mutant that skips the CLI's environment loader, so the preflight checks
     another database than the one the reset writes.
     """
     database_file = harness.checkout / "env" / "database_env_file"
     database_file.parent.mkdir(exist_ok=True)
-    database_file.write_text(
-        f"HARBORRAG_CONTROL_DB_URL={STACK_DSN}\nHARBORRAG_LOCAL_SOURCE_ROOT={SOURCE_ROOT}\n",
-        encoding="utf-8",
-    )
+    database_file.write_text(f"HARBORRAG_CONTROL_DB_URL={STACK_DSN}\n", encoding="utf-8")
     harness.set(preflight.CONTROL_DB_URL, None)
-    harness.set(preflight.LOCAL_SOURCE_ROOT, None)
 
     assert preflight.main() == 0
     assert harness.reads.dsns == [STACK_DSN]

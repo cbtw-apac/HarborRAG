@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -25,9 +25,9 @@ from harborrag_core.models.chat import (
 )
 from harborrag_core.models.chat.enums import FinishReason, StreamEventType
 from harborrag_core.ports.usage import ModelUsageRecord, ModelUsageTotals
-from harborrag_core.schemas.ids import ApiKeyId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GrantId, GroupId, TenantId, UserId
 from harborrag_core.security.access_rules import scope_for
-from harborrag_core.security.context import AccessContext
+from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import (
     Caller,
     CallerAccess,
@@ -189,20 +189,32 @@ class FakeChatFacade:
         *,
         prompt: object | None = None,
     ) -> AsyncIterator[HarborChatStreamChunk]:
-        """Stream the scripted chunks."""
-        del prompt
+        """Stream the scripted answer, mirroring ``complete``'s recording and failure behaviour."""
         self.request = request
         self.requests.append(request)
+        self.prompts.append(prompt)
         return self._events()
 
     async def _events(self) -> AsyncIterator[HarborChatStreamChunk]:
+        if self.failure is not None:
+            raise self.failure
+        self.answering.set()
+        if self.hold is not None:
+            await self.hold.wait()
         yield HarborChatStreamChunk(
             event=StreamEventType.TEXT_DELTA,
             logical_model="primary",
             provider="mock",
             provider_model="mock-chat",
             deployment="internal-deployment",
-            text_delta="Hello",
+            text_delta=self.answer,
+            # A provider that reports usage before it disconnects still gets accounted
+            # for; carry it here so a ``stream_failure`` test can assert that.
+            usage=(
+                HarborChatUsage(prompt_tokens=2, completion_tokens=1, total_tokens=3)
+                if self.stream_failure is not None
+                else None
+            ),
         )
         if self.stream_failure is not None:
             raise self.stream_failure
@@ -237,8 +249,8 @@ class FakeRetrievalFacade:
 
     ``check_request`` gives the caller its grants' scope in the request's tenant and skips
     the lookups that narrow to named projects and sources, so a named item outside the
-    grants is never refused here. ACL tests use the real facade of
-    ``CanarySearchWorld.runtime`` instead.
+    grants is never refused here. ``readable_documents`` finds every document readable. ACL
+    tests use the real facade of ``CanarySearchWorld.runtime`` instead.
 
     Args:
         results: Results every search returns.
@@ -264,6 +276,13 @@ class FakeRetrievalFacade:
             tenant_id=tenant,
             scope=scope_for(caller.grants, tenant),
         )
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Return every document asked about."""
+        del scope
+        return frozenset(document_ids)
 
     async def search(self, request: object) -> RetrievalResponse:
         """Remember the request and return the scripted retrieval response."""

@@ -126,7 +126,7 @@ async def test_put_preconditions_and_immutable_fields(world: ConnectionWorld) ->
         await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", expected_version=9)
     with pytest.raises(HarborPreconditionFailedError):
         await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", create_only=True)
-    with pytest.raises(HarborImmutableFieldError) as immutable:
+    with pytest.raises(HarborImmutableFieldError, match="delete the connection with") as immutable:
         await world.service.put(
             CONNECTION_KEY,
             ConnectionWrite("confluence", JIRA_WRITE.credentials, {"space_key": "ENG"}),

@@ -15,6 +15,7 @@ from harborrag_core.contracts.reader import (
 from harborrag_core.contracts.tools import ToolBehavior
 
 from .base import ToolSpec
+from .document_ref_schema import NULLABLE_DOCUMENT_REF_SCHEMA
 from .retrieval_inputs import TENANT_PROPERTY, success_or_failure_schema
 
 CONTRACT_REVISION = "reader-v1"
@@ -109,6 +110,7 @@ EVIDENCE_ITEM_SCHEMA = {
         "ordinal": {"type": ["integer", "null"]},
         "section_path": _SECTION_PATH,
         "citation_locator": _CITATION,
+        "document": NULLABLE_DOCUMENT_REF_SCHEMA,
     },
     "additionalProperties": False,
 }
@@ -156,6 +158,7 @@ _CONTEXT_CHUNK = {
         "chunk_kind": {**_CHUNK_KINDS, "minItems": 1},
         "section_path": _SECTION_PATH,
         "citation_locator": _CITATION,
+        "document": NULLABLE_DOCUMENT_REF_SCHEMA,
     },
     "additionalProperties": False,
 }

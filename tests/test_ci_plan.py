@@ -194,13 +194,26 @@ def test_frequent_pr_updates_cancel_old_work_and_gate_the_queued_commit() -> Non
         workflow = yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text())
         assert workflow[True]["merge_group"]["types"] == ["checks_requested"]
         triggers = workflow[True]["pull_request"]["types"]
-        assert {"ready_for_review", "converted_to_draft", "synchronize", "edited"} <= set(triggers)
+        assert {"ready_for_review", "converted_to_draft", "synchronize"} <= set(triggers)
         concurrency = workflow["concurrency"]
         assert "github.event.pull_request.number" in concurrency["group"]
         assert "refs/heads/dev/" in concurrency["group"]
         assert "refs/heads/dev/" in concurrency["cancel-in-progress"]
         assert "github.event_name == 'pull_request'" in concurrency["cancel-in-progress"]
         assert "refs/heads/main" not in concurrency["cancel-in-progress"]
+
+
+@pytest.mark.parametrize("name", ["test", "images", "quality-gates", "contract"])
+def test_description_edits_start_no_checks_and_reopening_starts_all(name: str) -> None:
+    """GitHub sends ``edited`` for each title, description or target branch change.
+
+    Reopening is how a pull request gets checked against a new target without a commit.
+    """
+    workflow = yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text())
+    triggers = workflow[True]["pull_request"]["types"]
+
+    assert "edited" not in triggers
+    assert "reopened" in triggers
 
 
 def test_merge_groups_compare_the_queue_base_without_pr_label_waivers() -> None:

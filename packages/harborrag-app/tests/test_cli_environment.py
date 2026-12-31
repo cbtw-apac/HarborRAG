@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from harborrag_app.cli.environment import load_project_environment, stack_tenant_id
+from harborrag_runtime.config.connectors.models import validate
 
 pytestmark = pytest.mark.unit
 
@@ -101,14 +102,14 @@ def _activate_project(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(project_module, "active_project", lambda: object())
 
 
-def test_checkout_maps_minio_credentials_only(
+def test_checkout_maps_rustfs_credentials_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the MinIO root pair of the database file becomes the object-store credentials."""
+    """Only the RustFS root pair of the database file becomes the object-store credentials."""
     _write(
         tmp_path,
         "env/.env.database",
-        "MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\nPOSTGRES_PASSWORD=x\n",
+        "RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD=p\nPOSTGRES_PASSWORD=x\n",
     )
     _mark_checkout(tmp_path)
     _clear_object_store(monkeypatch)
@@ -123,7 +124,7 @@ def test_checkout_maps_minio_credentials_only(
 
 def test_project_object_store_values_win(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An object-store key already in the environment outranks the checkout's pair."""
-    _write(tmp_path, "env/.env.database", "MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\n")
+    _write(tmp_path, "env/.env.database", "RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD=p\n")
     _mark_checkout(tmp_path)
     _clear_object_store(monkeypatch)
     monkeypatch.setenv(_ACCESS, "proj")
@@ -137,7 +138,9 @@ def test_database_env_file_override_is_honoured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``DATABASE_ENV_FILE`` names the database file the CLI reads."""
-    custom = _write(tmp_path, "elsewhere/db.env", "MINIO_ROOT_USER=alt\nMINIO_ROOT_PASSWORD=altp\n")
+    custom = _write(
+        tmp_path, "elsewhere/db.env", "RUSTFS_ROOT_USER=alt\nRUSTFS_ROOT_PASSWORD=altp\n"
+    )
     _clear_object_store(monkeypatch)
     monkeypatch.setenv("DATABASE_ENV_FILE", str(custom))
 
@@ -147,11 +150,11 @@ def test_database_env_file_override_is_honoured(
     assert os.environ[_SECRET] == "altp"
 
 
-def test_partial_minio_credentials_are_ignored(
+def test_partial_rustfs_credentials_are_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A MinIO user without its password sets no credential."""
-    _write(tmp_path, "env/.env.database", "MINIO_ROOT_USER=u\n")
+    """A RustFS user without its password sets no credential."""
+    _write(tmp_path, "env/.env.database", "RUSTFS_ROOT_USER=u\n")
     _mark_checkout(tmp_path)
     _clear_object_store(monkeypatch)
 
@@ -165,7 +168,7 @@ def test_unreadable_database_env_file_is_skipped(
     """A database file the CLI may not read is skipped instead of failing the command."""
     from harborrag_app.cli import environment
 
-    _write(tmp_path, "env/.env.database", "MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\n")
+    _write(tmp_path, "env/.env.database", "RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD=p\n")
     _mark_checkout(tmp_path)
     _clear_object_store(monkeypatch)
 
@@ -178,14 +181,14 @@ def test_unreadable_database_env_file_is_skipped(
     assert _ACCESS not in os.environ
 
 
-def test_minio_credentials_map_only_in_a_repo_checkout(
+def test_rustfs_credentials_map_only_in_a_repo_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A plain directory, or a project, with its own env/.env.database is not the dev stack.
 
-    Its MinIO pair must not become the CLI's credentials.
+    Its RustFS pair must not become the CLI's credentials.
     """
-    _write(tmp_path, "env/.env.database", "MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\n")
+    _write(tmp_path, "env/.env.database", "RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD=p\n")
     _clear_object_store(monkeypatch)
 
     assert load_project_environment(tmp_path) == ()
@@ -202,7 +205,9 @@ def test_explicit_database_env_file_maps_in_project_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An explicit ``DATABASE_ENV_FILE`` is honoured even in a project."""
-    custom = _write(tmp_path, "elsewhere/db.env", "MINIO_ROOT_USER=alt\nMINIO_ROOT_PASSWORD=altp\n")
+    custom = _write(
+        tmp_path, "elsewhere/db.env", "RUSTFS_ROOT_USER=alt\nRUSTFS_ROOT_PASSWORD=altp\n"
+    )
     _clear_object_store(monkeypatch)
     _activate_project(monkeypatch)
     monkeypatch.setenv("DATABASE_ENV_FILE", str(custom))
@@ -213,12 +218,12 @@ def test_explicit_database_env_file_maps_in_project_mode(
     assert loaded == (custom,)
 
 
-def test_applied_minio_credentials_are_logged_by_path_only(
+def test_applied_rustfs_credentials_are_logged_by_path_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The log line names the file the pair came from, never the password."""
     _mark_checkout(tmp_path)
-    _write(tmp_path, "env/.env.database", "MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=hunter2\n")
+    _write(tmp_path, "env/.env.database", "RUSTFS_ROOT_USER=u\nRUSTFS_ROOT_PASSWORD=hunter2\n")
     _clear_object_store(monkeypatch)
 
     with caplog.at_level("INFO", logger="harborrag.app.cli.environment"):
@@ -506,6 +511,24 @@ def test_an_exported_local_source_root_outranks_the_file(
     load_project_environment(tmp_path)
 
     assert os.environ["HARBORRAG_LOCAL_SOURCE_ROOT"] == "/srv/docs"
+
+
+def test_the_shipped_database_template_leaves_both_local_folders_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI accepts the stack's container folder and a folder on this machine."""
+    template = Path(__file__).resolve().parents[3] / "env-example/.env.database.example"
+    _write(tmp_path, "env/.env.database", template.read_text(encoding="utf-8"))
+    _mark_checkout(tmp_path)
+    _clear_control_db(monkeypatch)
+    _clear_object_store(monkeypatch)
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "")
+    monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT")
+
+    load_project_environment(tmp_path)
+
+    validate("local_file", {}, {"source_path": "/data/sources"})
+    validate("local_file", {}, {"source_path": str(tmp_path)})
 
 
 _REMOVED_ACCESS = ("HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID")

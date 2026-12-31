@@ -45,7 +45,7 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_QDRANT_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for plain-HTTP Qdrant that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_FALKORDB_HOST` | `localhost` | FalkorDB, the graph store |
 | `HARBORRAG_FALKORDB_PORT` | `6379` | FalkorDB port |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; each tenant's graph is named `{HARBORRAG_STORAGE_NAMESPACE_PREFIX}_{tenant_id}` |
 | `HARBORRAG_FALKORDB_MAX_CONNECTIONS` | `32` | FalkorDB connection pool size |
 | `HARBORRAG_FALKORDB_OPERATION_TIMEOUT_SECONDS` | `30` | Seconds allowed for one FalkorDB command, above 0; also the time limit of each graph label read, so raise it for a large tenant. If FalkorDB's `TIMEOUT_MAX` is set, it must be `0` or at least this value in milliseconds |
 | `HARBORRAG_FALKORDB_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for FalkorDB without SSL that is not on loopback; ignored outside `dev` |
@@ -80,6 +80,9 @@ time a process opens the vector store, it logs where vectors go, such as
 several pools on the same database. Size Postgres `max_connections` for every pool of
 every API replica, worker and checkout CLI. A worker refuses to start when the
 activities it runs at once across its task queues exceed one pool's size plus overflow.
+Permission lookups use a pool of their own, which these variables do not change: at most 13
+connections for each API or MCP server process, and for each CLI command that reads
+permissions, such as `harborrag chat`, while it runs.
 
 ## API process limits
 
@@ -127,7 +130,7 @@ The MCP server keeps transport and tool policy separate from model policy.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `HARBORRAG_MCP_CONFIG_PATH` | `config/mcp/server.yaml` | Versioned tool defaults, limits, enablement and tenant overrides |
-| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
+| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory, or under the checkout with `--local-stack-root`. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
 | `HARBORRAG_MCP_BEARER_TOKEN` | None | HTTP owner token, at least 32 bytes. It edits the server's configuration and reads no data; required in `local` mode |
 | `HARBORRAG_MCP_AUTH_MODE` | `local` | How the HTTP server authenticates. Both modes accept HarborRAG keys. `local` also requires the owner token and answers loopback host names only; `api_key` serves the host names in `HARBORRAG_MCP_ALLOWED_HOSTS`, such as a TLS proxy's, and accepts the owner token only with `HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true`. See [Operate the MCP server](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work) |
 | `HARBORRAG_MCP_ALLOW_OWNER_TOKEN` | `false` | `true` accepts the owner token in `api_key` mode, from any client that reaches the server. It lists every tenant and edits the configuration for all of them. Any other value keeps it ignored, with a warning |
@@ -162,7 +165,6 @@ environment variables:
 | `EngineConfig` (`harborrag_engine.config`) | `tenant` | `default` | Label in diagnostics |
 | | `environment` | `local` | Label in diagnostics |
 | `EnginePolicy` (`harborrag_engine.policy`) | `max_concurrency` | `4` | At least one |
-| | `retrieval_top_k` | `10` | Default retrieval result count |
+| | `retrieval_top_k` | `10` | Not used in this release |
 
-`CompositionRoot.diagnostics()` reports these settings, and
-`CompositionRoot.production()` assembles them with the control-plane repositories.
+`CompositionRoot.diagnostics()` reports the other three settings.

@@ -17,8 +17,8 @@ Chat reads only what the key's grants cover. A grant on the tenant, a project or
 source lets chat read it, and a project or connection outside the grants answers
 `404 not_found`, the same as one that does not exist. A session's history shows an
 answer only while the key may read exactly what it could read in the tenant when the
-answer was made; any other answer comes back redacted, as
-[Browse sessions and history](memory.md#browse-sessions-and-history) describes.
+answer was made, and every document the answer cites; any other answer comes back
+redacted, as [Redacted answers](memory.md#redacted-answers) describes.
 
 ## Before you start
 
@@ -126,7 +126,8 @@ What a turn may read:
     }
   ],
   "usage": {"mode": "classic", "reasoning": "off", "steps": 1, "prompt_tokens": 3120,
-            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041}
+            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041,
+            "citations_dropped": 0}
 }
 ```
 
@@ -140,14 +141,20 @@ What a turn may read:
   numbered from 1 in the order the answer first cites them, and every citation
   is cited. A bracket the model writes is rewritten only when every number in it
   names a retrieved passage: a list or range such as `[1, 3]` or `[2-3]` becomes
-  `[1][3]` or `[2][3]`. Every other bracket stays as written, such as a number
-  that names no passage (`[9]`, or a year such as `[2024]`), a list glued to a
-  word (`m[1, 2]`), and anything inside inline code or a code block.
+  `[1][3]` or `[2][3]`. A bracket that looks like a citation but names no
+  retrieved passage, such as `[9]` when fewer than nine were found, is removed
+  and counted in `usage.citations_dropped`. Every other bracket stays as
+  written: a year such as `[2024]`, anything with the number 0 (`[0, 1]`), a
+  list glued to a word (`m[1, 2]`), and anything inside inline code or a code
+  block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
   or `page` when the source has one. `url` is set only when the source's link is an
   `http` or `https` page. It never carries a signature or fragment, and a link to the host
   of `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` or to a public cloud store is left out.
+  `document_kind`, `document_version_id`, `source_item_id` and `section_path` say what
+  kind of document it is, which version was indexed, which source item it came from and
+  under which headings.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See
@@ -188,10 +195,10 @@ the same pipeline.
 | `409` | `session_busy` | Another answer is being written in the session, or the first request with this `Idempotency-Key` is still running |
 | `409` | `no_indexed_content` | Nothing is published in the connections the turn may read; no model is called |
 | `409` | `invalid_state` | The request with this `Idempotency-Key` failed; retry with a new key |
-| `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body or other grants |
+| `422` | `validation_error`, `mode_unavailable`, `connection_out_of_scope` | See the request fields above, and [Retry safely](#retry-safely) for an `Idempotency-Key` sent again with another body, or after what the key may read has changed |
 | `429` | `rate_limited` | A rate or concurrency limit refused the request; see [Request rates and concurrency](limits.md#request-rates-and-concurrency) |
 | `503` | `llm_unavailable` | No chat model is configured, the provider is down, or it answered nothing; nothing is stored |
-| `503` | `dependency_unavailable` | A store or retrieval is down; `details.dependency` names it when known. If the answer was generated but could not be stored, nothing is returned or stored |
+| `503` | `dependency_unavailable` | A store, or the embedding or rerank model that retrieval calls, is down; `details.dependency` names a store when known. If the answer was generated but could not be stored, nothing is returned or stored |
 | `504` | `deadline_exceeded` | The completion ran past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS`; see [Deadlines](limits.md#deadlines) |
 
 A completion in a busy session is refused at once rather than queued.
@@ -200,9 +207,9 @@ A completion in a busy session is refused at once rather than queued.
 
 Send an `Idempotency-Key` header, 1 to 128 characters, to make a retry safe:
 within 24 hours the same key and body return the stored answer with no second model
-call, as long as the key may still read the same part of the tenant. Once a grant added
-or revoked changes that part, the same key and body are `422 validation_error` on field
-`Idempotency-Key`.
+call, as long as the key may still read the same part of the tenant and every document
+the answer cites. Once a grant or a removed document changes that, the same key and body
+are `422 validation_error` on field `Idempotency-Key`.
 When a key stays free after a failure and when it needs replacing
 is in [Retry without duplicates](limits.md#retry-without-duplicates).
 
@@ -210,11 +217,9 @@ is in [Retry without duplicates](limits.md#retry-without-duplicates).
 
 `filters` takes `{"and": [...]}` of conditions `{"field", "op", "value"}`:
 
-- `eq` or `in` on an indexed evidence field, such as `document_kind` or
-  `labels`;
-- `gt`, `gte`, `lt` or `lte` on a number field (`fields.<key>`); the evidence
-  fields above match exactly and take no range;
-- `source_scope_id` takes source scope IDs, never numbers;
+- `eq` or `in` on an indexed evidence field, such as `document_kind` or `labels`, with
+  strings only: a page ID is `"123456"`, never a number;
+- `eq`, `gt`, `gte`, `lt` or `lte` with a number on a number field (`fields.<key>`);
 - `connection` with `eq` or `in` and connection refs, which narrows like
   `connections`.
 
@@ -229,11 +234,17 @@ naming are listed in
 
 ## Stream the answer
 
-`"stream": true` answers with `text/event-stream`. The stream is sent once the
-answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
-`response.output_text.delta` with the whole answer in `content`, then
-`response.completed` with the same body as JSON. A request that cannot be
-answered fails with an ordinary HTTP error before the stream opens.
+`"stream": true` answers with `text/event-stream`: `run.started`
+(`session_id`, `mode`, `replayed`), `retrieval.results` with the passages
+found, numbered by retrieval rank (a preview, not the final citation list),
+one `message.delta` per piece of the answer as the model generates it, one
+`citation` per source in its final citation order, `usage`, then
+`run.completed` with the same body as JSON. Validation, session admission and retrieval
+failures return an HTTP error before the stream opens. After retrieval,
+the server sends heartbeat comments while waiting for model output, including
+the first token. A model failure or timeout after the stream opens ends it
+with a numbered `error` event. The stream deadline includes admission time.
+Use `stream: false` for deployments without model streaming support.
 
 While the stream is open, the API runs the request's key check again at least every
 `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from when it last read the
@@ -248,9 +259,6 @@ check covers the key and the tenant, not the projects the turn named:
   once that grant is revoked.
 - A key that loses grants in its own tenant keeps the stream. The answer was
   retrieved under the grants the key had when the turn started.
-
-The `response.*` event names are the 2.0 names and will change when streaming
-moves to its new event contract; do not build on them beyond this release.
 
 ## Retrieval and models
 
@@ -289,7 +297,7 @@ paths. See [Chat models](models.md) for the catalog and per-tenant models.
 | --- | --- | --- |
 | POST | `/v1/chat/sessions` | Create a session, optionally titled and scoped to one project |
 | GET | `/v1/chat/sessions` | List your chat sessions, newest first; `q` searches titles |
-| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; an answer made under other access than the key has now comes back redacted |
+| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; an answer made under other access than the key has now, or that cites a document the key can no longer read, comes back redacted |
 
 The session routes take the key's own tenant, or the one `X-Tenant-Id` names when the
 key's grants span every tenant. Create a session scoped to a project:

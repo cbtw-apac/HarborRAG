@@ -72,7 +72,7 @@ def start_ingestion(  # noqa: PLR0913 - the run options plus the global options
     item_refs: Annotated[
         str | None,
         typer.Option(
-            "--item-refs", metavar="A,B", help="Only these items, e.g. DEMO-1 (not in v2.0.0)."
+            "--item-refs", metavar="A,B", help="Only these items, e.g. DEMO-1 (not in v2.0.1)."
         ),
     ] = None,
     wait: Annotated[
@@ -247,7 +247,7 @@ def resume_ingestion(  # noqa: PLR0913 - the run plus the global options
     config: ConfigOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Resume a paused run, or a running one with a pending pause; else 409 invalid_state."""
+    """Resume a paused run, or an active one with a pending pause; else 409 invalid_state."""
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )

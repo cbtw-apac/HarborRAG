@@ -46,7 +46,7 @@ READ_ERRORS = documented_error_responses(
     {
         404: "The session does not exist or is not the caller's",
         422: "A malformed or foreign cursor, or a limit out of range",
-        503: "The conversation store is unavailable",
+        503: "The conversation store or the permission store is unavailable",
     }
 )
 
@@ -104,7 +104,8 @@ async def list_conversation_messages(
 ) -> MessageList:
     """A session's messages with their citations, newest first.
 
-    An answer made under other access than the key has in the tenant now is redacted.
+    An answer made under other access than the key has in the tenant now, or that cites a
+    document the key can no longer read, is redacted.
     """
     return await operations.list_conversation_messages(
         scope, session_id, cursor=cursor, limit=limit

@@ -58,6 +58,8 @@ class ConfluencePageInput:
         storage: Storage-format body, when not blank.
         rendered_html: Export view body, else the view body, when not blank.
         permissions: Permission data copied to provenance, read-only.
+        owner: Display name of the page's current owner, when the API named one.
+        contributors: Display names of the users who published the page.
     """
 
     page_id: str
@@ -74,6 +76,8 @@ class ConfluencePageInput:
     storage: str | None = None
     rendered_html: str | None = None
     permissions: Mapping[str, Any] = field(default_factory=dict)
+    owner: str | None = None
+    contributors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject blank identity, title, ancestor and label values.
@@ -99,6 +103,10 @@ class ConfluencePageInput:
             raise ValueError("Confluence ancestors require non-empty IDs and titles")
         if any(not label.strip() for label in self.labels):
             raise ValueError("Confluence labels must be non-empty")
+        if self.owner is not None and not self.owner.strip():
+            raise ValueError("Confluence owner must be non-empty when provided")
+        if any(not name.strip() for name in self.contributors):
+            raise ValueError("Confluence contributors must be non-empty")
         object.__setattr__(self, "permissions", MappingProxyType(dict(self.permissions)))
 
     @classmethod
@@ -128,6 +136,7 @@ class ConfluencePageInput:
         version = _mapping(payload.get("version"))
         metadata = _mapping(payload.get("metadata"))
         labels = _mapping(metadata.get("labels")).get("results")
+        history = _mapping(payload.get("history"))
         identity = space_identity(space, default_space_key=default_space_key)
         page_id = str(payload.get("id") or "")
         return cls(
@@ -144,7 +153,24 @@ class ConfluencePageInput:
             adf=_body_value(body, "atlas_doc_format"),
             storage=_text_body_value(body, "storage"),
             rendered_html=(_text_body_value(body, "export_view") or _text_body_value(body, "view")),
+            owner=_display_name(_mapping(history.get("ownedBy"))),
+            contributors=_contributor_names(history),
         )
+
+
+def _display_name(user: Mapping[str, object]) -> str | None:
+    """Return a user's non-blank display name, else ``None``."""
+    name = user.get("displayName")
+    if not isinstance(name, str):
+        return None
+    return name.strip() or None
+
+
+def _contributor_names(history: Mapping[str, object]) -> tuple[str, ...]:
+    """Return the display names of the page's publishers, in API order, without repeats."""
+    publishers = _mapping(_mapping(history.get("contributors")).get("publishers"))
+    names = (_display_name(user) for user in _mapping_sequence(publishers.get("users")))
+    return tuple(dict.fromkeys(name for name in names if name is not None))
 
 
 def _page_title(payload: Mapping[str, object], page_id: str) -> str:

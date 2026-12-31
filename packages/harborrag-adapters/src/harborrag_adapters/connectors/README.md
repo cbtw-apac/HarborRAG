@@ -190,19 +190,19 @@ sharepoint = SharePointConnector(
     SharePointSiteConfig(
         site_url="https://example.sharepoint.com/sites/Knowledge",
         drive_name="Documents",
-        root_path="Shared Documents",
+        root_path="Guides",  # A folder inside the library
         access_token=os.environ["MICROSOFT_GRAPH_TOKEN"],
     )
 )
 ```
 
-For app-only SharePoint sign-in, pass `tenant_id`, `client_id` and `client_secret`
-instead of `access_token`. With `auth_mode="device_code"`, pass `tenant_id`,
-`client_id` and either `token_cache_path` or `harborrag_tenant_id`; delegated access
-uses only the signed-in user's token. `tenant_id` must be a GUID or a domain name:
-anything else raises `ValueError` when the config is built. The sign-in methods each source supports
-are listed in
-[Connections: pick the source type](../../../../../docs/users/connections.md#1-pick-the-source-type).
+For app-only SharePoint sign-in, pass `tenant_id`, `client_id` and `client_secret` instead of
+`access_token`. With `auth_mode="device_code"`, pass `tenant_id`, `client_id` and either
+`token_cache_path` or `harborrag_tenant_id`; delegated access uses only the signed-in user's
+token. `tenant_id` is a GUID or a domain name: a value with characters other than letters,
+digits, `.`, `_` and `-` raises `ValueError` when the config is built. The sign-in methods each
+source supports are listed in [Connections: pick the source
+type](../../../../../docs/users/connections.md#1-pick-the-source-type).
 
 ## Safety and scale
 

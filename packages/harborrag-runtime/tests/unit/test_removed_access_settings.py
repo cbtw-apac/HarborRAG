@@ -6,6 +6,7 @@ Every value is synthetic, and no test expects to find one in an error.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -168,3 +169,37 @@ def test_blank_removed_setting_passed_as_an_argument_is_ignored(blank: str | Non
     settings = RuntimeSettings(corpus_access_mode=blank, corpus_shared_tenant_id=blank)
 
     assert settings.tenant_id == "DEFAULT"
+
+
+@pytest.mark.parametrize(
+    "argument", [ACCESS_MODE, ACCESS_MODE.lower(), "Harborrag_Corpus_Access_Mode"]
+)
+def test_removed_access_setting_passed_by_its_variable_name_stops_start_up(argument: str) -> None:
+    """A removed setting passed by code as its variable's name stops the settings load.
+
+    Kills: a second ``HARBORRAG_`` put before a key that already has one, which matches no
+    removed variable, so the setting is dropped without a word.
+    """
+    with pytest.raises(ValidationError) as raised:
+        RuntimeSettings(**{argument: LEAKED_VALUE})
+
+    assert ACCESS_MODE in str(raised.value)
+    assert LEAKED_VALUE not in str(raised.value)
+
+
+@pytest.mark.parametrize("line", [SHARED_TENANT, SHARED_TENANT.lower()])
+def test_removed_access_setting_in_an_env_file_argument_stops_start_up(
+    tmp_path: Path, line: str
+) -> None:
+    """A removed line in the file ``_env_file`` names stops the settings load.
+
+    Kills: a guard that misses the prefixed keys the env file source passes on.
+    """
+    env_file = tmp_path / "stale.env"
+    env_file.write_text(f"{line}={LEAKED_VALUE}\n", encoding="utf-8")
+
+    with pytest.raises(ValidationError) as raised:
+        RuntimeSettings(_env_file=env_file)
+
+    assert SHARED_TENANT in str(raised.value)
+    assert LEAKED_VALUE not in str(raised.value)

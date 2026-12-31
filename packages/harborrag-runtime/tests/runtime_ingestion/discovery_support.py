@@ -83,6 +83,10 @@ class RecordedSources:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
+    def require_expected_processing(self, processing: object, run_settings: object) -> None:
+        """Accept any processing profile; the real check is synchronous."""
+        del processing, run_settings
+
     def __getattr__(self, name: str) -> Callable[..., Awaitable[None]]:
         """Return an operation that records its name."""
 

@@ -61,6 +61,7 @@ def _reindex(*, document_id: str | None = None) -> ReindexInput:
 
 def _runtime() -> SimpleNamespace:
     return SimpleNamespace(
+        sources=SimpleNamespace(require_expected_processing=lambda *args, **kwargs: None),
         retention=None,
         cleanup=SimpleNamespace(
             run_scope=AsyncMock(
@@ -221,6 +222,28 @@ def test_maintenance_cleanup_rejects_a_failed_batch() -> None:
                 failed=1,
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_job_another_worker_took_over_does_not_fail_the_activity() -> None:
+    """The pass claimed the job, but the worker that took it over counts its outcome.
+
+    Kills the mutant that wants an outcome for every claimed job: the activity then fails
+    after it did its work.
+    """
+    runtime = _runtime()
+    runtime.cleanup.run_scope.return_value = ProjectionCleanupBatch(
+        claimed=2, completed=1, cancelled=0, failed=0
+    )
+
+    result = await MaintenanceActivities(runtime).cleanup_source_projections(_source())
+
+    assert (result.claimed, result.completed) == (2, 1)
+
+
+def test_a_cleanup_result_has_no_more_outcomes_than_claimed_jobs() -> None:
+    with pytest.raises(ValueError, match="outcomes must not exceed claimed jobs"):
+        ProjectionCleanupResult(claimed=1, completed=1, cancelled=1, failed=0)
 
 
 @pytest.mark.asyncio

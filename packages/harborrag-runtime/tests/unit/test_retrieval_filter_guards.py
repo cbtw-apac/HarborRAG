@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from harborrag_adapters.models.runtime import HarborNoHealthyDeploymentError
 from harborrag_core.contracts.errors import HarborUnavailableError, HarborValidationError
 from harborrag_core.indexing import VectorFilter, VectorFilterCondition, VectorSearchResult
 from harborrag_core.models.errors import (
@@ -171,9 +172,10 @@ async def test_a_caller_of_one_source_is_not_told_which_fields_are_indexed():
     [
         (HarborEmbedConnectionError("refused by host-1"), HarborUnavailableError),
         (HarborEmbedRateLimitError("limit of host-1"), HarborUnavailableError),
+        (HarborNoHealthyDeploymentError("host-1", retryable=True), HarborUnavailableError),
         (HarborEmbedAuthenticationError("bad key"), HarborEmbedAuthenticationError),
     ],
-    ids=["down", "rate-limited", "bad-key"],
+    ids=["down", "rate-limited", "no-healthy-deployment", "bad-key"],
 )
 async def test_an_embedding_outage_is_an_unavailable_dependency(
     monkeypatch: pytest.MonkeyPatch, failure: Exception, raised: type[Exception]
@@ -181,7 +183,9 @@ async def test_an_embedding_outage_is_an_unavailable_dependency(
     """Only a failure a later try may not meet is reported as an unavailable dependency.
 
     Mutants killed: the model's own error passed on, which HTTP answers as an internal error
-    that clients do not retry; and a rejected key reported as an outage to wait for.
+    that clients do not retry; the router's error, which belongs to no model family, passed
+    on once a provider has failed a few times; and a rejected key reported as an outage to
+    wait for.
     """
     service = RuntimeRetrievalService(
         resources=_resources(

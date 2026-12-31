@@ -26,7 +26,7 @@ from harborrag_adapters.repositories.backends.sqlalchemy import enforce_sqlite_f
 DEFAULT_DSN = "sqlite+aiosqlite:///./harborrag_control.db"
 _URI_FLAGS = frozenset({"true", "1"})
 ACCESS_POOL_SIZE = 5
-ACCESS_MAX_OVERFLOW = 5
+ACCESS_MAX_OVERFLOW = 8
 ACCESS_POOL_RECYCLE_SECONDS = 1800
 """Age in seconds after which a pooled access connection is replaced at its next checkout.
 

@@ -126,6 +126,8 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
                     force_reprocess=request.force_reprocess,
                 ),
                 connection=connection,
+                chunking_config=self._runtime.chunking_config,
+                chunking_strategies=self._runtime.chunking_strategies,
             )
         except SourceMappingError as error:
             raise ApplicationError(

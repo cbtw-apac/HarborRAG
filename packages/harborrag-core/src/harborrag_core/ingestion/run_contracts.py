@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeGuard
 
+from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.limits import (
     MAX_RETRY_DOCUMENT_IDS,
@@ -16,6 +17,29 @@ from harborrag_core.ingestion.limits import (
     validate_source_orchestration_limits,
 )
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
+
+RETIRED_PARSER_FIELDS = ("pdf_parser", "ocr_enabled", "ocr_languages", "max_pdf_pages")
+
+
+class RetiredParserSettingsError(HarborValidationError):
+    """A stored run requires parser overrides unavailable on this worker."""
+
+
+def require_supported_parser_settings(value: object) -> None:
+    """Reject legacy overrides before a stored request or plan can be replayed.
+
+    Old payloads always included all four fields, even when none was pinned.
+
+    Raises:
+        RetiredParserSettingsError: A run pinned at least one retired override.
+    """
+    if isinstance(value, Mapping) and any(
+        value.get(field) is not None for field in RETIRED_PARSER_FIELDS
+    ):
+        raise RetiredParserSettingsError(
+            "This run pinned retired parser settings. Start a new ingestion "
+            "with the current parser catalog."
+        )
 
 
 class RunKind(StrEnum):
@@ -88,8 +112,6 @@ class RunSettings:
         batch_size: Documents per batch workflow override.
         max_document_mb: Largest document size in megabytes a capture will fetch.
         file_types: File extensions a capture will fetch.
-        max_pdf_pages: Largest PDF page count a capture will accept.
-        ocr_enabled: Whether the text in image documents is read.
         chunk_overlap_tokens: Tokens repeated between consecutive chunks.
         embedding_batch_size: Chunks embedded per encoding API call.
     """
@@ -102,8 +124,6 @@ class RunSettings:
     batch_size: int | None = None
     max_document_mb: int | None = None
     file_types: tuple[str, ...] | None = None
-    max_pdf_pages: int | None = None
-    ocr_enabled: bool | None = None
     chunk_overlap_tokens: int | None = None
     embedding_batch_size: int | None = None
 
@@ -118,8 +138,6 @@ class RunSettings:
             "batch_size": self.batch_size,
             "max_document_mb": self.max_document_mb,
             "file_types": list(self.file_types) if self.file_types is not None else None,
-            "max_pdf_pages": self.max_pdf_pages,
-            "ocr_enabled": self.ocr_enabled,
             "chunk_overlap_tokens": self.chunk_overlap_tokens,
             "embedding_batch_size": self.embedding_batch_size,
         }
@@ -130,9 +148,14 @@ class RunSettings:
 
         A field of the wrong type, such as a boolean where a count belongs, makes the
         whole value ``None``, so a damaged request never pins a setting.
+
+        Raises:
+            RetiredParserSettingsError: A legacy run pinned parser settings that
+                the boot parser can no longer honor.
         """
         if not isinstance(value, dict):
             return None
+        require_supported_parser_settings(value)
         revision = value.get("settings_revision")
         max_tokens = value.get("chunk_max_tokens")
         concurrency = value.get("document_concurrency")
@@ -141,8 +164,6 @@ class RunSettings:
         batch_size = value.get("batch_size")
         max_document_mb = value.get("max_document_mb")
         file_types = value.get("file_types")
-        max_pdf_pages = value.get("max_pdf_pages")
-        ocr_enabled = value.get("ocr_enabled")
         chunk_overlap_tokens = value.get("chunk_overlap_tokens")
         embedding_batch_size = value.get("embedding_batch_size")
         if (
@@ -154,8 +175,6 @@ class RunSettings:
             or not _is_optional_count(batch_size)
             or not _is_optional_count(max_document_mb)
             or not (file_types is None or _is_string_list(file_types))
-            or not _is_optional_count(max_pdf_pages)
-            or not (ocr_enabled is None or isinstance(ocr_enabled, bool))
             or not _is_optional_count(chunk_overlap_tokens)
             or not _is_optional_count(embedding_batch_size)
         ):
@@ -169,8 +188,6 @@ class RunSettings:
             batch_size,
             max_document_mb,
             tuple(file_types) if file_types is not None else None,
-            max_pdf_pages,
-            ocr_enabled,
             chunk_overlap_tokens,
             embedding_batch_size,
         )

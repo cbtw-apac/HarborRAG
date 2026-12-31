@@ -38,18 +38,19 @@ It leaves out:
 
 - Unanswered user messages and assistant messages without a question.
 - Partial or empty answers.
-- Exchanges whose answer the history would show redacted to the asking key: those made
-  under other access than the key has in the tenant now, and every one stored before
-  2.1.0. The question is left out with its answer. The classic-mode scope check reads the same three exchanges and sends
-  each such answer empty. See [Redacted answers](#redacted-answers).
+- Exchanges whose answer the history would show redacted to the asking key; see
+  [Redacted answers](#redacted-answers). The question is left out with its answer. The
+  classic-mode scope check reads the same three exchanges and sends each such answer
+  empty.
 
 The model's context budget may keep fewer exchanges. If history cannot be read,
-the turn continues with an empty window and the log records identifiers, never
-message content.
+an `instant` turn continues with an empty window and the log records
+identifiers, never message content. A `classic` turn fails, because its scope
+check reads the history first.
 
 Retrieval always searches the raw question, in both modes. Chat completions do
 not run rolling summaries, query rewriting, long-term recall or fact
-extraction, and 2.0.0 has no SDK call that does: see
+extraction, and 2.0.1 has no SDK call that does: see
 [Removed memory settings](#removed-memory-settings).
 
 ## Persistence and titles
@@ -67,9 +68,7 @@ return an answer that history does not hold. A one-off question, asked without
 
 A session starts with no title. After its first stored exchange, the server
 titles it with up to ten words of the question, capped at 80 characters, with
-no model call. Competing workers cannot overwrite each other's title. A
-rename through the SDK, including clearing the title, always wins over the
-automatic title.
+no model call. Competing workers cannot overwrite each other's title.
 
 Messages from 1.x agent runs read back as plain user and assistant messages:
 their tool-call steps were removed on upgrade, and their empty assistant steps
@@ -112,14 +111,24 @@ Both lists answer `{"items": [...], "next_cursor": null}`:
 
 Each answer is stored with a fingerprint of the part of the tenant the asking key could
 read. The history shows an answer whole only to a key whose access in the tenant has
-the same fingerprint now. Any other answer comes back with `content: ""`,
-`citations: []` and `redacted: true`:
+the same fingerprint now, and which can still read every document the answer cites. Any
+other answer comes back with `content: ""`, `citations: []` and `redacted: true`:
 
 - An answer stored before 2.1.0 has no fingerprint, so it always comes back redacted.
 - Any change to what the key may read in the tenant redacts the answers made before it,
   a widened grant included. Answers made after the change show whole.
 - A grant change reaches the history within the access cache time,
   `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, at most 60 seconds.
+- An answer that cites a document HarborRAG no longer serves comes back redacted to every
+  key, a tenant-wide one included. That is so once the document's connection or project
+  has been removed, with or without `purge=true`, or an ingestion has retired the document
+  because its source no longer has it. The answer shows again once the same connection
+  ingests the document again. A document that is only updated redacts nothing.
+- Only the documents an answer cites count. An answer that repeats text of a removed
+  document without citing it stays readable, for example a later answer in the same
+  session that built on an earlier one.
+- Redacting hides an answer and does not delete it. To delete the stored text, erase the
+  user's history; see [Erase a user's history](#erase-a-users-history).
 - A redacted answer keeps its `message_id`, `mode` and `trace_id`. Your own questions
   are never redacted.
 - A new turn in the session does not send a redacted answer to the model either; see
@@ -131,7 +140,7 @@ endpoints.
 
 ## Erase a user's history
 
-2.0.0 has no HTTP route or CLI command that erases history. From Python,
+2.0.1 has no HTTP route or CLI command that erases history. From Python,
 `MemoryAdministrationService.erase_user` in `harborrag_runtime.memory.administration`
 erases everything kept for one user in one tenant:
 
@@ -144,7 +153,7 @@ erases everything kept for one user in one tenant:
 
 It returns an `ErasureReport`, whose `as_dict()` gives the counts `memories`,
 `index_points`, `sessions`, `conversation_messages_cleared` and
-`completion_requests`. 2.0.0 writes no memories itself; `memories` counts the
+`completion_requests`. 2.0.1 writes no memories itself; `memories` counts the
 ones earlier releases stored.
 
 A 2.0.0a2 application that called `HarborRAG().memory.extract` also stored a vector for
@@ -153,7 +162,7 @@ Qdrant collection, such as `harborrag_DEFAULT_memories`. A vector holds the memo
 embedding and owner IDs, not its text. `erase_user` deletes those vectors only when the
 service is given the memory index, a `QdrantMemoryIndex` from
 `harborrag_adapters.repositories.vector`, as `index`; without it, `index_points` stays 0
-and the vectors remain. 2.0.0 never reads that collection, so you can also delete the
+and the vectors remain. 2.0.1 never reads that collection, so you can also delete the
 whole collection in Qdrant to remove every such vector at once.
 
 While a session of the user is answering a turn, the erasure fails with a

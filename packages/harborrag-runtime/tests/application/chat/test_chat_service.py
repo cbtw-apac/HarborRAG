@@ -61,7 +61,7 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     options = await _options(service)
@@ -96,6 +96,10 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
             "snippet": "HarborRAG is a retrieval-augmented generation platform.",
             "url": None,
             "page": None,
+            "document_version_id": None,
+            "document_kind": None,
+            "section_path": [],
+            "source_item_id": None,
         }
     ]
     assert set(response.data) == {
@@ -123,7 +127,7 @@ async def test_both_model_calls_of_a_turn_carry_the_callers_key_id() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     options = await _options(service)
@@ -146,7 +150,7 @@ async def test_chat_completion_hides_provider_failure_details() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     options = await _options(service, tenant_id="DEFAULT")
@@ -171,7 +175,7 @@ async def test_chat_completion_defaults_to_vector_only_retrieval() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     options = await _options(service)
@@ -195,7 +199,7 @@ async def test_chat_completion_recalls_at_most_three_exchanges() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     options = await _options(service)

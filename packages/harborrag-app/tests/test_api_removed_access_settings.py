@@ -8,14 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.settings import (
-    REMOVED_AUTH_VARIABLES,
-    ApiSettings,
-    reject_removed_auth_settings,
-)
+from harborrag_app.api.settings import ApiSettings, reject_removed_auth_settings
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.composition import selection
-from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.config.settings import REMOVED_AUTH_VARIABLES, RuntimeSettings
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -67,6 +63,20 @@ def test_removed_auth_settings_refuse_start(name: str) -> None:
     assert name in REMOVED_AUTH_VARIABLES
     assert name in str(raised.value)
     reject_removed_auth_settings({name: ""})
+
+
+@pytest.mark.parametrize("exported", ["harborrag_auth_secret", "Harborrag_Auth_Secret"])
+def test_removed_auth_setting_in_any_case_refuses_start(exported: str) -> None:
+    """The refusal names the variable as the documentation spells it, not its value.
+
+    Kills: an exact-case match. 2.0 read the lowercase spelling, so an operator who used it
+    would believe signed sessions still work.
+    """
+    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_SECRET") as raised:
+        reject_removed_auth_settings({exported: LEAKED_VALUE})
+
+    assert LEAKED_VALUE not in str(raised.value)
+    reject_removed_auth_settings({exported: "  "})
 
 
 def test_removed_auth_setting_message_never_holds_its_value() -> None:

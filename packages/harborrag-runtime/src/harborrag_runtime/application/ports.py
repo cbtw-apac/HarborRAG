@@ -1,19 +1,30 @@
 """Port that every application service implements for the HTTP and CLI transports.
 
 `BaseAppService` holds the contract; optional capabilities default to a no-op so a
-concrete service overrides only what it supports.
+concrete service overrides only what it supports. Mark each of those overrides with
+``typing.override``: a rename then fails the type check instead of silently bringing the
+no-op back.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
+from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.memory.access import MemoryAccess
 
 from .chat.options import ChatExecutionOptions
 from .schemas import AppResponse
+
+if TYPE_CHECKING:
+    from harborrag_core.ports.source_freshness import SourceFreshnessReport
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.config.settings import RuntimeSettings
+
+    from .control_plane.settings_import import SeedOutcome
 
 
 class BaseAppService(ABC):
@@ -24,6 +35,19 @@ class BaseAppService(ABC):
         """Return the service's health without contacting external systems."""
         raise NotImplementedError
 
+    @property
+    @abstractmethod
+    def runtime_settings(self) -> RuntimeSettings:
+        """The runtime settings the service was composed from."""
+        raise NotImplementedError
+
+    def lend_access(self, access: AccessService) -> None:
+        """Check access in search and chat through ``access``, where the service searches.
+
+        Call it before the first search. The lender closes ``access``, after this service.
+        """
+        del access
+
     async def runtime_health(self) -> AppResponse:
         """Return live runtime health where the selected service supports it."""
         return self.health()
@@ -31,6 +55,10 @@ class BaseAppService(ABC):
     async def tenants_with_data(self) -> list[str]:
         """List the tenants holding a project or a connection where the service supports it."""
         return []
+
+    async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+        """Count the stored rows no listing shows, where the service supports it."""
+        return ()
 
     async def recover_pending_submissions(self, *, limit: int = 100) -> int:
         """Recover durable workflow starts where the concrete service supports it."""
@@ -45,6 +73,39 @@ class BaseAppService(ABC):
     async def sync_ingestion_progress(self) -> int:
         """One progress-bridge poll tick where the concrete service supports it."""
         return 0
+
+    async def start_config_provider(self) -> None:
+        """Start reading tenant settings where the service supports it."""
+        return
+
+    async def import_connectors_once(self) -> int:
+        """Import ``connectors.yaml`` on a fresh install where the service supports it."""
+        return 0
+
+    async def seed_settings_once(self) -> SeedOutcome | None:
+        """Seed an empty settings log from the settings file where the service supports it."""
+        return None
+
+    async def sync_declared_schedules(self) -> dict[str, int] | None:
+        """Reconcile the declared schedules where the service supports it."""
+        return None
+
+    async def run_schedule_slots(self) -> None:
+        """Serve schedule slots until cancelled where the service supports it."""
+        return
+
+    async def resume_connection_removals(self) -> int:
+        """Finish interrupted removals where the service supports it."""
+        return 0
+
+    async def source_freshness(self, *, limit: int) -> SourceFreshnessReport | None:
+        """Read every tenant's source freshness; ``None`` where the service cannot."""
+        del limit
+        return None
+
+    async def aclose(self) -> None:
+        """Release what the service holds."""
+        return
 
     async def create_chat_session(  # noqa: PLR0913 - one component of the new session per argument
         self,

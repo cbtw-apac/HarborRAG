@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
+from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.ingestion_contracts import IngestionGateway
@@ -47,11 +48,17 @@ def prepare_configured_source_submission(
     submission: SourceSubmission,
     *,
     connection: ResolvedConnection,
+    chunking_config: ChunkingConfig | None = None,
+    chunking_strategies: tuple[ChunkStrategy, ...] = (),
 ) -> PreparedSourceSubmission:
     """Translate the shared ingestion batch policy at composition only.
 
     Reads only the ingestion section: this runs on the direct path too, which
     never connects to Temporal and must not be failed by its deployment config.
+
+    ``chunking_config`` and ``chunking_strategies`` must be the ones the worker that
+    runs the source was built with. Otherwise the submitted processing identity differs
+    from the worker's, and the worker rejects the run.
     """
     defaults = TemporalRuntimeConfig.ingestion_from_settings(settings)
     return prepare_source_submission(
@@ -62,6 +69,8 @@ def prepare_configured_source_submission(
             batch_size=defaults.batch_size,
             document_concurrency=defaults.document_concurrency,
         ),
+        chunking_config=chunking_config,
+        chunking_strategies=chunking_strategies,
     )
 
 

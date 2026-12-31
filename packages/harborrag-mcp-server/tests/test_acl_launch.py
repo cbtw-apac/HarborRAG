@@ -338,6 +338,38 @@ def test_postgres_key_store_is_still_accepted_at_start(
     cli._refuse_removed_settings(argparse.ArgumentParser())
 
 
+@pytest.mark.parametrize(
+    ("exported", "named"),
+    [
+        ("harborrag_mcp_key_store", "HARBORRAG_MCP_KEY_STORE"),
+        ("Harborrag_Mcp_Key_Store", "HARBORRAG_MCP_KEY_STORE"),
+        ("harborrag_mcp_reader_tenant_id", "HARBORRAG_MCP_READER_TENANT_ID"),
+        ("Harborrag_Mcp_Reader_Tenant_Id", "HARBORRAG_MCP_READER_TENANT_ID"),
+    ],
+)
+def test_removed_setting_in_any_case_is_refused_at_start(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exported: str,
+    named: str,
+) -> None:
+    """A removed setting stops the start in any case, named as the documentation spells it.
+
+    ``HARBORRAG_MCP_KEY_STORE=postgres`` beside another spelling does not hide it.
+
+    Kills: an exact-case lookup, which starts without a word on a setting the operator
+    believes still applies; a lookup that keeps one of two spellings.
+    """
+    monkeypatch.setenv(exported, "file")
+    monkeypatch.setenv("HARBORRAG_MCP_KEY_STORE", "postgres")
+
+    with pytest.raises(SystemExit) as exited:
+        cli._refuse_removed_settings(argparse.ArgumentParser())
+
+    assert exited.value.code == 2
+    assert named in capsys.readouterr().err
+
+
 def test_yaml_key_store_is_refused_at_start(
     launch: _Launch,
     transport: _Transport,

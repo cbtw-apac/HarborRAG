@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 from jsonschema import Draft202012Validator
 from test_authoritative_retrieval import CONTEXT, SCOPE, SearchRepository, access_with
@@ -155,20 +157,72 @@ def test_an_unindexed_key_is_rejected_with_the_supported_list(key: str) -> None:
     assert "issue_key" in str(caught.value)
 
 
-def test_a_range_on_an_exact_match_key_is_refused() -> None:
-    """A range condition on a keyword key is rejected."""
-    with pytest.raises(HarborValidationError, match="exact-match only"):
-        validate_evidence_filter(
-            VectorFilter(
-                must=[
-                    VectorFilterCondition(
-                        field="created_at",
-                        operator=FilterOperator.GREATER_THAN_OR_EQUAL,
-                        value=3,
-                    )
-                ]
-            )
-        )
+def _condition(field: str, operator: FilterOperator, value: object) -> VectorFilter:
+    return VectorFilter(must=[VectorFilterCondition(field=field, operator=operator, value=value)])
+
+
+@pytest.mark.parametrize(
+    ("operator", "value"),
+    [
+        pytest.param(FilterOperator.GREATER_THAN_OR_EQUAL, 3, id="range"),
+        pytest.param(FilterOperator.EQUALS, 123456, id="equals-number"),
+        pytest.param(FilterOperator.EQUALS, True, id="equals-bool"),
+        pytest.param(FilterOperator.EQUALS, None, id="equals-nothing"),
+        pytest.param(FilterOperator.NOT_EQUALS, 123456, id="not-equals-number"),
+        pytest.param(FilterOperator.IN, ["123456", 123457], id="in-with-a-number"),
+        pytest.param(FilterOperator.NOT_IN, [123456], id="not-in-numbers"),
+    ],
+)
+def test_an_exact_match_key_takes_text_only(operator: FilterOperator, value: object) -> None:
+    """A keyword key refuses what its text never equals, such as a page ID sent as a number."""
+    with pytest.raises(HarborValidationError, match="exact-match only") as caught:
+        validate_evidence_filter(_condition("page_id", operator, value))
+
+    assert caught.value.details == {"exact_match_only": ["page_id"]}
+
+
+@pytest.mark.parametrize(
+    ("operator", "value"),
+    [
+        pytest.param(FilterOperator.EQUALS, None, id="nothing"),
+        pytest.param(FilterOperator.EQUALS, 2**63, id="beyond-64-bits"),
+        pytest.param(FilterOperator.EQUALS, -(2**63) - 1, id="below-64-bits"),
+        pytest.param(FilterOperator.EQUALS, 10**400, id="beyond-a-double"),
+        pytest.param(FilterOperator.EQUALS, math.nan, id="not-a-number"),
+        pytest.param(FilterOperator.GREATER_THAN, 10**400, id="bound-beyond-a-double"),
+        pytest.param(FilterOperator.LESS_THAN, math.inf, id="infinite-bound"),
+        pytest.param(FilterOperator.IN, [3, 5], id="list-of-numbers"),
+    ],
+)
+def test_a_value_no_source_field_holds_is_refused(operator: FilterOperator, value: object) -> None:
+    """A value that matches nothing, or that a backend cannot send, is named, not searched."""
+    with pytest.raises(HarborValidationError, match="unsupported value") as caught:
+        validate_evidence_filter(_condition("fields.points", operator, value))
+
+    assert caught.value.details == {"unsupported_value": ["fields.points"]}
+
+
+@pytest.mark.parametrize(
+    ("field", "operator", "value"),
+    [
+        ("page_id", FilterOperator.EQUALS, "123456"),
+        ("page_id", FilterOperator.IN, ["123456", "123457"]),
+        ("page_id", FilterOperator.EXISTS, False),
+        ("fields.points", FilterOperator.EQUALS, 5),
+        ("fields.points", FilterOperator.NOT_EQUALS, 3.5),
+        ("fields.points", FilterOperator.LESS_THAN, -2.5),
+        ("fields.points", FilterOperator.GREATER_THAN_OR_EQUAL, -(2**63)),
+        ("fields.points", FilterOperator.LESS_THAN_OR_EQUAL, 2**63 - 1),
+        ("fields.remote", FilterOperator.EQUALS, True),
+        ("fields.skill_set", FilterOperator.EQUALS, "BE-Java"),
+        ("fields.skill_set", FilterOperator.IN, ["BE-Java", "QA"]),
+    ],
+)
+def test_a_value_its_key_can_hold_is_accepted(
+    field: str, operator: FilterOperator, value: object
+) -> None:
+    """Text matches every key, and a source field also takes a number or a bool."""
+    validate_evidence_filter(_condition(field, operator, value))
 
 
 def test_the_filters_schema_is_rendered_from_the_provisioned_indexes() -> None:

@@ -1,4 +1,4 @@
-"""Independent Postgres, MinIO, Qdrant, and FalkorDB smoke assertions."""
+"""Independent Postgres, RustFS, Qdrant, and FalkorDB smoke assertions."""
 
 from __future__ import annotations
 

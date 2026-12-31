@@ -203,7 +203,28 @@ def build_document_metadata(
     drive: dict[str, Any],
     checksum: str,
 ) -> SharePointMetadata:
-    """Build parsed provenance metadata for a loaded SharePoint file."""
+    """Build parsed provenance metadata for a loaded SharePoint file.
+
+    ``filename`` repeats the drive item's name because the parser only looks
+    for ``filename`` or ``file_name``. Without it the parser has no reliable
+    suffix: Office files open through ``_layouts/15/Doc.aspx?...``, and Graph
+    can report a ``.csv`` as ``application/vnd.ms-excel``, which alone selects
+    the Excel engine.
+
+    The file name picks the format only within one parser family. CSV and Excel
+    share the spreadsheet family, so ``.csv`` wins there. When the name and a
+    non-generic MIME type point to different families, such as ``.html``
+    reported as Excel, the parser registry raises ``UnsupportedFormatError``.
+
+    Args:
+        item: Microsoft Graph drive item payload.
+        site: Resolved site payload.
+        drive: Payload of the drive that holds the item.
+        checksum: Checksum of the downloaded file content.
+
+    Returns:
+        The structured metadata for the file.
+    """
     parent = item.get("parentReference", {})
     item_id = str(item.get("id") or "")
     title = item_name(item)
@@ -220,6 +241,7 @@ def build_document_metadata(
         drive_type=drive.get("driveType"),
         item_id=item_id,
         item_name=title,
+        filename=title,
         url=_web_url(item),
         path=item_path(item),
         size=int(item.get("size") or 0),

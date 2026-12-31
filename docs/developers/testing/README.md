@@ -119,7 +119,8 @@ of the smoke helpers. Run the scripts with the workspace's Python environment.
 The scripts read credentials from the git-ignored `env/` folder, which
 `scripts/deployment/dev.sh bootstrap` creates from the templates in `env-example/`; first-time
 setup is in the [Quick Start](../../getting-started/quick-start.md). Connector checks read
-`env/.env.connector` and `env/.env.parser`. Model and repository checks read the file that
+`env/.env.connector` and `env/.env.parser`, or only the file `HARBOR_SMOKE_ENV_FILE` names
+when it is set. Model and repository checks read the file that
 `HARBOR_SMOKE_ENV_FILE` names, or a repository-root `.env` when it is unset, and never replace
 a variable you already exported. Never commit populated files.
 
@@ -131,13 +132,15 @@ python packages/harborrag-adapters/tests/connectors/smoke/jira.py
 python packages/harborrag-adapters/tests/connectors/smoke/run_all.py
 ```
 
-Model checks:
+Model checks need a provider for each family, which `env/.env.models` does not set. Put the
+values in a file of their own, as the
+[model smoke README](../../../packages/harborrag-adapters/tests/models/smoke/README.md)
+describes:
 
 ```bash
-export HARBOR_SMOKE_ENV_FILE=env/.env.models
-python packages/harborrag-adapters/tests/models/smoke/chat.py
-python packages/harborrag-adapters/tests/models/smoke/embed.py
-python packages/harborrag-adapters/tests/models/smoke/rerank.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/chat.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/embed.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/rerank.py
 ```
 
 Parser check, on a PDF of your own, with the
@@ -207,6 +210,22 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
   uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider
 ```
 
+Run only one pytest session at a time on a PostgreSQL server. Each session copies a template
+database of its own, but login roles belong to the whole server. Each test that lets a role log
+in sets a new password for it, which locks out another session that uses the role.
+
+The server must be a disposable one, because its own log can hold a login password the tests
+generated. With `log_statement = all` it logs bound parameters, and a role change that fails is
+logged with its `ALTER ROLE` statement.
+
+A session that is killed leaves its template database, `harborrag_acl_template_<worker>_<random>`,
+and the copies its running tests made, `harborrag_acl_<random>`. Recreate the server, or drop each
+one while no session runs:
+
+```sql
+DROP DATABASE "harborrag_acl_template_main_0123456789abcdef" WITH (FORCE);
+```
+
 In strict mode, a run of `-m acl` must also select at least one test of each layer: `unit`,
 `contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
 usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
@@ -249,13 +268,12 @@ Check these settings before running the reset.
 - `HARBORRAG_ENV` is `dev`, exported or as a line in `env/.env.api`. The reset refuses to
   run when it names another environment, and also when nothing names it.
   `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`.
-- `HARBORRAG_LOCAL_SOURCE_ROOT` names the folder the workers read local sources from, such
-  as `/data/sources`. If `env/.env.database` lacks it, add it as
-  `env-example/.env.database.example` has it.
-- The folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
-  exists and you can write to it. The stack mounts that folder into its workers. Write it
-  as a plain `LOCAL_SOURCE_PATH=<folder>` line, with no `export` and no spaces around `=`,
-  because `scripts/deployment/dev.sh` reads only that form.
+- `LOCAL_SOURCE_PATH` in `env/.env.connector` names a folder that exists and that you can
+  write to. The stack mounts that folder into its workers at `/data/sources`. The setting
+  has no default: when it is missing or blank, the stack mounts no folder and the reset
+  stops. If `CONNECTOR_ENV_FILE` names another file than `env/.env.connector`, export it for
+  the reset as you did for `scripts/deployment/dev.sh`. The reset stops when that file is
+  missing.
 
 Run the command from the checkout root.
 
@@ -272,9 +290,9 @@ It checks project and connection names together across both tenants before repai
 any connection. For example, only `canary-internal-eng/extra` is removable. A connection
 called `extra` in a different project stops the reset.
 
-The command stops if a connection is being removed or uses a connector other than
-`local_file`. After checking all connections, it restores the expected folder,
-`fail_on_error` and `checksum_mode` for each source it keeps.
+The command stops if a connection is being removed, uses a connector other than
+`local_file`, or has an ingestion that has not ended. After checking all connections, it
+restores the expected folder, `fail_on_error` and `checksum_mode` for each source it keeps.
 
 The reset writes the corpus documents to `.harborrag-acl-canary/<tenant>/<source>/` inside
 the mounted folder, with folders at mode 0755 and files at 0644 so the workers' own user can
@@ -294,7 +312,9 @@ Each source's ingestion, and each source removal, waits at most ten minutes in a
 the stack does not answer by then is cancelled, and a write is never cut short. A run still
 going at the end is left running, and the message gives the command that cancels it. A
 removal still going is named by its job, and the command can take a little longer to exit
-while that removal ends in the background.
+while that removal ends in the background. The API retries a removal that failed, and the
+reset refuses to run until the connection is gone. The message gives the command that shows
+when it is.
 
 If resetting the tenants fails, the command tries to revoke every key it issued and
 leaves the keys file as it was. When some keys could not be revoked, the message says
@@ -312,8 +332,13 @@ file. Check the file after any crash because the rename might not have persisted
 The reset closes its connections to the control database when it ends. If closing fails
 after a reset that succeeded, the command still writes the keys file, then exits 1 with a
 message that the keys in the file are live and names the error's type. The file is
-complete, so there is nothing to run again. If closing fails after a reset that failed,
-the message adds that to what it says about the revoked keys.
+complete, so there is nothing to run again. If closing fails after a reset that failed
+part way, the message adds that to what it says about the revoked keys. After a refusal, or
+when the keys file could not be written, only a warning says that closing failed.
+
+A reset that fails after it reached the stack prints the warnings logged so far, then its
+error. A warning gives the error's type for a store that did not close, and the ID of a key
+that could not be revoked. None shows a raw key.
 
 ### The keys file
 
@@ -373,7 +398,10 @@ The other tests carry the `e2e` and `acl` markers. `make acl-e2e` runs them seri
 `acl-gates` job keeps them on one worker through their `acl_postgres` group. Leave
 `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
 instances. The tests create databases and change login roles on the PostgreSQL server.
-They use a private Qdrant namespace and simulate outages by cutting local proxies.
+They use a private Qdrant namespace and simulate outages by cutting local proxies. While
+only the search login is cut, the admin routes and the list of chat sessions still answer a
+cached key for one cache window, so the outage tests wait that long before they expect `503`
+there.
 
 ```bash
 export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'
@@ -387,8 +415,9 @@ Use an isolated development stack. [Reset the test tenants](#reset-the-test-tena
 first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
 `HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
 `HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
-from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
-differs from the 60-second default.
+from the checkout root. The suites cannot read the API's `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`,
+so they give each change of access 60 seconds to show, the longest that setting allows, plus a
+few seconds of margin. A stack that sets less needs no change here.
 
 ```bash
 unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
@@ -401,8 +430,13 @@ Strict mode treats those skips as failures. The demo changes grants and issues t
 keys. The suite records the existing IDs before each temporary write. If a response
 is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
 the `employees` source only if it is missing. If the admin API stays unreachable, reset the
-test tenants before rerunning. The stack retains audit history, the reusable user
-`demo.hr@example.com` and an answered chat session for `hr.user`.
+test tenants before rerunning. The stack retains the reusable user `demo.hr@example.com` and
+an answered chat session for `hr.user`.
+
+Every run, of the parity suite below too, also leaves the keys it issued, revoked, and the
+audit rows of its changes. No command deletes a revoked key or an audit row, and
+`harborrag acl canary-reset` only revokes keys. They stay for as long as the stack keeps its
+control database.
 
 **Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
 `make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:
@@ -464,8 +498,7 @@ It runs three steps and stops at the first one that fails:
    - the MCP server's `/healthz` does not answer 200;
    - `HARBORRAG_CONTROL_DB_URL` does not name the stack's PostgreSQL;
    - that database's Alembic revision is not your checkout's newest one, so the images
-     were built from other code;
-   - `HARBORRAG_LOCAL_SOURCE_ROOT` is not set.
+     were built from other code.
 
    Its HTTP requests stay on this machine. The database it reads is whichever one
    `HARBORRAG_CONTROL_DB_URL` names, and it never prints that URL. Rebuild the images with
@@ -509,9 +542,12 @@ or `release/**` keeps its own run so a release can verify its exact commit.
 | Merge group, manual test run or push to a landing branch | Full |
 
 Changing a draft to ready for review starts fresh checks. Further commits on a ready
-pull request follow the same rules. Changing the target branch recalculates test scope.
-Title and description edits do not restart tests. Only changing the
-`contract-break-approved` label reruns the API check among label changes.
+pull request follow the same rules. Title and description edits start no checks. Only
+changing the `contract-break-approved` label reruns the API check among label changes.
+
+Changing the target branch starts no checks either, and the results from the old target
+stay on the pull request. Update the branch, or close and reopen the pull request, to
+check it against the new target before you merge it.
 
 **Full** runs verify wheels in clean environments alongside package, integration and
 strict ACL tests. The coverage gate combines their test data and enforces 90% coverage.

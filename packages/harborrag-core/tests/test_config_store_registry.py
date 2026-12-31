@@ -30,10 +30,9 @@ CAPTURE_FILE_TYPES = [
     ".html",
 ]
 
-SETTING_KEYS = (
+FIFTEEN_KEYS = (
     "capture.file_types",
     "capture.max_document_mb",
-    "capture.max_pdf_pages",
     "chunking.max_tokens",
     "chunking.overlap_tokens",
     "embedding.batch_size",
@@ -42,7 +41,6 @@ SETTING_KEYS = (
     "ingestion.concurrency",
     "ingestion.max_attempts",
     "models.embedding",
-    "parsing.ocr.enabled",
     "retrieval.rerank",
     "retrieval.top_k",
     "schedules.enabled",
@@ -51,8 +49,8 @@ SETTING_KEYS = (
 )
 
 
-def test_registry_holds_exactly_the_listed_keys() -> None:
-    assert SettingsRegistry.default().keys() == SETTING_KEYS
+def test_registry_holds_exactly_the_fifteen_keys() -> None:
+    assert SettingsRegistry.default().keys() == FIFTEEN_KEYS
 
 
 def test_defaults_match_todays_knobs() -> None:
@@ -63,7 +61,6 @@ def test_defaults_match_todays_knobs() -> None:
     assert defaults == [
         CAPTURE_FILE_TYPES,
         20,
-        200,
         1200,
         None,
         32,
@@ -72,7 +69,6 @@ def test_defaults_match_todays_knobs() -> None:
         8,
         None,
         None,
-        True,
         False,
         5,
         True,
@@ -94,7 +90,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     assert [(group["name"], group["title"]) for group in groups] == [
         ("retrieval", "Retrieval"),
         ("capture", "Capture"),
-        ("parsing", "Parsing"),
         ("chunking", "Chunking"),
         ("embedding", "Embedding"),
         ("ingestion", "Ingestion"),
@@ -103,7 +98,7 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     ]
     entries = {entry["key"]: entry for group in groups for entry in group["settings"]}
     assert sorted(entry["key"] for group in groups for entry in group["settings"]) == sorted(
-        SETTING_KEYS
+        FIFTEEN_KEYS
     )
     assert entries["capture.max_document_mb"] == {
         "key": "capture.max_document_mb",
@@ -118,16 +113,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     assert entries["capture.file_types"]["type"] == "array"
     assert entries["capture.file_types"]["default"] == CAPTURE_FILE_TYPES
     assert "min" not in entries["capture.file_types"]
-    assert entries["capture.max_pdf_pages"] == {
-        "key": "capture.max_pdf_pages",
-        "type": "integer",
-        "default": 200,
-        "min": 1,
-        "max": 2000,
-        "levels": ["tenant", "project", "connection"],
-        "applies": "next_ingestion",
-        "description": entries["capture.max_pdf_pages"]["description"],
-    }
     assert entries["chunking.max_tokens"] == {
         "key": "chunking.max_tokens",
         "type": "integer",
@@ -164,14 +149,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
         "levels": ["tenant", "project"],
         "applies": "next_ingestion",
         "description": entries["embedding.batch_size"]["description"],
-    }
-    assert entries["parsing.ocr.enabled"] == {
-        "key": "parsing.ocr.enabled",
-        "type": "boolean",
-        "default": True,
-        "levels": ["tenant", "project", "connection"],
-        "applies": "next_ingestion",
-        "description": entries["parsing.ocr.enabled"]["description"],
     }
     assert entries["retrieval.rerank"]["type"] == "boolean"
     assert "min" not in entries["retrieval.rerank"]

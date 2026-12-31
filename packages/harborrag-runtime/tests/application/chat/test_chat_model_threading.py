@@ -36,7 +36,7 @@ async def _service_and_options(
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: FakeRuntime(chat, FakeRetrievalFacade()),  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: FakeRuntime(chat, FakeRetrievalFacade()),  # type: ignore[arg-type]
         ),
     )
     created = await service.create_chat_session(tenant_id="ACME", principal_id="reader-1")

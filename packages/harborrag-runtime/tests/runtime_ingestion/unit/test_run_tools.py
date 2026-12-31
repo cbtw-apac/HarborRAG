@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -28,7 +27,6 @@ from harborrag_engine.ingestion import (
 from harborrag_engine.ingestion.chunking import ChunkingRequest
 from harborrag_engine.ingestion.release.materialization import DocumentMaterializationStages
 from harborrag_runtime.config.chunking import default_chunking_settings
-from harborrag_runtime.config.parsers import load_parser_catalog
 from harborrag_runtime.ingestion.document.run_tools import RunTools
 from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
 from harborrag_runtime.ingestion.runtime_builder import build_default_chunker
@@ -37,7 +35,6 @@ from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
 
 pytestmark = pytest.mark.unit
 
-REPO_ROOT = Path(__file__).resolve().parents[5]
 CAP = 256
 
 
@@ -61,13 +58,12 @@ def _boot_representations(batch_size: int = 32) -> RepresentationReuseService:
     )
 
 
-def _run_tools(*, parsers: Any = None, build_chunker: Any = None) -> RunTools:
+def _run_tools(*, build_chunker: Any = None) -> RunTools:
     chunking = default_chunking_settings()
     return RunTools(
         parser=cast(Any, object()),
         chunker=build_default_chunker(config=chunking.config),
         chunking=chunking,
-        parsers=parsers or load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml"),
         build_chunker=build_chunker
         or (lambda config: build_default_chunker(config=config, refiner=chunking.refiner)),
         representations=_boot_representations(),
@@ -128,31 +124,6 @@ def test_cap_builds_one_cached_chunker() -> None:
     assert all(counter.count(chunk.content) <= CAP for chunk in evidence)
 
 
-def test_each_combination_of_parser_overrides_builds_one_registry() -> None:
-    catalog = SimpleNamespace(build_registry=Mock(side_effect=lambda **_overrides: object()))
-    tools = _run_tools(parsers=catalog)
-
-    capped = tools.parser_for(RunSettings("rev_1", max_pdf_pages=5))
-    capped_again = tools.parser_for(RunSettings("rev_2", max_pdf_pages=5))
-    without_images = tools.parser_for(RunSettings("rev_3", max_pdf_pages=5, ocr_enabled=False))
-
-    assert capped is capped_again
-    assert capped is not without_images
-    assert [call.kwargs for call in catalog.build_registry.call_args_list] == [
-        {"max_pages": 5, "ocr_enabled": None},
-        {"max_pages": 5, "ocr_enabled": False},
-    ]
-
-
-def test_parser_overrides_reach_the_pdf_and_image_families() -> None:
-    run = RunSettings("rev_1", max_pdf_pages=5, ocr_enabled=False)
-
-    registry = _run_tools().parser_for(run)
-
-    assert registry.create("pdf").config.max_pages == 5
-    assert registry.create("image").config.enabled is False
-
-
 def test_overlap_override_builds_one_cached_chunker_distinct_from_a_cap_override() -> None:
     tools = _run_tools()
 
@@ -193,7 +164,6 @@ def test_representations_for_without_an_encoder_raises() -> None:
         parser=cast(Any, object()),
         chunker=build_default_chunker(config=chunking.config),
         chunking=chunking,
-        parsers=load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml"),
         build_chunker=lambda config: build_default_chunker(config=config, refiner=chunking.refiner),
     )
 

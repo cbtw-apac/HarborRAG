@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,6 +21,7 @@ from harborrag_core.domain.project import Project
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.projects import ProjectService
+from harborrag_runtime.config.connectors.importing import ConnectionImportService
 from harborrag_runtime.config.connectors.models import to_connector_config, validate
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
 
@@ -298,6 +300,52 @@ def test_projects_and_reader_chips(client: TestClient, access: AccessFixture) ->
     assert (forbidden.status_code, forbidden.json()["error"]["code"]) == (403, "forbidden")
 
 
+async def _import_projects(world: ConnectionWorld, *project_ids: str) -> tuple[str, ...]:
+    """Import a connector file with one entry per project; return the projects it created."""
+    service = ConnectionImportService(
+        projects=world.control_plane.projects,
+        connections=world.control_plane.connections,
+        environ={"CONFLUENCE_EMAIL": "bot@example.com"},
+    )
+    connectors = {
+        f"wiki-{number}": {
+            "provider": "confluence",
+            "project_id": project_id,
+            "settings": {"base_url": "https://acme.atlassian.net/wiki", "space_key": "ENG"},
+            "secrets": {"token_env": "CONFLUENCE_TOKEN", "email_env": "CONFLUENCE_EMAIL"},
+        }
+        for number, project_id in enumerate(project_ids, start=1)
+    }
+    plan = await service.plan(
+        json.dumps({"version": 1, "connectors": connectors}), tenant_id="acme"
+    )
+    return (await service.apply(plan)).projects_created
+
+
+def test_a_project_imported_under_an_id_put_refuses_is_listed_and_read(
+    client: TestClient, app_service: _ConnectionApp
+) -> None:
+    """An import keeps the project IDs of its file, so the list and the read show any of them."""
+    imported = asyncio.run(_import_projects(app_service.world, "Team.A", "_internal"))
+    refused = client.put("/v1/admin/projects/Team.A", json={"project_name": "Team A"})
+
+    pages: list[tuple[int, list[str]]] = []
+    params: dict[str, Any] = {"limit": 1}
+    while "cursor" not in params or params["cursor"] is not None:
+        page = client.get("/v1/admin/projects", params=params)
+        pages.append((page.status_code, [item["project_id"] for item in page.json()["items"]]))
+        params["cursor"] = page.json()["next_cursor"]
+    read = [client.get(f"/v1/admin/projects/{project_id}") for project_id in imported]
+
+    assert imported == ("Team.A", "_internal")
+    assert refused.status_code == 422
+    assert pages == [(200, ["Team.A"]), (200, ["_internal"]), (200, ["demo"])]
+    assert [(item.status_code, item.json()["project_id"]) for item in read] == [
+        (200, "Team.A"),
+        (200, "_internal"),
+    ]
+
+
 def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
     client: TestClient,
 ) -> None:
@@ -444,13 +492,18 @@ def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> No
     """Advanced settings are kept when omitted, replaced when sent, reset when empty."""
     created = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 20}})
     kept = client.put(_PATH, json=_BODY)
+    read_kept = client.get(_PATH)
+    listed_kept = client.get("/v1/admin/connections", params={"project_id": "demo"})
     replaced = client.put(_PATH, json={**_BODY, "advanced": {"page_size": None, "max_retries": 5}})
     reset = client.put(_PATH, json={**_BODY, "advanced": {}})
     refused = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 0}})
     too_large = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 101}})
 
+    assert created.status_code == 201
     assert created.json()["advanced"] == {"page_size": 20}
     assert kept.json()["advanced"] == {"page_size": 20}
+    assert read_kept.json()["advanced"] == {"page_size": 20}
+    assert listed_kept.json()["items"][0]["advanced"] == {"page_size": 20}
     assert kept.headers["ETag"] == 'W/"rev-1"'
     assert replaced.json()["advanced"] == {"max_retries": 5}
     assert replaced.headers["ETag"] == 'W/"rev-2"'
@@ -459,6 +512,23 @@ def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> No
     assert refused.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert too_large.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert client.get(_PATH).json()["advanced"] == {}
+
+
+@pytest.mark.parametrize("advanced", [None, {}], ids=["null", "empty"])
+def test_connection_created_without_advanced_settings_stores_no_overrides(
+    client: TestClient, advanced: dict[str, Any] | None
+) -> None:
+    created = client.put(_PATH, json={**_BODY, "advanced": advanced})
+    read = client.get(_PATH)
+    omitted = client.put(_PATH, json=_BODY)
+    echoed = client.put(_PATH, json={**_BODY, "advanced": read.json()["advanced"]})
+
+    assert created.status_code == 201
+    assert created.json()["advanced"] == {}
+    assert read.json()["advanced"] == {}
+    assert omitted.json()["advanced"] == {}
+    assert omitted.headers["ETag"] == created.headers["ETag"]
+    assert echoed.headers["ETag"] == created.headers["ETag"]
 
 
 def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:
