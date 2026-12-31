@@ -31,6 +31,7 @@ from harborrag_core.ingestion import (
     DocumentVersionCandidate,
     DocumentVersionSnapshot,
     DocumentVersionState,
+    DocumentVersionTransitionPolicy,
     ProjectionManifest,
 )
 from harborrag_core.ingestion.labels import SourceLabels
@@ -51,43 +52,6 @@ from .schema import (
     DOCUMENTS,
     PROJECTION_MANIFESTS,
 )
-
-_ALLOWED_TRANSITIONS: dict[DocumentVersionState, frozenset[DocumentVersionState]] = {
-    DocumentVersionState.PENDING: frozenset(
-        {
-            DocumentVersionState.RAW_CAPTURED,
-            DocumentVersionState.CANONICAL_READY,
-            DocumentVersionState.FAILED,
-        }
-    ),
-    DocumentVersionState.RAW_CAPTURED: frozenset(
-        {DocumentVersionState.CANONICAL_READY, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.CANONICAL_READY: frozenset(
-        {DocumentVersionState.CHUNKS_READY, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.CHUNKS_READY: frozenset(
-        {DocumentVersionState.REPRESENTATIONS_READY, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.REPRESENTATIONS_READY: frozenset(
-        {DocumentVersionState.PROJECTIONS_STAGED, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.PROJECTIONS_STAGED: frozenset(
-        {DocumentVersionState.VERIFIED, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.VERIFIED: frozenset(
-        {DocumentVersionState.ACTIVE, DocumentVersionState.FAILED}
-    ),
-    DocumentVersionState.ACTIVE: frozenset({DocumentVersionState.RETIRED}),
-    DocumentVersionState.RETIRED: frozenset(),
-    DocumentVersionState.FAILED: frozenset(),
-    DocumentVersionState.PURGING: frozenset(),
-    DocumentVersionState.PURGED: frozenset(),
-}
-"""States ``transition`` may move each state to.
-
-PURGING and PURGED are reached only through the retention purge, never through ``transition``.
-"""
 
 _ARTIFACT_COLUMNS = frozenset(
     {
@@ -113,6 +77,7 @@ class DocumentVersionRepository:
         self._client = client
         self._reader = DocumentVersionReader(client)
         self._replay = DocumentVersionReplay(client, self._reader)
+        self._transitions = DocumentVersionTransitionPolicy()
 
     async def create_candidate(self, candidate: DocumentVersionCandidate) -> DocumentVersionState:
         """Register a PENDING candidate, creating its document row on first sight.
@@ -200,7 +165,7 @@ class DocumentVersionRepository:
                     artifact=artifact,
                 )
                 return
-            if target not in _ALLOWED_TRANSITIONS[current]:
+            if not self._transitions.allows(current, target):
                 raise HarborConflictError(
                     f"invalid document-version transition: {current.value} -> {target.value}"
                 )
@@ -299,7 +264,7 @@ class DocumentVersionRepository:
                 DocumentVersionState.ACTIVE,
             }:
                 return
-            if DocumentVersionState.VERIFIED not in _ALLOWED_TRANSITIONS[current]:
+            if not self._transitions.allows(current, DocumentVersionState.VERIFIED):
                 raise HarborConflictError(
                     f"document version is not ready for verification: {current.value}"
                 )

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upgrade to 2.1.0 first.
+
+### Changed
+
+#### harborrag-adapters
+
+- Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+
+### Fixed
+
+#### harborrag-adapters
+
+- A per-request cost limit that cannot be enforced stops the model client at startup instead of rejecting every request.
+- A vector search with a score threshold stops at the first result below it instead of reading the rest of the collection.
+- GitHub discovery walks the repository once instead of again for every page.
+- A Jira issue keeps the names of its attachments. An ingestion stored an empty list instead. An issue already indexed gains the names the next time it changes in Jira or you reprocess it.
+
+#### harborrag-runtime
+
+- In development, ingestion migrates the control database instead of creating tables later upgrades cannot migrate.
+
+## [2.1.0] - Not released yet
+
 Upgrade to 2.0.1 first, then follow the [upgrade guide](docs/users/upgrading/2.1.0.md). Stop every
 process of the old release, and start the API before the MCP server.
 

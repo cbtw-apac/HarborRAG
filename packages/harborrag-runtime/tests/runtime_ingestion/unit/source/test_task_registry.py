@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from temporalio.converter import DataConverter
 
+from harborrag_adapters.repositories.database.control_plane.migrations import head_revision
 from harborrag_adapters.repositories.database.ingestion_control import (
     IngestionControlPlaneDatabase,
 )
@@ -23,6 +26,7 @@ from harborrag_core.ingestion.source_query import ProcessingProfileInput, Source
 from harborrag_engine.ingestion.recovery import source_from_task
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.tasks import pending_source_task
+from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.execution.source_conversion import to_source_request
 from harborrag_runtime.execution.task_registry import (
     IngestionTaskRegistry,
@@ -104,6 +108,21 @@ async def test_registry_persists_pending_task_before_temporal_submission() -> No
 
     await registry.close()
     control.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_dev_registry_brings_the_control_database_to_the_migration_head(
+    tmp_path: Path,
+) -> None:
+    """Tables created outside Alembic are never stamped, so the next migration fails."""
+    dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
+
+    registry = await IngestionTaskRegistry.connect(RuntimeSettings(env="dev", control_db_url=dsn))
+    await registry.close()
+
+    with closing(sqlite3.connect(tmp_path / "control.db")) as connection:
+        revisions = connection.execute("SELECT version_num FROM alembic_version").fetchall()
+    assert revisions == [(head_revision(dsn),)]
 
 
 def _api_submission(*, labels: SourceLabels | None = LABELS) -> PreparedSourceSubmission:

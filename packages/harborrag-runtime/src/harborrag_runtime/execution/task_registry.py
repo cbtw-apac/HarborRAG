@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -50,11 +51,20 @@ class IngestionTaskRegistry:
         cls,
         settings: RuntimeSettings,
     ) -> IngestionTaskRegistry:
-        """Connect to the control plane and return a registry."""
+        """Connect to the control plane and return a registry.
+
+        In ``dev`` a run can be submitted before an API has migrated the database, so the
+        migrations run here first. Tables created without Alembic would carry no revision,
+        and later upgrades could not migrate them.
+        """
+        if settings.env == "dev":
+            from harborrag_adapters.repositories.database.control_plane.migrations import (
+                run_migrations,
+            )
+
+            await asyncio.to_thread(run_migrations, settings.control_db_url.get_secret_value())
         control = build_ingestion_control(settings)
         await control.connect()
-        if settings.env == "dev":
-            await control.provision()
         return cls(control)
 
     async def register(

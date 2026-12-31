@@ -235,8 +235,10 @@ class QdrantQueryExecutor:
         Points come back with their payload, which authoritative candidate filtering reads.
         Qdrant compares a threshold with the metric's raw score, while HarborRAG reports
         normalized scores. A search with a threshold therefore pages through Qdrant's results
-        until the normalized page is full or Qdrant runs out, with no cap that could cut a
-        deep page short. Every page carries the access filter.
+        until the normalized page is full, Qdrant runs out or a point misses the threshold,
+        with no cap that could cut a deep page short. Points come best first and normalizing
+        keeps that order, so nothing after the first miss can match. Every page carries the
+        access filter.
         """
         query_filter = QdrantMapper.access(
             access,
@@ -275,7 +277,7 @@ class QdrantQueryExecutor:
             for point in points:
                 result = search_result(point, query, spec)
                 if result.score < query.score_threshold:
-                    continue
+                    return output
                 if matching_seen >= query.offset:
                     output.append(result)
                     if len(output) >= query.top_k:

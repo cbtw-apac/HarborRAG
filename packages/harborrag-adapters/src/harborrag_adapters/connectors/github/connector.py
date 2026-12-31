@@ -62,12 +62,13 @@ class GitHubConnector(BaseConnector):
 
     Attributes:
         provider_name: Name of the source provider.
-        capabilities: Sync features this connector supports.
+        capabilities: Sync features this connector supports. ``pagination`` is off
+            because paging would resolve the ref and walk the tree again for every page.
     """
 
     provider_name = "github"
     capabilities = ConnectorCapabilities(
-        pagination=True,
+        pagination=False,
         incremental_sync=True,
         full_sync=True,
         relationships=True,

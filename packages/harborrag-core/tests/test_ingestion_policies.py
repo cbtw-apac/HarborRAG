@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import product
+
 import pytest
 
 from harborrag_core.ingestion import (
@@ -41,6 +43,31 @@ def test_document_version_policy_enforces_order_and_replay() -> None:
             DocumentVersionState.CANONICAL_READY,
             DocumentVersionState.ACTIVE,
         )
+
+
+def test_document_version_policy_allows_exactly_these_moves() -> None:
+    """Every ordered pair of states, so a new state or a loosened rule shows up here."""
+    state = DocumentVersionState
+    before_active = {
+        state.PENDING: {state.RAW_CAPTURED, state.CANONICAL_READY},
+        state.RAW_CAPTURED: {state.CANONICAL_READY},
+        state.CANONICAL_READY: {state.CHUNKS_READY},
+        state.CHUNKS_READY: {state.REPRESENTATIONS_READY},
+        state.REPRESENTATIONS_READY: {state.PROJECTIONS_STAGED},
+        state.PROJECTIONS_STAGED: {state.VERIFIED},
+        state.VERIFIED: {state.ACTIVE},
+    }
+    expected = {(current, current) for current in state}
+    expected |= {
+        (current, target) for current, targets in before_active.items() for target in targets
+    }
+    expected |= {(current, state.FAILED) for current in before_active}
+    expected.add((state.ACTIVE, state.RETIRED))
+    policy = DocumentVersionTransitionPolicy()
+
+    allowed = {pair for pair in product(state, repeat=2) if policy.allows(*pair)}
+
+    assert allowed == expected
 
 
 def test_publication_policy_requires_verified_mandatory_projections() -> None:
