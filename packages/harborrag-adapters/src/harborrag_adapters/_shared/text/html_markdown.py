@@ -1,6 +1,6 @@
 """Deterministic HTML-to-Markdown rendering that preserves table structure.
 
-`html_to_text` flattens markup to visible text, which turns a table into one
+`html_to_text_with_engine` flattens markup to visible text, which turns a table into one
 cell per line: the rows, the columns, and therefore the meaning of every cell
 are lost. Anything that survives into chunk context - a Jira comment holding a
 status table, a rendered custom field, a Confluence page body - needs the grid
@@ -8,8 +8,8 @@ kept, so this module renders block structure (headings, lists, tables, code,
 quotes) as Markdown instead.
 
 Beautiful Soup is an optional parser dependency. Without it there is no HTML
-tree to walk, so rendering degrades to `html_to_text` and reports that engine
-rather than failing the parse.
+tree to walk, so rendering degrades to `html_to_text_with_engine` and reports
+that engine rather than failing the parse.
 """
 
 from __future__ import annotations
