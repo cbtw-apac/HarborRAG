@@ -153,7 +153,7 @@ process of the old release, and start the API before the MCP server.
 
 - The development setup now gives the local MCP server a read-only database login for permission checks. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - The Compose worker now receives the summary processing revision, so changing it takes effect. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
-- The Docker Compose stack now stores files in RustFS instead of MinIO, which gets no more security fixes; an upgraded stack must rename its settings and move its files. [#284](https://github.com/cbtw-apac/HarborRAG/pull/284)
+- The Docker Compose stack now stores files in RustFS. [#284](https://github.com/cbtw-apac/HarborRAG/pull/284)
 
 #### harborrag-mcp-server
 

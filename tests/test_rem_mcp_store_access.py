@@ -12,8 +12,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from harborrag_runtime.config.checkout import RENAMED_OBJECT_STORE_VARIABLES
-
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,19 +70,15 @@ def _project(tmp_path: Path, database: str) -> tuple[Path, dict[str, str]]:
     return tmp_path / "scripts/deployment/dev.sh", env
 
 
-def _dev(script: Path, env: dict[str, str], *command: str) -> subprocess.CompletedProcess[str]:
+def _mcp_access(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(script), *command],
+        ["bash", str(script), "mcp-access"],
         env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         check=False,
         text=True,
     )
-
-
-def _mcp_access(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return _dev(script, env, "mcp-access")
 
 
 def _api_signs_in_with(project: Path, password: str, *, host: str) -> None:
@@ -294,39 +288,6 @@ def test_mcp_access_sets_only_the_password_and_keeps_it_out_of_the_server_log(
     assert "rolname = 'harborrag_search'" in statements[search_check - 1]
     assert all("pg-demo" not in statement for statement in statements)
     assert all("search-demo" not in statement for statement in statements)
-
-
-def test_dev_script_names_every_renamed_store_variable_and_its_replacement(
-    tmp_path: Path,
-) -> None:
-    """An env file written for MinIO is named line by line, without its values, on every start.
-
-    Kills: ``dev.sh`` and ``harborrag doctor`` listing different names; a warning after
-    Compose has already stopped on the missing new name; a password printed with it.
-    """
-    old_lines = "".join(f"{name}=old-value\n" for name in RENAMED_OBJECT_STORE_VARIABLES)
-    script, env = _project(tmp_path, old_lines)
-    (tmp_path / "fake-bin/docker").write_text(
-        "#!/usr/bin/env sh\necho 'compose stopped' >&2\nexit 1\n", encoding="utf-8"
-    )
-
-    result = _dev(script, env, "data")
-
-    assert result.returncode != 0
-    warnings, _, _ = result.stderr.partition("compose stopped")
-    for old, new in RENAMED_OBJECT_STORE_VARIABLES.items():
-        assert f"still sets {old}, which is no longer read. Its replacement is {new}." in warnings
-    assert "old-value" not in result.stdout + result.stderr
-
-
-def test_dev_script_warns_about_no_store_variable_without_an_old_value(tmp_path: Path) -> None:
-    """Kills: a blank old line, or a current name, reported as a leftover."""
-    script, env = _project(tmp_path, "MINIO_MCP_PASSWORD=\nRUSTFS_ROOT_USER=harborrag\n")
-
-    result = _dev(script, env, "data")
-
-    assert result.returncode == 0, result.stderr
-    assert "no longer read" not in result.stderr
 
 
 @pytest.mark.acl

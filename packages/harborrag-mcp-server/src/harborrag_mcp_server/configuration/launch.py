@@ -68,16 +68,10 @@ _WITHHELD = (
     OWNER_PASSWORD,
     "RUSTFS_ROOT_USER",
     "RUSTFS_ROOT_PASSWORD",
-    "MINIO_ROOT_USER",
-    "MINIO_ROOT_PASSWORD",
     SECRETS_ENCRYPTION_KEY,
     f"{SECRETS_ENCRYPTION_KEY}_FILE",
 )
-"""The owner-only values no env file may give the server, whichever file names them.
-
-The ``MINIO_*`` pair is the object store's root login under its names before 2.1.0, which an
-upgraded env file may still hold.
-"""
+"""The owner-only values no env file may give the server, whichever file names them."""
 
 
 def _from_root(root: Path, value: str) -> Path:

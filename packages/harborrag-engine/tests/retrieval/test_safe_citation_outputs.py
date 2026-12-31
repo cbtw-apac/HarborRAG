@@ -39,9 +39,9 @@ from harborrag_engine.testing.retrieval_fakes import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-STORAGE_URI = "https://minio.example.test/artifacts/k"
+STORAGE_URI = "https://rustfs.example.test/artifacts/k"
 """A link to the configured object store, which carries no signature to tell it by."""
-STORAGE_HOSTS = frozenset({"minio.example.test"})
+STORAGE_HOSTS = frozenset({"rustfs.example.test"})
 ACCESS = reader_access()
 CONTEXT = StorageOperationContext.for_access(
     ACCESS, operation_kind="evidence-read", idempotency_key="request-1"
@@ -49,7 +49,7 @@ CONTEXT = StorageOperationContext.for_access(
 
 
 def _chunk() -> ChunkRecord:
-    """Return ``chunk-1`` of ``document-1`` at ``version-1``, cited by a MinIO URL."""
+    """Return ``chunk-1`` of ``document-1`` at ``version-1``, cited by a RustFS URL."""
     return ChunkRecord(
         strategy_version="strategy-1",
         logical_chunk_id=ChunkId("logical-1"),
@@ -167,6 +167,6 @@ async def test_evidence_outputs_carry_only_safe_locators(surface: str) -> None:
     locator = await OUTPUTS[surface]()
 
     assert isinstance(locator, dict)
-    assert "minio" not in repr(locator)
+    assert "rustfs" not in repr(locator)
     assert "uri" not in locator
     assert locator["page_start"] == 2

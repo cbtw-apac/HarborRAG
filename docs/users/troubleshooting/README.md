@@ -30,7 +30,6 @@ run it from any folder inside. The
 | `connections test` on a `local_file` connection reports `"ok": false` and exits 8 | The test looks for the folder on this machine, and `/data/sources` exists only in the containers | Expected for the stack's connections. Start an ingestion to check them |
 | `connector credentials` warns `blank credentials for: …` | An enabled remote connector (Jira, Confluence or SharePoint) has blank URL or credential variables | Nothing to fix if you do not use them. Otherwise fill them in `env/.env.connector`, or set `enabled: false` on the connectors you do not use in `config/sources/connectors.yaml` |
 | `removed settings` warns that an env file `still sets HARBORRAG_…` | A line from a 2.0.x template is still in `env/.env.api`, `env/.env.mcp` or `env/.env.temporal`, and the service that reads it can refuse to start | Delete the line; see [Before you upgrade](../upgrading/2.1.0.md#1-before-you-upgrade) for the sign-in and MCP settings, and [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings) |
-| `renamed settings` warns that `env/.env.database` `still sets MINIO_…` | The file still uses the object-store names from 2.0.x, which nothing reads any more | Rename each line, or delete it if the new name is already set; see [Move the Compose stack to RustFS](../upgrading/2.1.0.md#move-the-compose-stack-to-rustfs) |
 
 ## Report a problem
 

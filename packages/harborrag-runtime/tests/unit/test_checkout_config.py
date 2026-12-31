@@ -84,15 +84,12 @@ def test_object_store_credentials_take_only_the_rustfs_pair(tmp_path: Path) -> N
 
 
 def test_object_store_credentials_are_empty_when_missing_or_partial(tmp_path: Path) -> None:
-    """A missing file, one with half the pair, or one with only 2.0's names maps nothing."""
+    """A missing file, or one with half the pair, maps nothing."""
     partial = tmp_path / "partial.env"
     partial.write_text("RUSTFS_ROOT_USER=u\n")
-    old_names = tmp_path / "old.env"
-    old_names.write_text("MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD=p\n")
 
     assert checkout_object_store_credentials(tmp_path / "absent.env") == {}
     assert checkout_object_store_credentials(partial) == {}
-    assert checkout_object_store_credentials(old_names) == {}
 
 
 _URL_LINE = (

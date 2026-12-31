@@ -38,7 +38,6 @@ from .environment import (
     models_check,
     packages_check,
     removed_settings_check,
-    renamed_settings_check,
     settings_error_detail,
     source_root_check,
 )
@@ -77,8 +76,9 @@ async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> Doctor
         store, tenants.
     """
     checks: list[Check] = [_project_check(), packages_check()]
-    leftovers = (removed_settings_check(), renamed_settings_check())
-    checks.extend(check for check in leftovers if check is not None)
+    removed = removed_settings_check()
+    if removed is not None:
+        checks.append(removed)
     settings = _settings(checks)
     if settings is None:
         return DoctorReport(tuple(checks))
@@ -237,7 +237,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
     """Check that the configured object store is reachable.
 
     The runtime never touches the S3 endpoint for non-S3 providers, so probing it could only report
-    a false failure or a false pass. Not every S3-compatible store serves MinIO's health route, so
+    a false failure or a false pass. Not every S3-compatible store serves RustFS's health route, so
     the probe falls back to the port. A store that is reachable but where nothing could sign a
     request is never reported as verified. Failures report only the S3 error code, never the key,
     the secret or botocore's message.
@@ -252,7 +252,7 @@ def _object_store_checks(settings: RuntimeSettings) -> list[Check]:
             Check("object store", "services", "skip", "no endpoint configured", required=False)
         )
         return checks
-    error = probes.http_ok(endpoint.rstrip("/") + "/minio/health/live")
+    error = probes.http_ok(endpoint.rstrip("/") + "/health/live")
     if error is not None:
         host, port = probes.host_port(endpoint, default_port=9000)
         error = probes.tcp_reachable(host, port)

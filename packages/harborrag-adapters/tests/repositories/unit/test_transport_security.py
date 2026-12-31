@@ -30,11 +30,11 @@ def test_model_runtime_redis_requires_tls_for_remote_hosts() -> None:
 
 def test_s3_requires_https_for_remote_custom_endpoints() -> None:
     with pytest.raises(ValidationError, match="requires an encrypted transport"):
-        S3ObjectStoreConfig(endpoint_url="http://minio.example.com:9000")
+        S3ObjectStoreConfig(endpoint_url="http://rustfs.example.com:9000")
 
-    assert S3ObjectStoreConfig(endpoint_url="https://minio.example.com:9000")
+    assert S3ObjectStoreConfig(endpoint_url="https://rustfs.example.com:9000")
     assert S3ObjectStoreConfig(
-        endpoint_url="http://minio:9000",
+        endpoint_url="http://rustfs:9000",
         allow_insecure_remote=True,
     )
     assert S3ObjectStoreConfig(endpoint_url="http://127.0.0.1:9000")
@@ -43,10 +43,10 @@ def test_s3_requires_https_for_remote_custom_endpoints() -> None:
 @pytest.mark.parametrize(
     "endpoint",
     [
-        "ftp://minio.example.com/bucket",
-        "https://user:secret@minio.example.com",
-        "https://minio.example.com?token=secret",
-        "https://minio.example.com#fragment",
+        "ftp://rustfs.example.com/bucket",
+        "https://user:secret@rustfs.example.com",
+        "https://rustfs.example.com?token=secret",
+        "https://rustfs.example.com#fragment",
     ],
 )
 def test_s3_rejects_malformed_or_secret_bearing_endpoints(endpoint: str) -> None:

@@ -159,16 +159,13 @@ def test_checkout_server_never_gets_the_owner_credentials_or_the_secrets_key(
 
 
 @pytest.mark.acl
-@pytest.mark.parametrize("prefix", ["RUSTFS", "MINIO"])
-def test_no_env_file_gives_the_server_the_object_store_root_login(
-    tmp_path: Path, prefix: str
-) -> None:
-    """Both spellings of the root login stay out, also from a file the server reads whole.
+def test_no_env_file_gives_the_server_the_object_store_root_login(tmp_path: Path) -> None:
+    """The root login stays out of the server, also from a file the server reads whole.
 
-    Kills: a withheld list with only the current names, which hands the server the root login
-    of an env file written for MinIO and never cleaned up.
+    Kills: a withheld list without the RustFS names, which hands the server the root login of
+    any env file that holds it.
     """
-    root_login = f"{prefix}_ROOT_USER=object-root\n{prefix}_ROOT_PASSWORD=object-root-secret\n"
+    root_login = "RUSTFS_ROOT_USER=object-root\nRUSTFS_ROOT_PASSWORD=object-root-secret\n"
     _checkout(tmp_path, _owner_and_reader_values() + root_login)
     (tmp_path / "env/.env.mcp").write_text(root_login, encoding="utf-8")
     extra = tmp_path / "extra.env"

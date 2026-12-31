@@ -28,20 +28,6 @@ disable_local_source_mount() {
 # Only resolve_local_source_dir may turn the mount on; commands that skip it need no folder.
 disable_local_source_mount
 
-# RustFS replaced MinIO in 2.1.0 and these variables changed their prefix. Compose never reads
-# the old names, so a port set under one falls back to its default without an error.
-# harborrag_runtime.config.checkout holds the same names for 'harborrag doctor'.
-RENAMED_STORE_SETTINGS=(ROOT_USER ROOT_PASSWORD MCP_PASSWORD API_PORT CONSOLE_PORT)
-
-warn_about_renamed_store_settings() {
-    local setting
-    [[ -f "${ROOT_DIR}/${DATABASE_ENV_FILE}" ]] || return 0
-    for setting in "${RENAMED_STORE_SETTINGS[@]}"; do
-        [[ -z "$(env_file_value "${DATABASE_ENV_FILE}" "MINIO_${setting}")" ]] ||
-            echo "WARNING: ${DATABASE_ENV_FILE} still sets MINIO_${setting}, which is no longer read. Its replacement is RUSTFS_${setting}." >&2
-    done
-}
-
 usage() {
     cat <<'EOF'
 Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
@@ -520,9 +506,6 @@ shift
 if ((global_rebuild)) && [[ ! "${command}" =~ ^(up|worker|api)$ ]]; then
     fail "--build is supported only with up, worker, or api."
 fi
-
-# The 'mcp-access' child of a start would repeat the warnings its parent printed.
-[[ -n "${HARBORRAG_MCP_ACCESS_FROM_START:-}" ]] || warn_about_renamed_store_settings
 
 case "${command}" in
     bootstrap)

@@ -28,14 +28,6 @@ TENANT_ID = "HARBORRAG_TENANT_ID"
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"
 LOCAL_SOURCE_PATH = "LOCAL_SOURCE_PATH"
-RENAMED_OBJECT_STORE_VARIABLES: Mapping[str, str] = {
-    "MINIO_ROOT_USER": "RUSTFS_ROOT_USER",
-    "MINIO_ROOT_PASSWORD": "RUSTFS_ROOT_PASSWORD",
-    "MINIO_MCP_PASSWORD": "RUSTFS_MCP_PASSWORD",
-    "MINIO_API_PORT": "RUSTFS_API_PORT",
-    "MINIO_CONSOLE_PORT": "RUSTFS_CONSOLE_PORT",
-}
-"""Each object-store variable a 2.0 database env file may still set, and its 2.1.0 name."""
 
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 """The ``${NAME}`` and ``${NAME:-default}`` references the env-example files use."""

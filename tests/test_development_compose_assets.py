@@ -91,10 +91,10 @@ def test_compose_files_require_operator_supplied_passwords() -> None:
 
 
 def test_the_object_store_and_its_client_are_pinned_by_digest() -> None:
-    """RustFS is the only object store, and its client stays out of a normal start.
+    """Both images are fixed, and the client stays out of a normal start.
 
-    Kills: an image tag that can move to a release nobody tested, the client started with the
-    data services, and the 2.0 volume named again, which lets ``down --volumes`` delete it.
+    Kills: an image tag that can move to a release nobody tested, and the client started with
+    the data services.
     """
     stack = yaml.safe_load(
         (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
@@ -104,8 +104,6 @@ def test_the_object_store_and_its_client_are_pinned_by_digest() -> None:
     assert re.fullmatch(r"rustfs/rustfs:1\.1\.0@sha256:[0-9a-f]{64}", services["rustfs"]["image"])
     assert re.fullmatch(r"rustfs/rc:v0\.1\.40@sha256:[0-9a-f]{64}", services["rustfs-cli"]["image"])
     assert services["rustfs-cli"]["profiles"] == ["mcp-access"]
-    assert "minio" not in services
-    assert "minio_data" not in stack["volumes"]
 
 
 def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
