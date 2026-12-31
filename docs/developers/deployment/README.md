@@ -66,8 +66,8 @@ or re-entering them.
 
 When upgrading an existing checkout:
 
-- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `RUSTFS_ROOT_PASSWORD` to the
-  existing protected `env/.env.database` before the next start.
+- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `RUSTFS_ROOT_USER` and
+  `RUSTFS_ROOT_PASSWORD` to the existing protected `env/.env.database` before the next start.
 - `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by setting the passwords of the
   read-only accounts the MCP server connects with, once the API has migrated the database and
   so created the `harborrag_mcp` and `harborrag_search` roles and their grants. It writes

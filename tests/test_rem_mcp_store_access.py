@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -300,6 +301,8 @@ def test_store_user_script_encodes_the_root_login_and_keeps_secrets_out_of_argum
     client signs in to the wrong host or with half the password; the user's secret key passed
     as an argument, which every process on the host can read.
     """
+    if shutil.which("jq") is None:
+        pytest.skip("the script needs jq, which its container image ships")
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     (fake_bin / "rc").write_text(FAKE_RC, encoding="utf-8")
