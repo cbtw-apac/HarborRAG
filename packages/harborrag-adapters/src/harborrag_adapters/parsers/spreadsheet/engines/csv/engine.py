@@ -6,7 +6,6 @@ from codecs import BOM_UTF8
 from itertools import islice
 from typing import ClassVar
 
-from harborrag_adapters.parsers.common.legacy_office import ContainerKind, sniff_container
 from harborrag_adapters.parsers.common.limits import SPREADSHEET_MAX_ROWS
 from harborrag_adapters.parsers.common.resources import (
     parse_input_suffix,
@@ -20,19 +19,18 @@ from harborrag_adapters.parsers.common.utils import (
 from harborrag_adapters.parsers.common.validation import (
     ParseResourceBudget,
     guard_input_size,
+    is_ole_file,
 )
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
 from harborrag_adapters.parsers.spreadsheet.base import HarborSpreadsheetEngine, single_line_cell
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
-    ExcelSpreadsheetEngine,
-)
+from harborrag_adapters.parsers.spreadsheet.engines.anydoc.engine import AnyDocSpreadsheetEngine
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 parser_logger = get_parser_logger("csv")
 
 _DELIMITERS = ",;\t|"
-_WORKBOOK_CONTAINERS = frozenset({ContainerKind.ZIP, ContainerKind.OLE})
+_ZIP_SIGNATURE = b"PK\x03\x04"
 _WINDOWS_1252_WARNING = "input is not UTF-8; read the rows that are not valid UTF-8 as Windows-1252"
 _WESTERN_ACCENTS = (
     "\u00c0-\u00cf\u00d1-\u00d6\u00d8-\u00dc\u00df-\u00ef\u00f1-\u00f6\u00f8-\u00fc\u0152\u0153"
@@ -142,8 +140,8 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
     def parse(self, input: ParseInput) -> ParsedDocument:
         """Sniff the dialect when possible and emit a single table element.
 
-        A workbook saved under a CSV name goes to the Excel engine, because its
-        binary rows would be dropped as undecodable text.
+        A workbook saved under a CSV name goes to AnyDoc, because its binary rows
+        would be dropped as undecodable text.
         """
 
         parse_input = self.coerce_input(input)
@@ -157,8 +155,8 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
             ),
         )
         data = guard_input_size(read_parse_input_bytes(parse_input))
-        if sniff_container(data) in _WORKBOOK_CONTAINERS:
-            return ExcelSpreadsheetEngine().parse(parse_input)
+        if is_ole_file(data) or data.startswith(_ZIP_SIGNATURE):
+            return AnyDocSpreadsheetEngine().parse(parse_input)
         physical_rows = (
             data.count(b"\n")
             + data.count(b"\r")

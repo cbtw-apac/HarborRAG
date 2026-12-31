@@ -181,8 +181,8 @@ class ParserCatalog:
         """Build the default parser registry with the enabled definitions in place.
 
         A definition takes over only the formats its engines read: a ``docx``
-        definition replaces the DOCX engine and keeps the ``doc``, ``odt`` and
-        ``epub`` engines of the document family. A ``pdf`` or ``image`` definition
+        definition replaces the engine for Word, OpenDocument and RTF files and keeps
+        the ``epub`` engine of the document family. A ``pdf`` or ``image`` definition
         replaces the whole family. Families no definition configures keep their
         default engines.
 

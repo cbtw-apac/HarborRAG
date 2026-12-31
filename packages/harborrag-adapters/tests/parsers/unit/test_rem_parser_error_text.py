@@ -7,7 +7,6 @@ import logging
 import traceback
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,22 +18,12 @@ from harborrag_adapters.parsers.common.validation import (
     parse_input_is_empty,
     wrap_parse_errors,
 )
-from harborrag_adapters.parsers.document.engines.msword.engine import (
-    MsWordBinaryDocumentEngine,
-)
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
-    MsPowerPointBinaryPresentationEngine,
-)
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.rendering import (
-    xlrd_errors_as_parse_errors,
-)
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
 
 STEM = "demo-design-notes"
-OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 def _full_text(error: BaseException) -> str:
@@ -80,41 +69,6 @@ def test_archive_bomb_error_names_no_member() -> None:
         open_guarded_zip(buffer.getvalue())
 
     assert STEM not in str(raised.value)
-
-
-@pytest.mark.parametrize(
-    ("engine", "reader", "suffix"),
-    [
-        (MsWordBinaryDocumentEngine, "_read_stories", "doc"),
-        (MsPowerPointBinaryPresentationEngine, "_read_slides", "ppt"),
-    ],
-)
-def test_legacy_office_decode_error_names_its_class_only(
-    monkeypatch: pytest.MonkeyPatch, engine: type, reader: str, suffix: str
-) -> None:
-    def _fail(*_args: object) -> None:
-        raise ValueError(f"bad record in {STEM}: Alex Example, Senior engineer")
-
-    monkeypatch.setattr(engine, reader, staticmethod(_fail))
-    parse_input = ParseInput(content=OLE_SIGNATURE + b"\0" * 504, filename=f"{STEM}.{suffix}")
-
-    with pytest.raises(ParseError) as raised:
-        engine().parse(parse_input)
-
-    assert str(raised.value).endswith(": ValueError")
-    assert STEM not in str(raised.value)
-    assert "Alex Example" not in str(raised.value)
-
-
-def test_xlrd_error_names_its_class_only() -> None:
-    class XLRDError(Exception):
-        pass
-
-    with pytest.raises(ParseError) as raised:
-        with xlrd_errors_as_parse_errors(SimpleNamespace(XLRDError=XLRDError)):
-            raise XLRDError("Expected BOF record; found b'Alex Exa'")
-
-    assert str(raised.value) == "xlrd failed to parse input: XLRDError"
 
 
 @pytest.mark.parametrize(

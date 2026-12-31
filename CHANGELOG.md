@@ -13,6 +13,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 
 #### harborrag-adapters
 
+- RTF, OpenDocument spreadsheets and presentations, `.docm`, `.xlsb`, `.ppsx` and `.ppsm` files can be read, also as attachments. List them in a connection's `allowed_extensions`.
 - The `ocr-server` engine reads PDFs and images with a page reader, a web service that answers in Markdown, so headings, lists and tables reach search. A page reader built on Myna-OCR is in `deploy/page-reader`. When the reader is down, the run waits and tries again.
 
 ### Changed
@@ -23,6 +24,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
 - Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
 - **Breaking.** `config/ingestion/parsers.yaml` names one engine for PDFs and one for images, and the next sync of every connection reads all of its documents again. [Parser changes](docs/users/upgrading/2.2.0.md#parser-changes)
+- Word, Excel, PowerPoint and OpenDocument files keep their headings, lists, footnotes and speaker notes apart, so search names the right section. AnyDoc reads all of them. The page headers and footers, comments and text boxes of a `.doc` file are no longer read.
 
 ### Removed
 
@@ -32,6 +34,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 - **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
 - **Breaking.** Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles and engine lists: one engine reads PDFs and one reads images. Installing the parsers no longer downloads PyTorch.
+- **Breaking.** The engines built on openpyxl, xlrd, python-pptx, odfpy and olefile are gone, with their classes; the `parsers` extra installs `firecrawl-anydoc` instead.
 
 #### harborrag-runtime
 
