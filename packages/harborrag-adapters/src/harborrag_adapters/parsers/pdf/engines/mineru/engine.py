@@ -29,8 +29,6 @@ from harborrag_adapters.parsers.pdf.utils import (
 )
 from harborrag_core.domain.parser import ParseInput
 
-MinerUBackendOptions = MinerUPDFConfig
-
 
 class MinerUPDFEngine(HarborPDFEngine):
     """PDF backend that shells out to the MinerU CLI."""
@@ -320,6 +318,3 @@ def _redact_paths(text: str, paths: tuple[Path, ...]) -> str:
     for variant in sorted(variants, key=len, reverse=True):
         text = text.replace(variant, _REDACTED_PATH)
     return text
-
-
-MinerUBackend = MinerUPDFEngine

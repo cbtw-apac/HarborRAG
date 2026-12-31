@@ -22,7 +22,6 @@ from harborrag_core.models.chat import (
     StructuredOutputDegradation,
     TextContentPart,
 )
-from harborrag_core.models.context import ModelOperationContext
 from harborrag_core.models.embed import (
     EmbeddingEncodingFormat,
     HarborEmbedRequest,
@@ -149,16 +148,10 @@ def test_image_url_and_input_audio_reject_oversized_encoded_media() -> None:
         HarborRerankRequest(query="question", documents=(document,), top_n=2)
 
 
-def test_usage_context_capability_and_error_contracts_are_shared() -> None:
+def test_usage_capability_and_error_contracts_are_shared() -> None:
     for usage in (HarborChatUsage(), HarborEmbedUsage(), HarborRerankUsage()):
         assert isinstance(usage, ModelTokenUsage)
         assert usage.total_tokens == 0
-
-    context = ModelOperationContext(request_id="request-1", logical_model="primary")
-    context.provider = "provider"
-    context.state["attempt"] = 1
-    assert context.provider == "provider"
-    assert context.state == {"attempt": 1}
 
     assert HarborChatCapabilities().chat is True
     # ``reasoning`` (accepts reasoning_effort) is independent from

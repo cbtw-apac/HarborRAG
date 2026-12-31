@@ -21,7 +21,6 @@ from .security import (
     PrivacyConfig,
     SecretResolver,
     resolve_secret_references,
-    sanitize_configuration,
 )
 
 
@@ -227,11 +226,6 @@ class ModelClientConfig(BaseModel):
             ):
                 raise ValueError("Redis singleflight requires Redis response caching")
         return self
-
-    def sanitized_dump(self) -> dict[str, Any]:
-        """Return a serialization-safe view with secrets and sensitive fields redacted."""
-
-        return sanitize_configuration(self)
 
     @classmethod
     def from_dict(

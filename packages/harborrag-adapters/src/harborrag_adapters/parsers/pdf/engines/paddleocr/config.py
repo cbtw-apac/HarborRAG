@@ -32,6 +32,3 @@ class PaddleOCRPDFConfig:
     layout_detection_model_name: str | None = None
     extra_options: dict[str, Any] = field(default_factory=dict)
     legacy_ocr_options: dict[str, Any] = field(default_factory=dict)
-
-
-PaddleOcrBackendOptions = PaddleOCRPDFConfig

@@ -14,7 +14,6 @@ from harborrag_adapters.models.chat.configs import (
 )
 from harborrag_adapters.models.chat.validation import validate_chat_configuration
 from harborrag_adapters.models.runtime.config import RetryPolicyConfig
-from harborrag_adapters.models.runtime.context import update_operation_context
 from harborrag_adapters.models.runtime.environment import expand_environment
 from harborrag_adapters.models.runtime.lifecycle import (
     AsyncLifecycleResource,
@@ -25,8 +24,10 @@ from harborrag_adapters.models.runtime.provider import (
     ImmutableProviderRegistry,
     ProviderMetadata,
 )
-from harborrag_adapters.models.runtime.security import SecretReference
-from harborrag_core.models.context import ModelOperationContext
+from harborrag_adapters.models.runtime.security import (
+    SecretReference,
+    sanitize_configuration,
+)
 from harborrag_core.models.errors import HarborChatConfigurationError
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -90,7 +91,7 @@ def test_secret_reference_repr_and_sanitized_output_never_expose_secrets() -> No
     deployment = config.models["primary"].deployments[0]
     assert isinstance(deployment.api_key, SecretReference)
     rendered = repr(config)
-    sanitized = json.dumps(config.sanitized_dump())
+    sanitized = json.dumps(sanitize_configuration(config))
     for secret in (
         "secret://vault/chat/key",
         "Bearer header-secret",
@@ -226,20 +227,3 @@ async def test_lifecycle_closes_owned_resources_and_leaves_borrowed_resources_op
     )
 
     assert events == ["owned"]
-
-
-def test_operation_context_adapter_normalizes_provider_identifiers() -> None:
-    context = ModelOperationContext(request_id="request", logical_model="primary")
-
-    update_operation_context(
-        context,
-        provider=ExampleProvider.FIRST,
-        provider_model="provider/model",
-        deployment="deployment-a",
-    )
-
-    assert (context.provider, context.provider_model, context.deployment) == (
-        "first",
-        "provider/model",
-        "deployment-a",
-    )

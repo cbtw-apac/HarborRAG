@@ -338,7 +338,3 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
             warnings.append(f"{engine.name}: {quality.message}")
 
         raise_pdf_failure(attempts)
-
-
-PdfParser = HarborPDFParser
-PdfParserProfile = PDFParserProfile

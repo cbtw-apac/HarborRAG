@@ -85,27 +85,6 @@ class TopologyBudgetRepositoryPort(Protocol):
     ) -> None: ...
 
 
-class TopologyAuditRepositoryPort(Protocol):
-    """Enumerate generations for bounded audit and cleanup passes."""
-
-    async def audit_build_ids(
-        self,
-        tenant_id: str,
-        *,
-        limit: int = 100,
-        after_build_id: str | None = None,
-    ) -> tuple[str, ...]: ...
-
-    async def retired_build_ids(
-        self,
-        tenant_id: str,
-        *,
-        build_ids: tuple[str, ...] = (),
-        limit: int = 100,
-        after_build_id: str | None = None,
-    ) -> tuple[str, ...]: ...
-
-
 class TopologyResolutionRepositoryPort(Protocol):
     """Record manual resolution policy and resolve build-local entities."""
 

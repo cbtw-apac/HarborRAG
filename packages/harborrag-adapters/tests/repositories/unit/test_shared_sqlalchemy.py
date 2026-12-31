@@ -37,17 +37,6 @@ def test_utc_datetime_restores_timezone_for_naive_driver_values() -> None:
     assert column_type.process_result_value(value, None) == value.replace(tzinfo=UTC)
 
 
-def test_require_url_prefix_accepts_matching_prefix() -> None:
-    SQLAlchemyDBClient.require_url_prefix("sqlite+aiosqlite:///x", "sqlite+aiosqlite://", "sqlite")
-
-
-def test_require_url_prefix_rejects_mismatched_prefix() -> None:
-    with pytest.raises(ValueError, match="sqlite URL must use"):
-        SQLAlchemyDBClient.require_url_prefix(
-            "postgresql+asyncpg://x", "sqlite+aiosqlite://", "sqlite"
-        )
-
-
 def test_raw_raises_when_not_connected() -> None:
     client = make_client()
     with pytest.raises(RuntimeError, match="not connected"):

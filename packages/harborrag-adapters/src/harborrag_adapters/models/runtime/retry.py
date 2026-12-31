@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-import time
 
 from .config import RetryPolicyConfig
 
@@ -31,10 +30,3 @@ class RetryController:
         delay = self.delay_seconds(retry_index)
         if delay:
             await asyncio.sleep(delay)
-
-    def sleep_sync(self, retry_index: int) -> None:
-        """Sleep synchronously for the computed retry delay."""
-
-        delay = self.delay_seconds(retry_index)
-        if delay:
-            time.sleep(delay)

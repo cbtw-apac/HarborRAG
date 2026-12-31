@@ -9,7 +9,6 @@ from harborrag_adapters.connectors.exceptions import (
     AuthorizationError,
     ConnectorError,
     ConnectorNotFoundError,
-    ConnectorNotInitializedError,
     DocumentProcessingError,
     FetchError,
     RateLimitError,
@@ -22,7 +21,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
     "exc_type",
     [
         ConnectorNotFoundError,
-        ConnectorNotInitializedError,
         AuthenticationError,
         AuthorizationError,
         FetchError,

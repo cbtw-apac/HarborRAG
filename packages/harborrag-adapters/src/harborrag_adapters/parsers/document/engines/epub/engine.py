@@ -365,9 +365,6 @@ class EpubDocumentEngine(HarborDocumentEngine):
         return tag.rsplit("}", 1)[-1]
 
 
-EpubParser = EpubDocumentEngine
-
-
 def _comparable_line(line: str) -> str:
     """Return a line's text for title matching, without Markdown heading markers."""
     return " ".join(line.lstrip("#").split()).casefold()

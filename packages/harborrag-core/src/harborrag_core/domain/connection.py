@@ -67,27 +67,6 @@ def slugify_connection_id(name: str, *, fallback: str = "connection") -> str:
     return slug or fallback
 
 
-def unique_connection_id(base: str, taken: set[str]) -> str:
-    """Suffix ``base`` with ``-2``, ``-3``… until it is free in ``taken``.
-
-    Args:
-        base: A slug already matching ``CONNECTION_ID_PATTERN``.
-        taken: Connection ids already used in the project.
-
-    Returns:
-        The first free candidate, still within the pattern's length limit.
-    """
-    if base not in taken:
-        return base
-    counter = 2
-    while True:
-        suffix = f"-{counter}"
-        candidate = f"{base[: CONNECTION_ID_MAX_LENGTH - len(suffix)]}{suffix}"
-        if candidate not in taken:
-            return candidate
-        counter += 1
-
-
 def default_source_key(project_id: str, connection_id: str) -> str:
     """Return the ``source_key`` a newly created connection receives."""
     return f"{project_id}/{connection_id}"
@@ -148,11 +127,6 @@ class Connection:
     def ref(self) -> str:
         """``<project_id>/<connection_id>``, the public handle in filters and documents."""
         return f"{self.project_id}/{self.connection_id}"
-
-    @property
-    def needs_attention(self) -> bool:
-        """True when the status asks an operator to act."""
-        return self.status in ATTENTION_STATUSES
 
 
 class ConnectionBuilder:

@@ -229,12 +229,6 @@ def mapping_value(value: object) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-def mapping_sequence(value: object) -> tuple[Mapping[str, Any], ...]:
-    if not isinstance(value, (list, tuple)):
-        return ()
-    return tuple(item for item in value if isinstance(item, Mapping))
-
-
 def text_sequence(value: object) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         return ()

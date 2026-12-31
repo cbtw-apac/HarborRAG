@@ -162,6 +162,3 @@ class JsonStructuredEngine(HarborStructuredEngine):
         if budget is not None:
             budget.consume_output(len(line) + 1)
         return [line]
-
-
-JsonParser = JsonStructuredEngine

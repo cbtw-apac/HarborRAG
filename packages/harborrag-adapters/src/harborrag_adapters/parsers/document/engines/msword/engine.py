@@ -158,6 +158,3 @@ class MsWordBinaryDocumentEngine(HarborDocumentEngine):
                     )
                 )
         return elements
-
-
-MsWordParser = MsWordBinaryDocumentEngine

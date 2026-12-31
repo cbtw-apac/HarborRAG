@@ -8,7 +8,6 @@ import pytest
 
 from harborrag_runtime.config.checkout import (
     checkout_control_db_override,
-    checkout_control_db_url,
     checkout_environment_name,
     checkout_local_source_dir,
     checkout_object_store_credentials,
@@ -57,18 +56,13 @@ def test_reader_credentials_can_be_selected() -> None:
     assert url == "postgresql+asyncpg://reader:pw@localhost:5432/harbor"
 
 
-def test_checkout_helpers_return_none_without_the_files(tmp_path: Path) -> None:
-    """Without the env files the helpers return None, and with them their values."""
-    assert checkout_control_db_url(tmp_path) is None
+def test_environment_name_is_none_without_the_api_env_file(tmp_path: Path) -> None:
+    """Without the API env file the name is None, and with it the file's value."""
     assert checkout_environment_name(tmp_path) is None
 
     (tmp_path / "env").mkdir()
-    (tmp_path / "env/.env.database").write_text(
-        "POSTGRES_USER=o\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\n", encoding="utf-8"
-    )
     (tmp_path / "env/.env.api").write_text("HARBORRAG_ENV=prod\n", encoding="utf-8")
 
-    assert checkout_control_db_url(tmp_path) == "postgresql+asyncpg://o:p@localhost:5432/d"
     assert checkout_environment_name(tmp_path) == "prod"
 
 

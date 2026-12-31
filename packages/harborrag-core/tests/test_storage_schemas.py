@@ -5,11 +5,11 @@ from math import inf
 
 import pytest
 from chunking_test_fixtures import make_chunk
-from pydantic import Field, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from harborrag_core.base import StrictModel, utc_now
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.schemas.graph import GraphNode
+from harborrag_core.schemas.ids import ChunkId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorIndexRecord, VectorIndexSpec, VectorSearchQuery
 from harborrag_core.security import AccessContext
@@ -78,10 +78,10 @@ def test_storage_schemas_are_strict_frozen_and_use_utc_timestamps() -> None:
 
 def test_storage_identifiers_are_normalized_by_pydantic() -> None:
     """A storage ID loses the spaces around it and gets its own ID type."""
-    node = GraphNode(id=" node-a ", tenant_id="tenant-a")
+    chunk_id = TypeAdapter(ChunkId).validate_python(" chunk-a ")
 
-    assert node.id == "node-a"
-    assert type(node.id).__name__ == "EntityId"
+    assert chunk_id == "chunk-a"
+    assert type(chunk_id) is ChunkId
 
 
 def test_a_storage_context_refuses_a_padded_tenant() -> None:

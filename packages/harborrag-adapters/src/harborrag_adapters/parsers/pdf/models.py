@@ -23,9 +23,3 @@ class PDFParseResult:
     def __post_init__(self) -> None:
         if self.quality_score is not None and not 0 <= self.quality_score <= 1:
             raise ValueError("PDF quality_score must be between 0 and 1")
-
-    def has_content(self, min_chars: int) -> bool:
-        return len(self.content.strip()) >= min_chars
-
-
-PdfParseResult = PDFParseResult

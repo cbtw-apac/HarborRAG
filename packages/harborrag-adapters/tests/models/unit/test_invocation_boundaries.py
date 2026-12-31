@@ -277,15 +277,12 @@ async def test_sync_awaitable_bridge_propagates_thread_errors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_retry_controller_sync_and_async_sleep(
+async def test_retry_controller_async_sleep_waits_for_the_computed_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     policy = RetryPolicyConfig(base_delay_seconds=1, max_delay_seconds=2, jitter_ratio=0)
     controller = RetryController(policy)
-    sync_delays: list[float] = []
     async_delays: list[float] = []
-
-    monkeypatch.setattr("harborrag_adapters.models.runtime.retry.time.sleep", sync_delays.append)
 
     async def record_sleep(delay: float) -> None:
         async_delays.append(delay)
@@ -293,7 +290,5 @@ async def test_retry_controller_sync_and_async_sleep(
     monkeypatch.setattr("harborrag_adapters.models.runtime.retry.asyncio.sleep", record_sleep)
     assert controller.delay_seconds(-1) == 1
     assert controller.delay_seconds(3) == 2
-    controller.sleep_sync(1)
     await controller.sleep(2)
-    assert sync_delays == [1]
     assert async_delays == [2]

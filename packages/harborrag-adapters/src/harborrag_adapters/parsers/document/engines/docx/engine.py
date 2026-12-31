@@ -205,9 +205,6 @@ class DocxDocumentEngine(HarborDocumentEngine):
             raise ParseError(f"{self.parser_engine} found malformed XML in {part}") from exc
 
 
-DocxParser = DocxDocumentEngine
-
-
 def _xml_parser() -> tuple[XmlParser, type[Exception]]:
     """Import defusedxml lazily, failing closed when it is not installed."""
     try:

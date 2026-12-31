@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import itertools
-
 import pytest
 
 from harborrag_adapters.connectors.exceptions import DocumentProcessingError
 from harborrag_adapters.connectors.policies.validation import (
     enforce_collection_limit,
-    extend_with_limit,
     validate_http_tuning,
     validate_https_url,
     validate_non_negative_limit,
@@ -97,28 +94,3 @@ def test_enforce_collection_limit_allows_within_bounds():
 def test_enforce_collection_limit_raises_when_exceeded():
     with pytest.raises(DocumentProcessingError, match="exceeds max_items 5"):
         enforce_collection_limit(count=6, limit=5, label="items", setting_name="max_items")
-
-
-def test_extend_with_limit_appends_and_enforces_cap():
-    target = [1, 2]
-    extend_with_limit(target, [3, 4], limit=10, label="items", setting_name="max_items")
-    assert target == [1, 2, 3, 4]
-
-    with pytest.raises(DocumentProcessingError, match="exceeds max_items"):
-        extend_with_limit(target, [5, 6, 7, 8], limit=5, label="items", setting_name="max_items")
-
-
-def test_extend_with_limit_does_not_materialize_unbounded_iterables():
-    consumed: list[int] = []
-
-    def unbounded():
-        for value in itertools.count():
-            consumed.append(value)
-            yield value
-
-    target: list[int] = []
-    with pytest.raises(DocumentProcessingError, match="exceeds max_items 3"):
-        extend_with_limit(target, unbounded(), limit=3, label="items", setting_name="max_items")
-
-    # Only the allowance plus one probe item should ever have been pulled.
-    assert len(consumed) == 4

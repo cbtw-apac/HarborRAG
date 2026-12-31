@@ -6,43 +6,13 @@ from pathlib import Path
 import pytest
 
 from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.parsers.common.base import BaseParser
-from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownParser
+from harborrag_adapters.parsers.common.base import HarborParserEngine
+from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion.connector_contracts import ConnectorCapabilities, ConnectorQuery
 
 pytestmark = pytest.mark.unit
-
-DEFAULT_TEST_TEXT = "# Mock Document\n\nBody"
-
-
-class ExampleConnector(BaseConnector):
-    provider_name = "test"
-    capabilities = ConnectorCapabilities(sync=True, full_sync=True)
-
-    def __init__(self, text: str = DEFAULT_TEST_TEXT, *, count: int = 1) -> None:
-        self.text = text
-        self.count = count
-
-    def discover(self, query: ConnectorQuery | None = None):
-        limit = query.limit if query and query.limit is not None else self.count
-        for index in range(min(self.count, limit)):
-            yield SourceRecord(
-                id=f"test://document/{index}",
-                source_type="text/markdown",
-                locator=f"test://document/{index}",
-                metadata={"title": "Test Document", "index": index},
-            )
-
-    def load(self, record: SourceRecord):
-        return RawDocument(
-            id=record.id,
-            source=record.locator,
-            content=self.text,
-            content_type="text/markdown",
-            metadata={"title": "Test Document", **record.metadata},
-        )
 
 
 class ExampleLocalTextFileConnector(BaseConnector):
@@ -85,7 +55,7 @@ class BrokenConnector(BaseConnector):
         return super().load(record)
 
 
-class BrokenParser(BaseParser):
+class BrokenParser(HarborParserEngine):
     parser_name = "broken"
 
     def parse(self, raw):
@@ -123,7 +93,7 @@ def test_connector_and_parser_work_together(tmp_path: Path):
 
     connector = ExampleLocalTextFileConnector(tmp_path)
     raw = connector.load(next(connector.discover()))
-    parsed = MarkdownParser().parse(raw)
+    parsed = MarkdownMarkupEngine().parse(raw)
 
     assert raw.text().startswith("# Title")
     assert [element.type for element in parsed.elements] == ["heading", "paragraph"]

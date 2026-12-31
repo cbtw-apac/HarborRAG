@@ -48,10 +48,6 @@ class IngestionArtifactLayout:
         return f"raw/{connector.value}/{document_id}/{content_hash}/metadata/{metadata_hash}.json"
 
     @staticmethod
-    def parsed(document_id: str, parser_fingerprint: str, content_hash: str) -> str:
-        return f"parsed/{document_id}/{parser_fingerprint}/{content_hash}.json"
-
-    @staticmethod
     def canonical(document_id: str, document_version_id: str) -> str:
         return f"canonical/{document_id}/{document_version_id}.json"
 

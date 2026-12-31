@@ -62,32 +62,6 @@ def validate_http_tuning(
         raise ValueError("backoff_factor must be a finite number greater than or equal to 0")
 
 
-def extend_with_limit[T](
-    target: list[T],
-    values: Iterable[T],
-    *,
-    limit: int | None,
-    label: str,
-    setting_name: str,
-) -> None:
-    """Append one page of nested API results while enforcing a max count."""
-    if limit is None:
-        target.extend(values)
-        return
-    # Consume at most one item past the remaining allowance so a hostile or
-    # accidental unbounded page can't be materialized in full before the
-    # limit check runs.
-    remaining = max(limit - len(target), 0)
-    page = list(itertools.islice(values, remaining + 1))
-    enforce_collection_limit(
-        count=len(target) + len(page),
-        limit=limit,
-        label=label,
-        setting_name=setting_name,
-    )
-    target.extend(page)
-
-
 def truncate_with_limit[T](target: list[T], values: Iterable[T], *, limit: int | None) -> bool:
     """Append one page of nested API results, capping ``target`` at ``limit``.
 
