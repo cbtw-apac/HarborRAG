@@ -7,6 +7,7 @@ from types import ModuleType
 import pytest
 from qdrant_client import models as real_models
 
+from harborrag_adapters.repositories.vector.qdrant.access import access_filter
 from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper
 from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.indexing import SystemIndexRead, VectorAccess
@@ -65,9 +66,7 @@ def _partial(
 
 
 def _access(scope: VectorAccess, user_filter: VectorFilter | None, models: ModuleType) -> object:
-    return QdrantMapper.access(
-        scope, user_filter, index_name=INDEX, tenant_id=TENANT, models=models
-    )
+    return access_filter(scope, user_filter, index_name=INDEX, tenant_id=TENANT, models=models)
 
 
 def test_label_keys_are_the_core_label_constants() -> None:
@@ -153,7 +152,7 @@ def test_user_filter_with_should_stays_a_nested_filter(models: ModuleType) -> No
 def test_access_refused_before_translation(access: object, index_name: str) -> None:
     """Kills ``None`` returning ``cls.filter(user_filter)``, an unscoped search."""
     with pytest.raises(HarborAccessFilterRequiredError):
-        QdrantMapper.access(
+        access_filter(
             access,  # type: ignore[arg-type]  # the refusal cases are the wrong types on purpose
             USER_FILTER,
             index_name=index_name,
@@ -165,7 +164,7 @@ def test_access_refused_before_translation(access: object, index_name: str) -> N
 @all_models
 def test_system_read_keeps_only_the_user_filter(models: ModuleType) -> None:
     """Kills a system read that adds a tenant condition, which memories points do not carry."""
-    result = QdrantMapper.access(
+    result = access_filter(
         SystemIndexRead("memories"),
         USER_FILTER,
         index_name="memories",
@@ -174,7 +173,7 @@ def test_system_read_keeps_only_the_user_filter(models: ModuleType) -> None:
     )
     assert result == QdrantMapper.filter(USER_FILTER, models)
     assert (
-        QdrantMapper.access(
+        access_filter(
             SystemIndexRead("memories"),
             None,
             index_name="memories",

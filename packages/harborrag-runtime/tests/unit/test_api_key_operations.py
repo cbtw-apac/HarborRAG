@@ -12,15 +12,13 @@ from alembic import command
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from harborrag_adapters.repositories.database.control_plane import migrations
-from harborrag_adapters.repositories.database.control_plane.engine import (
+from harborrag_adapters.repositories import (
     create_control_plane_engine,
-)
-from harborrag_adapters.repositories.database.control_plane.migrations import (
-    _build_config,
     head_revision,
     run_migrations,
 )
+from harborrag_adapters.repositories.database.control_plane import migrations
+from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import IssuedKey

@@ -20,9 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.chunking import ConnectorType
 from harborrag_core.contracts.errors import (
     HarborError,

@@ -15,7 +15,6 @@ from harborrag_core.ingestion import (
     GraphEdgeRecord,
     GraphNodeRecord,
     GraphProjectionVerification,
-    GraphSchemaMigrationVerification,
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
@@ -232,17 +231,6 @@ class KnowledgeGraphRepositoryPort(Protocol):
         """Delete external link-target stubs nothing references; return how many."""
         ...
 
-    async def retire_legacy_source_relations(
-        self,
-        source_scope_id: str,
-        nodes: Sequence[GraphNodeRecord],
-        relations: Sequence[GraphEdgeRecord],
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Verify rebuilt scope manifests before deleting unsupported legacy assertions."""
-        ...
-
     async def delete_version(
         self,
         document_version_id: str,
@@ -268,24 +256,6 @@ class KnowledgeGraphRepositoryPort(Protocol):
         context: StorageOperationContext,
     ) -> None:
         """Delete a source scope's records and leave shared external stubs for pruning."""
-        ...
-
-    async def verify_schema_v2_migration(
-        self,
-        *,
-        evidence_chunk_ids: Sequence[str],
-        active_source_item_node_keys: Sequence[str],
-        context: StorageOperationContext,
-    ) -> GraphSchemaMigrationVerification:
-        """Check that every active chunk and source item exists in the schema-v2 graph."""
-        ...
-
-    async def delete_legacy_tenant_projection(
-        self,
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Delete the tenant's records written before graph schema v2."""
         ...
 
     async def tenant_projection_counts(

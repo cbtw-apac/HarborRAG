@@ -20,9 +20,7 @@ import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
-from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
-    SqlAccessAdminStore,
-)
+from harborrag_adapters.repositories import SqlAccessAdminStore
 from harborrag_app.cli.commands import auth_bootstrap, auth_keys
 from harborrag_app.cli.main import app, main
 from harborrag_core.contracts.errors import (

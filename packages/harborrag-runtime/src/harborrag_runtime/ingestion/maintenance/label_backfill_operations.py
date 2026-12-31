@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
-from harborrag_adapters.repositories.errors import HarborStorageValidationError
+from harborrag_adapters.repositories import HarborStorageValidationError
 from harborrag_core.contracts.errors import (
     HarborCapabilityError,
     HarborConfigurationError,

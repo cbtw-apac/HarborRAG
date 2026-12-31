@@ -5,12 +5,9 @@ from __future__ import annotations
 import pytest
 
 from harborrag_adapters.parsers.common.validation import ParseResourceBudget
+from harborrag_adapters.parsers.engines import csv as csv_engine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.spreadsheet.engines.csv import engine as csv_engine
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
-    ExcelSpreadsheetEngine,
-)
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -47,17 +44,6 @@ def test_json_flatten_rejects_excessive_rendered_output() -> None:
 
     with pytest.raises(ParseError, match="character limit"):
         JsonStructuredEngine._flatten({"long": "value"}, budget=budget)
-
-
-def test_excel_rejects_hostile_declared_dimensions_before_iteration() -> None:
-    budget = ParseResourceBudget(max_rows=10, max_cells=20)
-
-    with pytest.raises(ParseError, match="cell count"):
-        ExcelSpreadsheetEngine._guard_declared_table_size(
-            rows=5,
-            columns=5,
-            budget=budget,
-        )
 
 
 def test_spreadsheets_allow_50000_rows_and_200000_cells() -> None:

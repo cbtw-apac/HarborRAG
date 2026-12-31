@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ImmutableArtifact,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
@@ -95,7 +95,7 @@ class Descriptions:
         self.calls = 0
 
     async def generate_usage(self, packets, **_):
-        from harborrag_adapters.topology.descriptions import DescriptionRun
+        from harborrag_adapters.topology import DescriptionRun
         from harborrag_core.models.chat import HarborChatUsage
 
         return DescriptionRun(await self.generate(packets), HarborChatUsage(), 1)

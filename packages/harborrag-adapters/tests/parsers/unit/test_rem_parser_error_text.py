@@ -1,4 +1,4 @@
-"""Non-PDF parser errors and MinerU diagnostics name no file, path or document bytes."""
+"""Parser errors name no file, path or document bytes."""
 
 from __future__ import annotations
 
@@ -7,36 +7,23 @@ import logging
 import traceback
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.common.resources import read_parse_input_bytes
-from harborrag_adapters.parsers.common.utils import PARSER_LOGGER_NAME
+from harborrag_adapters.parsers.common.inputs import read_parse_input_bytes
+from harborrag_adapters.parsers.common.logs import PARSER_LOGGER_NAME
 from harborrag_adapters.parsers.common.validation import (
     open_guarded_zip,
     parse_input_is_empty,
     wrap_parse_errors,
 )
-from harborrag_adapters.parsers.document.engines.msword.engine import (
-    MsWordBinaryDocumentEngine,
-)
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.pdf.engines.mineru.config import MinerUPDFConfig
-from harborrag_adapters.parsers.pdf.engines.mineru.engine import MinerUPDFEngine
-from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
-    MsPowerPointBinaryPresentationEngine,
-)
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.rendering import (
-    xlrd_errors_as_parse_errors,
-)
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
 
 STEM = "demo-design-notes"
-OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 def _full_text(error: BaseException) -> str:
@@ -85,41 +72,6 @@ def test_archive_bomb_error_names_no_member() -> None:
 
 
 @pytest.mark.parametrize(
-    ("engine", "reader", "suffix"),
-    [
-        (MsWordBinaryDocumentEngine, "_read_stories", "doc"),
-        (MsPowerPointBinaryPresentationEngine, "_read_slides", "ppt"),
-    ],
-)
-def test_legacy_office_decode_error_names_its_class_only(
-    monkeypatch: pytest.MonkeyPatch, engine: type, reader: str, suffix: str
-) -> None:
-    def _fail(*_args: object) -> None:
-        raise ValueError(f"bad record in {STEM}: Alex Example, Senior engineer")
-
-    monkeypatch.setattr(engine, reader, staticmethod(_fail))
-    parse_input = ParseInput(content=OLE_SIGNATURE + b"\0" * 504, filename=f"{STEM}.{suffix}")
-
-    with pytest.raises(ParseError) as raised:
-        engine().parse(parse_input)
-
-    assert str(raised.value).endswith(": ValueError")
-    assert STEM not in str(raised.value)
-    assert "Alex Example" not in str(raised.value)
-
-
-def test_xlrd_error_names_its_class_only() -> None:
-    class XLRDError(Exception):
-        pass
-
-    with pytest.raises(ParseError) as raised:
-        with xlrd_errors_as_parse_errors(SimpleNamespace(XLRDError=XLRDError)):
-            raise XLRDError("Expected BOF record; found b'Alex Exa'")
-
-    assert str(raised.value) == "xlrd failed to parse input: XLRDError"
-
-
-@pytest.mark.parametrize(
     ("filename", "content", "content_type"),
     [
         (f"{STEM}.json", b'{"goal": ', "application/json"),
@@ -140,33 +92,3 @@ def test_json_and_csv_failures_name_no_file(
 
     assert caplog.records
     assert STEM not in _logged(caplog)
-
-
-def _failing_mineru(tmp_path: Path) -> Path:
-    """Write a stand-in MinerU that echoes its arguments to stderr and fails."""
-    script = tmp_path / "fake-mineru"
-    script.write_text('#!/bin/sh\necho "cannot process $*" >&2\nexit 1\n', encoding="utf-8")
-    script.chmod(0o700)
-    return script
-
-
-@pytest.mark.parametrize("custom_output", [False, True], ids=["temporary", "custom"])
-def test_mineru_failure_redacts_input_and_output_paths(tmp_path: Path, custom_output: bool) -> None:
-    output_dir = tmp_path / "mineru-output"
-    engine = MinerUPDFEngine(
-        MinerUPDFConfig(
-            executable=str(_failing_mineru(tmp_path)),
-            output_dir=output_dir if custom_output else None,
-        )
-    )
-    parse_input = ParseInput(content=b"%PDF-1.4\n%%EOF\n", filename=f"{STEM}.pdf")
-
-    with pytest.raises(ParseError, match="exit code 1") as raised:
-        engine.parse_input(parse_input)
-
-    message = str(raised.value)
-    assert "cannot process -p <path>/document.pdf -o <path> -b pipeline" in message
-    assert "harborrag-pdf-" not in message
-    assert "harborrag-mineru-" not in message
-    assert str(output_dir) not in message
-    assert STEM not in message

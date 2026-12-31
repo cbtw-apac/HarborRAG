@@ -22,7 +22,6 @@ from .config import (
     TimeoutConfig,
 )
 from .connections import SharedConnectionLifecycle
-from .context import update_operation_context
 from .environment import (
     catalog_has_rerank_model,
     expand_environment,
@@ -150,6 +149,5 @@ __all__ = [
     "reveal_headers",
     "reveal_secret",
     "sanitize_configuration",
-    "update_operation_context",
     "validate_base_url",
 ]

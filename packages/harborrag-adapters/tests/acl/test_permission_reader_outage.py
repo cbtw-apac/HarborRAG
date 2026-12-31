@@ -24,13 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
 from harborrag_adapters.repositories.database.control_plane.engine import (
+    ACCESS_MAX_OVERFLOW,
+    ACCESS_POOL_SIZE,
+    create_access_engine,
     create_control_plane_engine,
 )
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
-    ACCESS_MAX_OVERFLOW,
-    ACCESS_POOL_SIZE,
     SqlPermissionReader,
-    create_access_engine,
 )
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, TenantId, UserId
@@ -59,6 +59,12 @@ CUT_TIMEOUT = timedelta(seconds=1)
 CUT_MARGIN_SECONDS = 0.5
 CUT_KEY = "hr.user"
 """A seeded corpus key, so a recovered lookup must load a real record."""
+
+
+@pytest.fixture(autouse=True)
+def _collected_garbage() -> None:
+    """Run the full collection now: late in a long run it pauses longer than a lookup may take."""
+    gc.collect()
 
 
 @asynccontextmanager

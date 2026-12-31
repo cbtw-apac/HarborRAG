@@ -380,8 +380,8 @@ def test_a_validation_error_never_echoes_an_expanded_secret(
 ) -> None:
     """Pydantic repeats the input in its message, after ``${VAR}`` expansion.
 
-    The ``models validate`` CLI prints that message and runtime startup raises
-    it, so every key in the environment reached stderr and logs.
+    Runtime startup raises that message, so every key in the environment
+    reached logs.
     """
 
     from harborrag_adapters.models.chat import HarborChatClientConfig

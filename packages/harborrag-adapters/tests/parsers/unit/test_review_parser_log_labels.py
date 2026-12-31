@@ -8,7 +8,7 @@ import pytest
 
 from harborrag_adapters.connectors.attachments.processing import AttachmentProcessor
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.common.utils import PARSER_LOGGER_NAME, input_label, name_digest
+from harborrag_adapters.parsers.common.logs import PARSER_LOGGER_NAME, input_label, name_digest
 from harborrag_adapters.parsers.errors import UnsupportedParserError
 from harborrag_core.domain.parser import ParseInput
 

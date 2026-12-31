@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-import os
-import stat
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from harborrag_adapters.repositories.backends import sqlalchemy as sqlalchemy_module
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient, UTCDateTime
-from harborrag_adapters.repositories.backends.sqlite import (
-    prepare_sqlite_database,
-    sqlite_url,
-)
 
 
 def make_client(
@@ -19,7 +13,7 @@ def make_client(
 ) -> SQLAlchemyDBClient:
     return SQLAlchemyDBClient(
         backend="sqlite",
-        url=sqlite_url(":memory:"),
+        url="sqlite+aiosqlite:///:memory:",
         pool_size=pool_size,
         max_overflow=max_overflow,
         pool_recycle_seconds=1800,
@@ -41,17 +35,6 @@ def test_utc_datetime_restores_timezone_for_naive_driver_values() -> None:
     value = datetime(2026, 8, 2, 5)
 
     assert column_type.process_result_value(value, None) == value.replace(tzinfo=UTC)
-
-
-def test_require_url_prefix_accepts_matching_prefix() -> None:
-    SQLAlchemyDBClient.require_url_prefix("sqlite+aiosqlite:///x", "sqlite+aiosqlite://", "sqlite")
-
-
-def test_require_url_prefix_rejects_mismatched_prefix() -> None:
-    with pytest.raises(ValueError, match="sqlite URL must use"):
-        SQLAlchemyDBClient.require_url_prefix(
-            "postgresql+asyncpg://x", "sqlite+aiosqlite://", "sqlite"
-        )
 
 
 def test_raw_raises_when_not_connected() -> None:
@@ -149,67 +132,3 @@ async def test_ping_executes_select_one_against_a_live_connection() -> None:
 def test_backend_property_reports_configured_backend_name() -> None:
     client = make_client()
     assert client.backend == "sqlite"
-
-
-def test_sqlite_url_rejects_empty_database_location() -> None:
-    with pytest.raises(ValueError, match="cannot be empty"):
-        sqlite_url("   ")
-
-
-def test_sqlite_url_builds_memory_url() -> None:
-    assert sqlite_url(":memory:") == "sqlite+aiosqlite:///:memory:"
-
-
-def test_sqlite_url_builds_absolute_path_url(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    target = tmp_path / "nested" / "harbor.db"
-    url = sqlite_url(str(target))
-    assert url == f"sqlite+aiosqlite:///{target}"
-
-
-def test_building_a_url_creates_nothing(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """Resolving a configured location must not touch the filesystem."""
-
-    target = tmp_path / "nested" / "harbor.db"
-
-    sqlite_url(str(target))
-
-    assert not target.parent.exists()
-
-
-@pytest.mark.skipif(
-    os.name == "nt",
-    reason="Fails on Windows due to cv2 import issue",
-)
-def test_preparing_the_database_creates_it_owner_only(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    target = tmp_path / "nested" / "harbor.db"
-
-    url = prepare_sqlite_database(str(target))
-
-    assert url == f"sqlite+aiosqlite:///{target}"
-    assert target.parent.is_dir()
-    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-
-
-@pytest.mark.skipif(
-    os.name == "nt",
-    reason="Fails on Windows due to cv2 import issue",
-)
-def test_preparing_the_database_leaves_an_existing_directory_alone(
-    tmp_path,  # type: ignore[no-untyped-def]
-) -> None:
-    """The operator chose that directory; only one we create is ours to narrow.
-
-    Resetting the mode of a pre-existing parent stripped group and other access
-    from a shared location, and raised PermissionError on one this process does
-    not own.
-    """
-
-    shared = tmp_path / "shared"
-    shared.mkdir(mode=0o755)
-    os.chmod(shared, 0o755)
-
-    prepare_sqlite_database(str(shared / "harbor.db"))
-
-    assert stat.S_IMODE(shared.stat().st_mode) == 0o755
-    assert stat.S_IMODE((shared / "harbor.db").stat().st_mode) == 0o600

@@ -16,10 +16,10 @@ from sqlalchemy.pool import NullPool
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
+from harborrag_adapters.repositories.database.control_plane.schemas import TenantRow
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
     AclApiKeyRow,
     AclGroupRow,
-    TenantRow,
 )
 from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT
 

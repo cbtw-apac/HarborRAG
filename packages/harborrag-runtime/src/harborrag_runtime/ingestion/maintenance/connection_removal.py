@@ -10,10 +10,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
-    UnfinishedCleanupError,
-)
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase, UnfinishedCleanupError
 from harborrag_core.ingestion import DocumentVersionState
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.ports import KnowledgeGraphRepositoryPort

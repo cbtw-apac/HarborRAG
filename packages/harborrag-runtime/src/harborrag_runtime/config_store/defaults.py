@@ -23,7 +23,7 @@ EMBEDDING_KEY = "models.embedding"
 
 def embedding_default(settings: RuntimeSettings) -> str | None:
     """Return ``provider:model`` of the embedding model in use; None when unreadable."""
-    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+    from harborrag_adapters.models import HarborEmbedClientConfig
 
     try:
         config = HarborEmbedClientConfig.from_file(settings.model_config_path)

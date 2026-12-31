@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from harborrag_adapters.repositories.telemetry import StorageTelemetryHook
+from harborrag_adapters._shared.telemetry import StorageTelemetryHook
 from harborrag_core.storage import (
     DEFAULT_STORAGE_NAMESPACE_PREFIX,
     STORAGE_NAMESPACE_PREFIX_PATTERN,

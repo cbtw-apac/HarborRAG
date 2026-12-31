@@ -22,22 +22,16 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
     create_session_factory,
 )
-from harborrag_adapters.repositories.database.control_plane.known_tenants import SqlKnownTenants
 from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
     SqlApiKeyManager,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
-from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
+from harborrag_adapters.repositories.database.control_plane.schemas import TenantRow
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
     AclGroupRow,
-    TenantRow,
 )
-from harborrag_adapters.repositories.database.control_plane.schemas_settings import (
-    SettingRevisionRow,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import INGESTION_TASKS
 from harborrag_core.contracts.errors import HarborError
 from harborrag_core.ports.api_keys import AuthStoreUnavailable
 from harborrag_core.schemas.storage import StorageOperationContext
@@ -308,114 +302,6 @@ async def test_manager_reports_an_unreachable_store_as_unavailable(tmp_path: Pat
             await engine.dispose()
 
 
-async def test_a_tenant_is_known_once_an_ingestion_task_exists(sessions: SessionFactory) -> None:
-    known = SqlKnownTenants(sessions)
-    assert not await known.exists("engineering", context=PLATFORM)
-
-    # Any status counts, even a failed first ingestion: the tenant was named.
-    async with sessions.begin() as session:
-        await session.execute(
-            INGESTION_TASKS.insert().values(
-                task_id="task-1",
-                tenant_id="engineering",
-                source_scope_id="scope-1",
-                status="FAILED",
-                submitted_at=NOW,
-                request={},
-                summary={},
-            )
-        )
-
-    assert await known.exists("engineering", context=PLATFORM)
-    assert not await known.exists("Engineering", context=PLATFORM)  # ids are exact, not case-folded
-    assert not await known.exists("other", context=PLATFORM)
-
-
-def _project(tenant_id: str) -> ProjectRow:
-    return ProjectRow(
-        id=f"proj-{tenant_id}",
-        tenant_id=tenant_id,
-        name="Demo project",
-        collection=f"col_{tenant_id}",
-        created_at=NOW,
-        updated_at=NOW,
-    )
-
-
-def _connection(tenant_id: str, *, project_id: str) -> SourceRow:
-    return SourceRow(
-        id=f"src-{tenant_id}",
-        tenant_id=tenant_id,
-        project_id=project_id,
-        connection_id="conn-1",
-        source_key=f"key-{tenant_id}",
-        source_type="local",
-        name="Demo connection",
-        created_by="op",
-        updated_by="op",
-        created_at=NOW,
-        updated_at=NOW,
-    )
-
-
-@pytest.mark.parametrize("holding", ["project", "connection", "settings revision"])
-async def test_a_tenant_is_known_by_what_an_operator_put_in_it(
-    sessions: SessionFactory, holding: str
-) -> None:
-    known = SqlKnownTenants(sessions)
-    assert not await known.exists("engineering", context=PLATFORM)
-
-    async with sessions.begin() as session:
-        if holding == "project":
-            session.add(_project("engineering"))
-        elif holding == "connection":
-            # fk_sources_project_tenant puts a connection's project in its tenant, so the
-            # project alone already makes the tenant known; this case pins the outcome only.
-            session.add(_project("engineering"))
-            await session.flush()
-            session.add(_connection("engineering", project_id="proj-engineering"))
-        else:
-            session.add(
-                SettingRevisionRow(
-                    tenant_id="engineering",
-                    revision=1,
-                    source="api",
-                    created_by="op",
-                    created_at=NOW,
-                    changes_json=[],
-                )
-            )
-
-    assert await known.exists("engineering", context=PLATFORM)
-    assert not await known.exists("other", context=PLATFORM)
-
-
-async def test_a_tenant_stays_known_after_its_ingestions_are_purged(
-    sessions: SessionFactory,
-) -> None:
-    known = SqlKnownTenants(sessions)
-    async with sessions.begin() as session:
-        session.add(_project("engineering"))
-        await session.execute(
-            INGESTION_TASKS.insert().values(
-                task_id="task-1",
-                tenant_id="engineering",
-                source_scope_id="scope-1",
-                status="COMPLETED",
-                submitted_at=NOW,
-                request={},
-                summary={},
-            )
-        )
-    # Purging a connection deletes its tasks; the tenant's project remains.
-    async with sessions.begin() as session:
-        await session.execute(
-            sa.delete(INGESTION_TASKS).where(INGESTION_TASKS.c.tenant_id == "engineering")
-        )
-
-    assert await known.exists("engineering", context=PLATFORM)
-
-
 async def test_repositories_refuse_a_context_of_the_wrong_scope(sessions: SessionFactory) -> None:
     manager = SqlApiKeyManager(sessions)
     key_id = "0123456789abcdef01234567"
@@ -426,8 +312,6 @@ async def test_repositories_refuse_a_context_of_the_wrong_scope(sessions: Sessio
         await manager.get_by_key_id(key_id, context=ENGINEERING)
     with pytest.raises(HarborError):
         await manager.revoke(key_id, at=NOW, by="op", reason="r", context=ENGINEERING)
-    with pytest.raises(HarborError):
-        await SqlKnownTenants(sessions).exists("engineering", context=ENGINEERING)
     # Tenant-bound operations need exactly that tenant, not another and not platform.
     for wrong in (OTHER_TENANT, PLATFORM):
         with pytest.raises(HarborError):

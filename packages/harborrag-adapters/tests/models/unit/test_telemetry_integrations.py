@@ -16,7 +16,6 @@ from harborrag_adapters.models.runtime.telemetry import (
     TelemetryDispatchError,
     TelemetryEvent,
     TelemetryEventType,
-    disabled_telemetry,
 )
 from harborrag_adapters.models.runtime.telemetry_adapters import (
     LangfuseTelemetry,
@@ -115,7 +114,7 @@ async def test_dispatcher_async_payload_logging_and_disabled_mode() -> None:
     assert "[REDACTED]" in prepared.tool_calls[0]["arguments"]
     await dispatcher.aclose()
     assert sink.closed == 1
-    disabled = disabled_telemetry()
+    disabled = TelemetryDispatcher((), config=ObservabilityConfig(enabled=False))
     assert not disabled.enabled
     disabled.emit(event(TelemetryEventType.REQUEST_START))
     await disabled.aemit(event(TelemetryEventType.REQUEST_START))

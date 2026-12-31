@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,

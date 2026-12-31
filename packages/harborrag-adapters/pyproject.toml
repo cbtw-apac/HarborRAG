@@ -20,7 +20,7 @@ classifiers = [
 [project.optional-dependencies]
 chunking = ["langchain-text-splitters>=1.1,<2"]
 # Syntax-aware code splitting. Pins must match GRAMMAR_SET in
-# harborrag_adapters/chunking/languages.py: split boundaries depend on them.
+# harborrag_adapters/_shared/text/languages.py: split boundaries depend on them.
 chunking-code = [
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-bash>=0.25,<0.26",
@@ -36,7 +36,6 @@ chunking-code = [
     "tree-sitter-rust>=0.24,<0.25",
     "tree-sitter-typescript>=0.23,<0.24",
 ]
-chunking-tokens = ["tiktoken>=0.9,<1"]
 control-plane = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "alembic>=1.13",
@@ -53,82 +52,19 @@ tables = ["pyarrow==25.0.0"]
 parsers = [
     "beautifulsoup4>=4.12.0",
     "defusedxml>=0.7.1",
-    "liteparse>=2.5.0",
-    "odfpy>=1.4.1",
-    "olefile>=0.47",
-    "openpyxl>=3.1.0",
+    "firecrawl-anydoc>=0.2.5,<0.3",
     "Pillow>=10.0.0",
-    "PyMuPDF>=1.24.0",
-    "pytesseract>=0.3.13",
-    "python-pptx>=1.0.0",
-    "xlrd>=2.0.1",
+    "pypdfium2>=4.30",
 ]
-pdf = [
-    "PyMuPDF>=1.24.0",
-    "docling>=2.0.0",
-    "liteparse>=2.5.0",
-    "mineru>=3.4.4,<4",
-    "onnxruntime>=1.20,<2",
-    "paddleocr>=3.0.0",
-    "rapidocr>=3.1,<4",
-]
-pdf-docling = [
-    "docling>=2.0.0",
-    "onnxruntime>=1.20,<2",
-    "rapidocr>=3.1,<4",
-]
-pdf-pymupdf = ["PyMuPDF>=1.24.0"]
-pdf-liteparse = ["liteparse>=2.5.0"]
-pdf-mineru = ["mineru>=3.4.4,<4"]
-pdf-ocr = ["paddleocr>=3.0.0"]
-document = [
-    "odfpy>=1.4.1",
-    "olefile>=0.47",
-    "defusedxml>=0.7.1",
-]
-spreadsheet = [
-    "openpyxl>=3.1.0",
-    "xlrd>=2.0.1",
-]
-presentation = ["olefile>=0.47", "python-pptx>=1.0.0"]
+pdf = ["pypdfium2>=4.30"]
+document = ["defusedxml>=0.7.1", "firecrawl-anydoc>=0.2.5,<0.3"]
+spreadsheet = ["firecrawl-anydoc>=0.2.5,<0.3"]
+presentation = ["firecrawl-anydoc>=0.2.5,<0.3"]
 markup = [
     "beautifulsoup4>=4.12.0",
     "defusedxml>=0.7.1",
 ]
-image = [
-    "liteparse>=2.5.0",
-    "onnxruntime>=1.20,<2",
-    "Pillow>=10.0.0",
-    "pytesseract>=0.3.13",
-    "rapidocr>=3.1,<4",
-]
-image-tesseract = [
-    "Pillow>=10.0.0",
-    "pytesseract>=0.3.13",
-]
-image-rapidocr = [
-    "onnxruntime>=1.20,<2",
-    "Pillow>=10.0.0",
-    "rapidocr>=3.1,<4",
-]
-parsers-all = [
-    "beautifulsoup4>=4.12.0",
-    "defusedxml>=0.7.1",
-    "docling>=2.0.0",
-    "liteparse>=2.5.0",
-    "mineru>=3.4.4,<4",
-    "odfpy>=1.4.1",
-    "olefile>=0.47",
-    "onnxruntime>=1.20,<2",
-    "openpyxl>=3.1.0",
-    "paddleocr>=3.0.0",
-    "Pillow>=10.0.0",
-    "PyMuPDF>=1.24.0",
-    "pytesseract>=0.3.13",
-    "python-pptx>=1.0.0",
-    "rapidocr>=3.1,<4",
-    "xlrd>=2.0.1",
-]
+image = ["Pillow>=10.0.0"]
 llm = [
     "litellm>=1.110.0,<1.111",
     "pydantic>=2.13,<3",
@@ -145,7 +81,6 @@ test = [
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",
-    "pytesseract>=0.3.13",
     "pytest>=9,<10",
     "pytest-asyncio>=1.3,<2",
     "pytest-cov>=7.1,<8",
@@ -158,10 +93,7 @@ dev = [
     "ruff>=0.12,<1",
     "mypy>=1.16,<2",
     "types-PyYAML>=6.0,<7",
-    "types-openpyxl>=3.1,<4",
-    "types-xlrd>=2.0,<3",
     "types-defusedxml>=0.7,<1",
-    "types-hvac>=2.3,<3",
 ]
 
 [build-system]

@@ -6,24 +6,23 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, ClassVar
 
-from harborrag_adapters.parsers.common.metadata import parse_metadata
-from harborrag_adapters.parsers.common.mime import (
+from harborrag_adapters.parsers.common.inputs import (
+    coerce_parse_input,
     input_content_type,
     input_suffix,
     normalize_suffix,
+    parse_metadata,
 )
 from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
-from harborrag_adapters.parsers.common.resources import coerce_parse_input
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 
 class HarborParser(ABC):
     """Complete parser-family contract exposed through the root registry.
 
-    Family parsers own routing among their engines, quality policy,
-    normalization, and fallback. The synchronous ``parse_input`` method is a
-    compatibility boundary for current ingestion callers; new integrations use
-    the asynchronous ``ParseRequest`` contract.
+    A family routes a file to one of its engines and stores what the engine read.
+    Ingestion calls the synchronous ``parse_input``; ``parse`` takes a
+    ``ParseRequest`` instead.
     """
 
     parser_name: ClassVar[str]
@@ -38,9 +37,10 @@ class HarborParser(ABC):
     async def parse(self, request: ParseRequest) -> ParseResult:
         raise NotImplementedError
 
-    @abstractmethod
     def supports(self, source: Path, mime_type: str | None = None) -> bool:
-        raise NotImplementedError
+        """Return whether the family reads this file suffix or media type."""
+        normalized_mime = (mime_type or "").partition(";")[0].strip().lower()
+        return source.suffix.lower() in self.extensions or normalized_mime in self.mime_types
 
     @abstractmethod
     def parse_input(self, input: ParseInput) -> ParsedDocument:
@@ -96,13 +96,9 @@ class HarborParserEngine[ParserInput, ParserOutput](ABC):
     ) -> ParsedDocument:
         """Canonical empty output for a 0-byte source, shared across engines.
 
-        Text-oriented engines (CSV, Markdown, HTML, plain text, Excel) already
-        produce this naturally by running zero bytes through their normal
-        decode path. Format-sniffing engines (docx, odt, pptx, epub, image,
-        JSON) instead raise trying to open/parse an empty stream as their
-        format ("File is not a zip file", "cannot identify image file", ...).
-        Call this instead of attempting the format parse when input is empty,
-        so a 0-byte source behaves the same regardless of engine.
+        Engines that decode text produce this on their own from zero bytes. One
+        that opens a container (AnyDoc, EPUB, JSON) would fail on them instead, so
+        it returns this before it tries.
         """
         return ParsedDocument(
             content="",
@@ -124,16 +120,8 @@ class HarborParserEngine[ParserInput, ParserOutput](ABC):
     def parse(self, input: ParserInput) -> ParserOutput:
         raise NotImplementedError
 
-    def batch_parse(self, inputs: list[ParserInput]) -> list[ParserOutput]:
-        return [self.parse(input) for input in inputs]
-
     def __repr__(self) -> str:
         return (
             f"<{self.__class__.__name__} name={self.name!r} "
             f"engine={self.parser_engine!r} version={self.parser_version!r}>"
         )
-
-
-# Transitional import compatibility for downstream extensions. New engines
-# should derive from their family contract instead of this alias.
-BaseParser = HarborParserEngine

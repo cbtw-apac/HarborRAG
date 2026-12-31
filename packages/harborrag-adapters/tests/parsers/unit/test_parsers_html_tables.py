@@ -6,10 +6,11 @@ import zipfile
 import pytest
 from harbor_test_builders import build_epub_bytes
 
+from harborrag_adapters._shared.text.html_markdown import html_to_markdown
+from harborrag_adapters._shared.text.markdown_tables import TableCell, markdown_table
 from harborrag_adapters.connectors.sharepoint.pages import render_page_html
-from harborrag_adapters.parsers.common.html_markdown import html_to_markdown
-from harborrag_adapters.parsers.common.markdown_tables import TableCell, markdown_table
-from harborrag_adapters.parsers.compat import EpubParser, HtmlParser
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
@@ -28,7 +29,7 @@ _TABLE_MARKDOWN = (
 def test_html_table_renders_as_markdown_table_between_its_paragraphs() -> None:
     html = f"<html><body><p>Intro</p>{_TABLE_HTML}<p>Closing note.</p></body></html>"
 
-    parsed = HtmlParser().parse(ParseInput(content=html.encode(), filename="page.html"))
+    parsed = HtmlMarkupEngine().parse(ParseInput(content=html.encode(), filename="page.html"))
 
     assert parsed.content == f"Intro\n\n{_TABLE_MARKDOWN}\n\nClosing note."
 
@@ -66,7 +67,7 @@ def test_html_inline_data_image_keeps_only_its_alt_text() -> None:
         '<p><img alt="chart" src="https://example.test/chart.png"></p>'
     )
 
-    parsed = HtmlParser().parse(ParseInput(content=html.encode(), filename="page.html"))
+    parsed = HtmlMarkupEngine().parse(ParseInput(content=html.encode(), filename="page.html"))
 
     assert parsed.content == "Intro\n\nlogo\n\n![chart](https://example.test/chart.png)"
 
@@ -93,7 +94,7 @@ def test_sharepoint_page_table_reaches_the_parsed_text_as_a_markdown_table() -> 
     }
     html, _ = render_page_html(page)
 
-    parsed = HtmlParser().parse(
+    parsed = HtmlMarkupEngine().parse(
         ParseInput(content=html.encode(), filename="release.aspx", content_type="text/html")
     )
 
@@ -104,7 +105,7 @@ def test_epub_chapter_table_renders_as_markdown_table() -> None:
     chapter = f"<html><body><p>Intro</p>{_TABLE_HTML}</body></html>".encode()
     package = _replace_chapters(build_epub_bytes(["placeholder"]), chapter)
 
-    parsed = EpubParser().parse(ParseInput(content=package, filename="book.epub"))
+    parsed = EpubDocumentEngine().parse(ParseInput(content=package, filename="book.epub"))
 
     assert _TABLE_MARKDOWN in parsed.content
     assert parsed.content.startswith("Intro\n\n| Check Area |")

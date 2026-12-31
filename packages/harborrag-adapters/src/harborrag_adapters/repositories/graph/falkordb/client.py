@@ -13,13 +13,13 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, Protocol
 
+from harborrag_adapters._shared.lifecycle import AsyncLifecycle
 from harborrag_adapters.repositories.errors import (
     MissingOptionalDependencyError,
     StorageErrorContext,
     StorageFailure,
     storage_failure_error,
 )
-from harborrag_adapters.repositories.lifecycle import AsyncLifecycle
 from harborrag_core.storage import StorageFamily
 
 try:

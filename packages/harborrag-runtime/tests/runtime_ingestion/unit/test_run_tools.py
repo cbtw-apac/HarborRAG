@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from temporalio.exceptions import ApplicationError
 
+from harborrag_adapters.parsers import PageReaderDownError, ParserUnavailableError
 from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.document import Document
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.provenance import DocumentProvenance
-from harborrag_core.ingestion import SparseEncoderProfile
+from harborrag_core.ingestion import FailureCategory, SparseEncoderProfile
 from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_engine.ingestion import (
     BM25SparseEncoder,
@@ -25,7 +28,10 @@ from harborrag_engine.ingestion.chunking import ChunkingRequest
 from harborrag_engine.ingestion.release.materialization import DocumentMaterializationStages
 from harborrag_runtime.config.chunking import default_chunking_settings
 from harborrag_runtime.ingestion.document.run_tools import RunTools
+from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
 from harborrag_runtime.ingestion.runtime_builder import build_default_chunker
+from harborrag_runtime.temporal import ingestion_activities as activity_module
+from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
 
 pytestmark = pytest.mark.unit
 
@@ -84,6 +90,12 @@ def test_default_run_uses_base_parser_and_chunker(run: RunSettings | None) -> No
 
     assert tools.parser_for(run) is tools._parser
     assert tools.chunker_for(run) is tools._chunker
+
+
+def test_a_cap_above_every_profile_keeps_the_base_chunker() -> None:
+    tools = _run_tools()
+
+    assert tools.chunker_for(RunSettings("rev_1", chunk_max_tokens=4096)) is tools._chunker
 
 
 def test_cap_builds_one_cached_chunker() -> None:
@@ -199,3 +211,100 @@ async def test_chunk_stage_uses_run_cap() -> None:
     run_tools.chunker_for.assert_called_once_with(run)
     chunker.chunk.assert_called_once()
     assert statistics == "stats"
+
+
+@pytest.mark.asyncio
+async def test_parse_activity_maps_parser_unavailable_to_non_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = ParserUnavailableError("the PDF reader is not installed")
+
+    with pytest.raises(ApplicationError) as raised:
+        await _parse_that_raises(error, monkeypatch)
+
+    assert raised.value.type == "parser_unavailable"
+    assert raised.value.non_retryable is True
+
+
+@pytest.mark.asyncio
+async def test_parse_activity_leaves_a_reader_that_is_down_to_the_retry_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = PageReaderDownError("The page reader did not answer: ConnectionError")
+
+    with pytest.raises(PageReaderDownError):
+        await _parse_that_raises(error, monkeypatch)
+
+    failure = ingestion_failure_classifier().classify("ParseAndNormalize", error)
+    assert (failure.category, failure.retryable, failure.code) == (
+        FailureCategory.TRANSIENT,
+        True,
+        "page_reader_down",
+    )
+
+
+async def _parse_that_raises(error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the parse activity on a document whose parser raises ``error``."""
+    preparation = SimpleNamespace(parse_and_normalize=AsyncMock(side_effect=error))
+    runtime = SimpleNamespace(
+        stages=SimpleNamespace(preparation=preparation),
+        source_plans=None,
+    )
+    activities = IngestionActivities(cast(Any, runtime))
+    activities._documents = cast(
+        Any, SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(request="release")))
+    )
+    activities._observability = cast(Any, SimpleNamespace(boundary=_passthrough_boundary))
+    monkeypatch.setattr(activity_module, "last_heartbeat_detail", lambda: None)
+    document = SimpleNamespace(task_id="task-1", document_index=0)
+    request = SimpleNamespace(document=document, document_id="doc-1")
+    monkeypatch.setattr(activity_module, "to_capture_stage", lambda value: "capture")
+
+    await activities.parse_and_normalize(cast(Any, request))
+
+
+def _passthrough_boundary(name: str) -> AbstractContextManager[None]:
+    return nullcontext()
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_parser_is_recorded_retryable() -> None:
+    from harborrag_runtime.ingestion.source.documents import SourceDocumentService
+    from harborrag_runtime.temporal.failure_handling import durable_failure
+    from runtime_ingestion.unit.source.test_plan import _planned
+
+    recorded = AsyncMock()
+    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
+    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, object()))
+    error = ApplicationError("unavailable", type="parser_unavailable", non_retryable=True)
+    error_type, _ = durable_failure(error)
+
+    await service.record_failed_document(
+        "task-1", _planned(), error_type=error_type, failed_stage="ParseAndNormalize"
+    )
+
+    result = recorded.await_args.args[0].result
+    assert result["safe_error_code"] == "document_release_parser_unavailable"
+    assert result["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_records_an_unavailable_parser_like_temporal_mode() -> None:
+    from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
+    from harborrag_runtime.ingestion.source.documents import SourceDocumentService
+    from runtime_ingestion.unit.source.test_plan import _planned
+
+    error = ParserUnavailableError("the PDF reader is not installed")
+    error.harborrag_stage = "ParseAndNormalize"  # type: ignore[attr-defined]
+    recorded = AsyncMock()
+    control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
+    documents = SimpleNamespace(release=AsyncMock(side_effect=error))
+    service = SourceDocumentService(control=cast(Any, control), documents=cast(Any, documents))
+
+    await service.release_one("task-1", _planned(), cast(Any, object()))
+
+    result = recorded.await_args.args[0].result
+    failure = ingestion_failure_classifier().classify("ParseAndNormalize", error)
+    assert (failure.code, failure.retryable) == ("parser_unavailable", True)
+    assert result["safe_error_code"] == "document_release_parser_unavailable"
+    assert result["retryable"] is True

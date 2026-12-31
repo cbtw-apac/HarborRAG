@@ -149,12 +149,7 @@ class ReaderApplication:
         dsn = self.settings.control_db_url.get_secret_value()
         if dsn.startswith(_SQLITE_DSN_PREFIX):
             return
-        from harborrag_adapters.repositories.database.control_plane.engine import (
-            create_control_plane_engine,
-        )
-        from harborrag_adapters.repositories.database.ingestion_control.tenant_directory import (
-            SqlTenantDirectory,
-        )
+        from harborrag_adapters.repositories import SqlTenantDirectory, create_control_plane_engine
         from harborrag_runtime.composition.access import CONTROL_DB_VARIABLE, url_errors_name
         from harborrag_runtime.composition.config_store import build_config_provider
 
@@ -213,10 +208,7 @@ async def _require_reader_grants(engine: AsyncEngine, *, env: str) -> None:
     short. An entry can come from a role membership or an ownership as well as from a
     grant to the login itself, so the message names all three.
     """
-    from harborrag_adapters.repositories.database.control_plane.reader_grants import (
-        MCP_READER_LOGIN,
-        tables_beyond_reader_grants,
-    )
+    from harborrag_adapters.repositories import MCP_READER_LOGIN, tables_beyond_reader_grants
 
     reach = await tables_beyond_reader_grants(engine)
     if not reach.beyond:

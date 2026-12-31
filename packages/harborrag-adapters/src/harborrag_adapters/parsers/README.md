@@ -9,49 +9,44 @@ the parsers is described for users in
 
 ## Families and engines
 
-Parsers are grouped by document family. The root registry decides which family owns an
-input; the family owns its engines, its routing between them, quality checks, fallback
-and normalization.
+A *family* owns the files of one kind, such as PDFs or spreadsheets. An *engine* reads them.
+The registry picks the family from a file's name and media type, and the family picks the
+engine.
 
 ```text
 parsers/
-├── registry.py              # MIME type and extension -> parser family
-├── factory.py               # builds the registry and its families
-├── compat.py                # older class names, kept for migrations
-├── common/                  # contracts and mechanics shared by families
-├── pdf/                     # PDF workflow and its engines
-├── document/                # DOCX, DOC, ODT and EPUB
-├── spreadsheet/             # Excel and delimited data
-├── presentation/            # PowerPoint, including legacy PPT
-├── markup/                  # HTML and Markdown
-├── structured/              # JSON, JSONL and NDJSON
-├── text/                    # plain text, source code and config files
-└── image/                   # image OCR
+├── registry.py       # file name and media type -> family
+├── factory.py        # the registry with its default families
+├── families.py       # the families read on the worker: document, spreadsheet, presentation, ...
+├── pdf.py            # the PDF family: settings, page limit, password check
+├── image.py          # the image family: settings, pixel limit
+├── errors.py         # why a file was not read
+├── engines/          # one file per engine, such as anydoc.py, html.py and ocr_server.py
+└── common/           # what families and engines share: contracts, input, limits, Markdown
 ```
 
-For PDFs the layers look like this:
+| Family | Files | Engine |
+| --- | --- | --- |
+| `document` | Word, OpenDocument text, RTF | `engines/anydoc.py` |
+| `document` | EPUB | `engines/epub.py` |
+| `spreadsheet` | Excel, OpenDocument sheets | `engines/anydoc.py` |
+| `spreadsheet` | CSV, TSV | `engines/csv.py` |
+| `presentation` | PowerPoint, OpenDocument slides | `engines/anydoc.py` |
+| `markup` | HTML | `engines/html.py` |
+| `markup` | Markdown | `engines/markdown.py` |
+| `structured` | JSON, JSON Lines | `engines/json.py` |
+| `text` | Plain text, source code, configuration | `engines/plain_text.py` |
+| `pdf`, `image` | PDFs, images | `engines/ocr_server.py`, the page reader's client |
 
-```text
-HarborParserRegistry
-    -> HarborPDFParser
-        -> PDFEngineRouter
-            -> LiteParsePDFEngine
-            -> PyMuPDFEngine
-            -> DoclingPDFEngine
-            -> MinerUPDFEngine
-            -> PaddleOCRPDFEngine
-```
+The registry never routes to an engine, and engines never import one another.
 
-Engines are never MIME or extension routes in the root registry. They stay inside their
-family and never import one another. The PDF family is described in
-[PDF parser family](pdf/README.md).
+AnyDoc runs in a process of its own, `engines/anydoc_child.py`. A crafted file of a few hundred
+kilobytes can make it write gigabytes of text, and Python cannot stop a library call.
 
 ## Parse a file
 
-`HarborParser` in `common/base.py` is the contract every family implements. It is
-deliberately not exported from `harborrag_adapters.parsers`, which exports only
-`HarborParserFactory`, `HarborParserRegistry`, `ParseRequest` and `ParseResult`. A
-caller submits a `ParseRequest` and gets the same `ParseResult` shape from every family:
+`HarborParser` in `common/base.py` is the contract every family implements. A caller
+submits a `ParseRequest` and gets the same `ParseResult` shape from every family:
 
 ```python
 import asyncio
@@ -61,34 +56,35 @@ from harborrag_adapters.parsers import HarborParserFactory, ParseRequest
 
 async def main() -> None:
     registry = HarborParserFactory().create_registry()
-    parser = registry.resolve(filename="technical-report.pdf", mime_type="application/pdf")
+    parser = registry.resolve(filename="report.docx", mime_type=None)
     result = await parser.parse(
         ParseRequest(
-            source_uri="technical-report.pdf",
-            filename="technical-report.pdf",
-            mime_type="application/pdf",
+            source_uri="report.docx",
+            filename="report.docx",
         )
     )
-    print(result.parser_name, result.engine_name, [attempt.engine for attempt in result.attempts])
+    print(result.parser_name, result.engine_name, len(result.elements))
 
 
 asyncio.run(main())
 ```
 
-Run in the repository's workspace environment from a folder that holds a one-page
-`technical-report.pdf`, it printed `pdf liteparse ['liteparse']`: the `pdf` family
-accepted LiteParse's output on the first attempt.
+Run in the repository's workspace environment from a folder that holds a `report.docx`, it
+printed `document docx 13`: the `document` family read 13 elements with its engine for Word
+files.
+
+The default registry has no page reader set up, so it refuses PDFs and images. To read them,
+build the registry from a catalog: `load_parser_catalog(path).build_registry()` in
+`harborrag_runtime.config`.
 
 `ParseResult` holds the normalized `elements` and `text`, the `parser_name` (family)
-and `engine_name`, `warnings`, `metadata`, and `attempts`, the ordered history of
-engines tried. `registry.parse_request(request)` resolves and parses in one call.
+and `engine_name`, `warnings` and `metadata`. `registry.parse_request(request)` resolves
+and parses in one call.
 
 Ingestion uses the synchronous `registry.parse(...)` instead. It accepts a `RawDocument`,
 a `ParseInput`, bytes or a `Path`, and returns a core `ParsedDocument`; the engine's
 document-release capture stage (the runtime supplies the parser) and the connectors'
-attachment processing call it. Older concrete class names, such as `PdfParser` or
-`DocxParser`, are importable from `compat.py` only; they are
-not part of the public API.
+attachment processing call it.
 
 ## Routing
 
@@ -97,45 +93,77 @@ The registry indexes only complete family parsers.
 - When the MIME type and the extension point at the same family, that family is used.
 - A known extension wins over a generic transport type such as
   `application/octet-stream`.
-- An unknown extension with a generic MIME type is unsupported: a `.rtf` file reported
+- An unknown extension with a generic MIME type is unsupported: a `.srt` file reported
   as `text/plain` is not parsed as plain text.
 - When the MIME type and the extension point at two different specific families, the
   parse fails instead of guessing.
 - `register_extension()` and `register_mime_type()` accept builders for an application
   that needs its own construction.
-- `HarborParserFactory` registers the default families from `ParserConfig`.
+- `HarborParserFactory.create_registry(families=...)` registers the families it is given,
+  or the default ones.
 
-Inside a family, a second routing layer picks the engine. Most families pick one engine
-by format. The PDF family follows a named profile from its configuration and can try
-several engines until its quality policy accepts a result.
+Inside a family, the suffix picks the engine first, then the media type. The PDF and image
+families hold exactly one engine each, the page reader named in
+`config/ingestion/parsers.yaml`.
+
+## PDFs and images
+
+`HarborPageFamilyParser` in `common/pages.py` checks a file before its engine sees it:
+
+```text
+empty input (0 bytes)                    -> empty document, the engine does not run
+size, and pages and password, or pixels  -> refused before the engine reads the file
+engine.read(data)                        -> text and elements
+min_content_chars, PDFs only             -> refused when the engine read too little
+```
+
+No other engine takes over: when the engine fails, the document fails. The limits are listed in
+[Parser configuration: document limits](../../../../../docs/users/configuration/parser-config.md#document-limits).
 
 ## Optional dependencies
 
 The text, Markdown and JSON parsers need no extra. The other families need the
-`parsers` extra, one of the narrower family extras, or a PDF extra; the list is in
+`parsers` extra or one of the narrower family extras; the list is in
 [Installation: add parser and PDF extras](../../../../../docs/getting-started/installation.md#add-parser-and-pdf-extras).
 Engine imports stay lazy, so a family can be built while an engine it does not use is
 missing its dependency.
 
-## Add a family or an engine
+## Add an engine
 
 The checklist for a new parser is in
 [Extending HarborRAG: parsers](../../../../../docs/developers/extending/README.md#parsers).
-Inside this folder:
+Put the engine in `engines/<engine>.py`, with its config class if it has settings, and import its
+library only when a file is read.
 
-- A new family implements `HarborParser` in `<family>/parser.py`, declares its MIME
-  types and extensions, and defines its engine contract in `<family>/base.py`. The
-  factory then registers it.
-- A new engine goes under `<family>/engines/<engine>/`: `config.py` holds its settings,
-  and `engine.py` integrates only that engine and converts its output. A larger engine
-  keeps helper modules beside them, such as `pdf/engines/docling/utils.py`. The family's
-  router receives the engine through dependency injection.
-- An engine's `config.py` should check its option values with the rules in
-  `common/option_rules.py`, so the YAML catalog loader can run the checks without
-  importing the engine's library.
-- Move behaviour into `common/` only once at least two families use it. PDF page
-  analysis, OCR policy, spreadsheet cells, presentation notes and DOM cleanup stay in
-  their family.
+For a format read on the worker, extend `HarborParserEngine`. List the engine's `suffixes` and
+`content_types`, and pass it to its family in `factory.py`.
+
+For PDFs or images, extend `HarborPageEngine`, which reads the bytes of one file:
+
+```python
+class ExampleEngine(HarborPageEngine):
+    name = "example"
+
+    def read(self, data: bytes) -> PageReading: ...
+```
+
+Add it to `_PAGE_ENGINES` in `harborrag_runtime/config/parsers/providers.py`, so that
+`config/ingestion/parsers.yaml` can name it.
+
+An engine:
+
+- raises `ParserUnavailableError` when its library or service is not set up on the worker,
+  `PageReaderDownError` when a service does not answer, and `ParseError` when it cannot read
+  this file;
+- names the class of an error and never quotes the file, because messages reach logs;
+- checks its settings with the rules in `common/option_rules.py`;
+- passes Markdown to `markdown_elements()` in `common/markdown.py`, which keeps headings, lists,
+  tables and code apart.
+
+Test the conversion of its output on recorded output, without the library.
+
+A new family extends `HarborSingleEngineFamilyParser` in `families.py`, and the default registry
+in `factory.py` lists it. Move code into `common/` only once two families or engines use it.
 
 ## Logging and tests
 
@@ -150,5 +178,5 @@ same way:
 printf '%s' 'technical-report.pdf' | sha256sum | cut -c1-12
 ```
 
-Tests live in `packages/harborrag-adapters/tests/parsers/`, in `unit/` (which includes
-the family architecture tests), `failure/`, `security/`, `performance/` and `smoke/`.
+Tests live in `packages/harborrag-adapters/tests/parsers/`, in `unit/`, `failure/`,
+`security/`, `performance/` and `smoke/`.

@@ -78,6 +78,20 @@ same layering plus finer rules inside runtime. For example, the app may not impo
 `harborrag_runtime.temporal`, and the MCP server may not import `harborrag_runtime.chat`,
 `harborrag_runtime.memory` or `harborrag_runtime.sdk`.
 
+Four contracts keep `harborrag-adapters` in shape:
+
+- The adapter families (`chunking`, `connectors`, `models`, `parsers`, `repositories` and
+  `topology`) never import each other. The contract lists the imports that still break this
+  rule. An entry that no longer matches an import fails the check, so remove it with the
+  import.
+- `_shared`, the code several families use, imports no family.
+- Runtime and app import adapters only from a family package, such as
+  `harborrag_adapters.repositories`, never from a module below one.
+- Only the permission store in `repositories/database/control_plane/` imports grants, roles
+  and access rules from `harborrag_core.security`. Every other adapter receives an access
+  scope that the engine already resolved. Qdrant and FalkorDB each turn it into their own
+  filter in one module, `access.py`.
+
 Run both checks:
 
 ```bash
@@ -86,7 +100,7 @@ uv run make deps-check
 ```
 
 A passing run marks every import-linter contract `KEPT`, ends that check with
-`Contracts: 13 kept, 0 broken.` (the count grows as contracts are added), and prints
+`Contracts: 18 kept, 0 broken.` (the count grows as contracts are added), and prints
 `Dependency direction OK: all cross-package imports follow the layering rules.` from the
 dependency checker.
 
@@ -203,11 +217,9 @@ concurrency.
 
 `HarborParser` is the contract for a parser family, such as PDF, document, spreadsheet or
 image. `HarborParserRegistry` maps MIME types and extensions to exactly one family, and
-`HarborParserFactory` builds the registry from configuration. Each family owns engine
-selection and fallback among its engines; engines derive from family contracts such as
-`HarborPDFEngine` and never appear in the root registry. PDF parsing uses ordered backends or
-named profiles. `BaseParser` remains only as a transitional alias of the internal engine base
-class.
+`HarborParserFactory` builds the registry from configuration. Each family owns its engines,
+which never appear in the root registry. PDFs and images are each read by the one engine
+`config/ingestion/parsers.yaml` names; it implements `HarborPageEngine`.
 
 Parsers own extraction and warnings. Runtime and engine code own fan-out, backpressure,
 persistence, and retries across documents.

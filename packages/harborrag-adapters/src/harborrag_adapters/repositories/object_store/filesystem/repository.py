@@ -10,6 +10,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from harborrag_adapters._shared.telemetry import (
+    RepositoryTelemetry,
+    StorageTelemetryHook,
+    traced_repository_operation,
+)
 from harborrag_adapters.repositories.errors import (
     HarborStorageError,
     HarborStorageNotFoundError,
@@ -22,11 +27,6 @@ from harborrag_adapters.repositories.object_store.filesystem.access import (
 )
 from harborrag_adapters.repositories.object_store.filesystem.config import (
     FilesystemObjectStoreConfig,
-)
-from harborrag_adapters.repositories.telemetry import (
-    RepositoryTelemetry,
-    StorageTelemetryHook,
-    traced_repository_operation,
 )
 from harborrag_core.schemas.object_store import (
     ObjectMetadata,

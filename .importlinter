@@ -180,3 +180,75 @@ source_modules =
     harborrag_app.api
 forbidden_modules =
     harborrag_app.cli
+
+[importlinter:contract:16]
+name = Adapter families never import each other
+type = independence
+modules =
+    harborrag_adapters.chunking
+    harborrag_adapters.connectors
+    harborrag_adapters.models
+    harborrag_adapters.parsers
+    harborrag_adapters.repositories
+    harborrag_adapters.topology
+# Known debt. An entry that no longer matches an import fails the check, so the list only shrinks.
+ignore_imports =
+    harborrag_adapters.connectors.attachments.processing -> harborrag_adapters.parsers
+    harborrag_adapters.connectors.confluence.connector -> harborrag_adapters.parsers
+    harborrag_adapters.connectors.jira.connector -> harborrag_adapters.parsers
+    harborrag_adapters.connectors.sharepoint.config_validation -> harborrag_adapters.parsers.factory
+    harborrag_adapters.repositories.database.control_plane.model_catalog_rows -> harborrag_adapters.models.chat.registry
+    harborrag_adapters.topology.artifacts -> harborrag_adapters.repositories.object_store.ingestion_artifacts
+    harborrag_adapters.topology.descriptions -> harborrag_adapters.models.chat.configs
+    harborrag_adapters.topology.descriptions -> harborrag_adapters.models.chat.structured
+    harborrag_adapters.topology.descriptions -> harborrag_adapters.models.runtime.provider
+    harborrag_adapters.topology.extractor -> harborrag_adapters.models.chat
+    harborrag_adapters.topology.extractor -> harborrag_adapters.models.chat.backend_config
+    harborrag_adapters.topology.extractor -> harborrag_adapters.models.chat.structured
+unmatched_ignore_imports_alerting = error
+
+[importlinter:contract:17]
+name = Shared adapter helpers import no adapter family
+type = forbidden
+source_modules =
+    harborrag_adapters._shared
+forbidden_modules =
+    harborrag_adapters.chunking
+    harborrag_adapters.connectors
+    harborrag_adapters.models
+    harborrag_adapters.parsers
+    harborrag_adapters.repositories
+    harborrag_adapters.topology
+
+[importlinter:contract:18]
+name = Only the permission store reads grants and roles
+type = forbidden
+allow_indirect_imports = true
+as_packages = false
+source_modules =
+    harborrag_adapters.**
+# The package itself is listed because it re-exports the grant types.
+forbidden_modules =
+    harborrag_core.security
+    harborrag_core.security.access_admin
+    harborrag_core.security.access_rules
+    harborrag_core.security.grants
+ignore_imports =
+    harborrag_adapters.repositories.database.control_plane.access_admin_audit -> harborrag_core.security.access_admin
+    harborrag_adapters.repositories.database.control_plane.access_admin_store -> harborrag_core.security.access_admin
+    harborrag_adapters.repositories.database.control_plane.access_admin_store -> harborrag_core.security.grants
+    harborrag_adapters.repositories.database.control_plane.mcp_api_keys -> harborrag_core.security.access_admin
+    harborrag_adapters.repositories.database.control_plane.mcp_api_keys -> harborrag_core.security.grants
+    harborrag_adapters.repositories.database.control_plane.permission_reader -> harborrag_core.security.access_rules
+    harborrag_adapters.repositories.database.control_plane.permission_reader -> harborrag_core.security.grants
+unmatched_ignore_imports_alerting = error
+
+[importlinter:contract:19]
+name = Runtime and app import adapters only from a family package
+type = forbidden
+source_modules =
+    harborrag_runtime
+    harborrag_app
+forbidden_modules =
+    harborrag_adapters.*.*
+allow_indirect_imports = true

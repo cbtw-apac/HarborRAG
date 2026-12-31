@@ -16,10 +16,8 @@ import pytest
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.testing import ActivityEnvironment
 
-from harborrag_adapters.connectors.descriptors import (
-    ConnectorDocumentDescriptor,
-    default_document_descriptor,
-)
+from harborrag_adapters.connectors import ConnectorDocumentDescriptor
+from harborrag_adapters.connectors.descriptors import default_document_descriptor
 from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import IngestionTaskState

@@ -1,5 +1,13 @@
-"""Connector provider registry and public connector imports."""
+"""Connectors that pull documents from source systems, and their registry.
 
+Importing this package registers the five providers. Runtime imports
+connectors only from this package.
+
+Start from: connector_registry, HarborConnector.
+"""
+
+from harborrag_adapters.connectors.atlassian.query import is_cloud_hostname
+from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.confluence import (
     ConfluenceConnector,
     ConfluenceDeploymentType,
@@ -9,6 +17,12 @@ from harborrag_adapters.connectors.confluence import (
 from harborrag_adapters.connectors.descriptors import (
     ConnectorDocumentDescriptor,
 )
+from harborrag_adapters.connectors.document_transform import (
+    ConnectorDocumentTransform,
+    ConnectorDocumentTransformFactory,
+)
+from harborrag_adapters.connectors.exceptions import ConnectorNotFoundError, RateLimitError
+from harborrag_adapters.connectors.file_filters import normalize_extension
 from harborrag_adapters.connectors.github import (
     GitHubConnector,
     GitHubRepositoryConfig,
@@ -20,10 +34,24 @@ from harborrag_adapters.connectors.jira import (
     JiraDocumentTransform,
     JiraProjectConfig,
 )
+from harborrag_adapters.connectors.jira.content import field_key
+from harborrag_adapters.connectors.jira.query import narrow_jql
 from harborrag_adapters.connectors.local import (
     LocalDocumentTransform,
     LocalFileConfig,
     LocalFileConnector,
+)
+from harborrag_adapters.connectors.local.filters import LOCAL_QUERY_FILTER_KEYS
+from harborrag_adapters.connectors.policies.network import (
+    BlockedDestinationError,
+    DestinationPolicy,
+    ResponseObservation,
+)
+from harborrag_adapters.connectors.rate_limiting import (
+    ConnectorRateLimiter,
+    LocalIntervalRateLimiter,
+    RateLimitScope,
+    RedisTokenBucketRateLimiter,
 )
 from harborrag_adapters.connectors.registry import (
     ConnectorProviderDefinition,
@@ -33,6 +61,47 @@ from harborrag_adapters.connectors.sharepoint import (
     SharePointConnector,
     SharePointSiteConfig,
 )
+from harborrag_adapters.connectors.sharepoint.delegated import require_plain_id
+
+__all__ = [
+    "BaseConnector",
+    "BlockedDestinationError",
+    "ConfluenceConnector",
+    "ConfluenceDeploymentType",
+    "ConfluenceDocumentTransform",
+    "ConfluenceSpaceConfig",
+    "ConnectorDocumentDescriptor",
+    "ConnectorDocumentTransform",
+    "ConnectorDocumentTransformFactory",
+    "ConnectorNotFoundError",
+    "ConnectorProviderDefinition",
+    "ConnectorRateLimiter",
+    "DestinationPolicy",
+    "GitHubConnector",
+    "GitHubRepositoryConfig",
+    "HarborConnector",
+    "JiraConnector",
+    "JiraDeploymentType",
+    "JiraDocumentTransform",
+    "JiraProjectConfig",
+    "LOCAL_QUERY_FILTER_KEYS",
+    "LocalDocumentTransform",
+    "LocalFileConfig",
+    "LocalFileConnector",
+    "LocalIntervalRateLimiter",
+    "RateLimitError",
+    "RateLimitScope",
+    "RedisTokenBucketRateLimiter",
+    "ResponseObservation",
+    "SharePointConnector",
+    "SharePointSiteConfig",
+    "connector_registry",
+    "field_key",
+    "is_cloud_hostname",
+    "narrow_jql",
+    "normalize_extension",
+    "require_plain_id",
+]
 
 connector_registry.register_provider(
     ConnectorProviderDefinition(

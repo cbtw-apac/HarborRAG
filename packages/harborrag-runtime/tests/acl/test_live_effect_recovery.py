@@ -9,14 +9,12 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.pool import NullPool
 
-from harborrag_adapters.repositories.database.control_plane.engine import (
+from harborrag_adapters.repositories import (
+    SqlActivityRepository,
+    SqlLeaseRepository,
+    SqlPendingEffectRepository,
     create_control_plane_engine,
     create_session_factory,
-)
-from harborrag_adapters.repositories.database.control_plane.jobs import SqlActivityRepository
-from harborrag_adapters.repositories.database.control_plane.leases import SqlLeaseRepository
-from harborrag_adapters.repositories.database.control_plane.pending_effects import (
-    SqlPendingEffectRepository,
 )
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_runtime.application.control_plane.effect_recovery import (

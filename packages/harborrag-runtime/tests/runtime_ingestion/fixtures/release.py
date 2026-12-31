@@ -7,13 +7,12 @@ from pathlib import Path
 
 from sqlalchemy import update
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
-from harborrag_adapters.repositories.database.ingestion_control import (
+from harborrag_adapters.repositories import (
+    DOCUMENTS,
     IngestionControlPlaneDatabase,
+    MemoryObjectStore,
+    SQLAlchemyDBClient,
 )
-from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.chunking import ConnectorType
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (
@@ -62,10 +61,11 @@ class FixedLabelResolver:
 
 def build_control_plane(tmp_path: Path) -> IngestionControlPlaneDatabase:
     """Return a SQLite control plane under ``tmp_path`` that creates its schema on connect."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     return IngestionControlPlaneDatabase(
         SQLAlchemyDBClient(
             backend="sqlite",
-            url=prepare_sqlite_database(str(tmp_path / "release.db")),
+            url=f"sqlite+aiosqlite:///{tmp_path / 'release.db'}",
             pool_size=None,
             max_overflow=None,
             pool_recycle_seconds=1800,

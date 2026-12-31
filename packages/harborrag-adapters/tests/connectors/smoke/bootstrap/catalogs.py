@@ -108,8 +108,6 @@ def build_connector(
             ambiguous, disabled, for the wrong provider, or references a
             missing/empty environment variable.
     """
-    from .ocr_parser import attachment_custom_parsers
-
     definition = connector_definition(
         identifier,
         expected_provider=expected_provider,
@@ -117,8 +115,6 @@ def build_connector(
     overrides: dict[str, object] = {}
     if definition.provider in _ATTACHMENT_PROVIDERS:
         overrides["include_attachments"] = include_attachments
-        if include_attachments:
-            overrides["custom_parsers"] = attachment_custom_parsers()
 
     if definition.provider == "sharepoint":
         overrides["harborrag_tenant_id"] = os.environ.get(_TENANT_ENV) or _DEFAULT_TENANT_ID

@@ -42,6 +42,7 @@ process of the old release, and start the API before the MCP server.
 - Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them, a SQLite database outside `dev`, and a malformed URL. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 - The upgrade labels each existing document with the project and source of its connection, in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. Every document then names both its project and its source, or neither, and its labels must name a source of its own tenant. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
 - Chat model telemetry records the ID of the HarborRAG key behind each call. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- RTF, OpenDocument spreadsheets and presentations, `.docm`, `.xlsb`, `.ppsx` and `.ppsm` files can be read, also as attachments. List them in a connection's `allowed_extensions`.
 
 #### harborrag-runtime
 
@@ -124,10 +125,14 @@ process of the old release, and start the API before the MCP server.
 
 #### harborrag-adapters
 
+- Each adapter family package now exports every name HarborRAG's own services use, so import from `harborrag_adapters.repositories` and its siblings. The text, file and lifecycle helpers became private; the upgrade guide lists the moved names.
 - The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - The upgrade stops and says what to run when the read-only access role can log in, because only the search login may. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+- Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
+- **Breaking.** PDFs and images are read by a page reader, a web service that must run beside the ingestion workers. Headings, lists and tables reach search, from scanned pages too. `dev.sh` starts one built on Myna-OCR; while it is down, documents wait and are tried again. The next sync of every connection reads all of its documents again. [Run a page reader](docs/users/upgrading/2.1.0.md#run-a-page-reader)
+- Word, Excel, PowerPoint and OpenDocument files keep their headings, lists, footnotes and speaker notes apart, so search names the right section. AnyDoc reads all of them. The page headers and footers, comments and text boxes of a `.doc` file are no longer read.
 
 #### harborrag-runtime
 
@@ -175,17 +180,33 @@ process of the old release, and start the API before the MCP server.
 - The doctor no longer reports a corpus mode, and the command line no longer reads the removed settings from the API env file. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - `harborrag doctor` no longer takes `--tenant`, which it ignored. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
 
+#### harborrag-adapters
+
+- **Breaking.** `python -m harborrag_adapters.models` is gone; check a model catalog with `harborrag doctor`.
+- **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
+- **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
+- **Breaking.** LiteParse, Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles, the engine lists and `HARBORRAG_OCR_SERVER_URL`. Installing the parsers no longer downloads PyTorch.
+- **Breaking.** The engines built on openpyxl, xlrd, python-pptx, odfpy and olefile are gone, with their classes; the `parsers` extra installs `firecrawl-anydoc` instead.
+- **Breaking.** The parser packages below `harborrag_adapters.parsers` are gone; import parsers, engines and their settings from `harborrag_adapters.parsers` itself.
+
 #### harborrag-runtime
 
+- **Breaking.** The helpers that stored a question and its answer in separate writes are gone; nothing called them.
 - **Breaking.** The shared-tenant corpus settings are gone: every service refuses to start while one is still set, and a group that should read a whole tenant needs a tenant-wide reader grant. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-core
 
 - **Breaking.** The Python SDK's access context no longer takes a corpus mode, and the shared-tenant helpers are gone; give each request a scope instead. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- **Breaking.** The graph port no longer has the three methods that removed graph records left by earlier releases; nothing called them.
+- **Breaking.** Schemas, ID types and errors that no HarborRAG code used are gone, among them the generic graph node and edge models. The upgrade guide lists them.
 
 #### harborrag-engine
 
 - **Breaking.** The old API key verifier is gone; keys are checked only through the access service. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+
+#### Deployment
+
+- **Breaking.** The GPU worker image is gone, with its Compose file and the `--device` option of `dev.sh`. No parser runs a model inside the worker any more.
 
 ### Fixed
 
@@ -233,6 +254,7 @@ process of the old release, and start the API before the MCP server.
 - A per-request cost limit that cannot be enforced stops the model client at startup instead of rejecting every request.
 - A vector search with a score threshold stops at the first result below it instead of reading the rest of the collection.
 - GitHub discovery walks the repository once instead of again for every page.
+- A Jira issue keeps the names of its attachments. An ingestion stored an empty list instead. An issue already indexed gains the names the next time it changes in Jira or you reprocess it.
 
 #### harborrag-runtime
 
@@ -265,7 +287,6 @@ process of the old release, and start the API before the MCP server.
 - A worker that refuses its settings no longer starts exporting telemetry first. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
 - `acl canary-reset` stops when the connector file you named is missing, instead of using `docs`. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 - A removed setting stops the start whatever its letter case, and also when it is passed by its full name. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
-- Built-in PDF profiles can send scanned pages to the OCR server.
 - In development, ingestion migrates the control database instead of creating tables later upgrades cannot migrate.
 
 #### harborrag-mcp-server
@@ -318,7 +339,6 @@ process of the old release, and start the API before the MCP server.
 #### harborrag-adapters
 
 - A model provider's error message no longer reaches Langfuse or other telemetry unless outputs are logged, because it can quote the prompt. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
-- The `pypdf` version HarborRAG locks for reading PDFs no longer lets a crafted file use excessive memory. [#241](https://github.com/cbtw-apac/HarborRAG/pull/241)
 
 #### harborrag-mcp-server
 

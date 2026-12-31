@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from prometheus_client import CollectorRegistry, generate_latest
 
-from harborrag_adapters.connectors.policies.network import ResponseObservation
+from harborrag_adapters.connectors import ResponseObservation
 from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.observability.log_events import log_failure
 from harborrag_core.observability.process_logging import configure_logging
@@ -398,7 +398,7 @@ def test_a_request_span_continues_the_callers_trace() -> None:
 
 class _FixedParser:
     def parse(self, source: object, /) -> ParsedDocument:
-        return ParsedDocument(content="body", parser_name="pdf-liteparse")
+        return ParsedDocument(content="body", parser_name="pdf")
 
 
 @pytest.fixture
@@ -505,9 +505,7 @@ def test_parse_time_connector_status_and_retrieval_steps_are_recorded(
         pass
 
     exposition = generate_latest(registry).decode()
-    assert (
-        'harborrag_ingestion_parse_duration_seconds_count{parser="pdf-liteparse"} 1.0' in exposition
-    )
+    assert 'harborrag_ingestion_parse_duration_seconds_count{parser="pdf"} 1.0' in exposition
     for status, count in (("2xx", 2), ("429", 1), ("5xx", 1), ("error", 1)):
         assert (
             f'harborrag_ingestion_connector_requests_total{{connector_type="jira",status="{status}"}} '

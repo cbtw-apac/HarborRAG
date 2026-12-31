@@ -58,7 +58,7 @@ def _shipped_dependencies(stores: ReleaseStores) -> DocumentReleaseDependencies:
     chunking = chunking_settings_from(settings)
     return replace(
         release_dependencies(stores),
-        parser=load_parser_catalog(settings.parser_config_path).build_harbor_parser(),
+        parser=load_parser_catalog(settings.parser_config_path).build_registry(),
         normalizer=default_source_document_normalizer_builder().build(),
         chunker=build_default_chunker(config=chunking.config, refiner=chunking.refiner),
     )

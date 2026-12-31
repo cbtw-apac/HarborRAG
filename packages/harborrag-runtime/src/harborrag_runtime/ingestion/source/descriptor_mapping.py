@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
+from harborrag_adapters.connectors import ConnectorDocumentDescriptor
 from harborrag_core.chunking import RelationType
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (

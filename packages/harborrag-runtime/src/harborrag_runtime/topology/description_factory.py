@@ -2,17 +2,17 @@
 
 from dataclasses import dataclass
 
-from harborrag_adapters.models.chat import (
+from harborrag_adapters.models import (
     ChatClientDependencies,
     ChatClientFactory,
     HarborChatClientConfig,
+    ResourceOwnership,
 )
-from harborrag_adapters.models.runtime import ResourceOwnership
-from harborrag_adapters.topology import pinned_configuration
-from harborrag_adapters.topology.descriptions import (
+from harborrag_adapters.topology import (
     DescriptionRun,
     LLMDescriptionGenerator,
     pin_rollup_model,
+    pinned_configuration,
 )
 from harborrag_core.topology import ExtractionProfile
 from harborrag_core.topology.derived import DescriptionOutput, DescriptionPacket

@@ -20,10 +20,7 @@ from temporalio.client import Client
 from temporalio.runtime import OpenTelemetryConfig, Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
-from harborrag_adapters.repositories.object_store import (
-    ImmutableArtifactReader,
-    ImmutableArtifactWriter,
-)
+from harborrag_adapters.repositories import ImmutableArtifactReader, ImmutableArtifactWriter
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.observability.process_logging import configure_logging
 from harborrag_runtime.config.graph_build import GraphBuildConfig

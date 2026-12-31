@@ -1,10 +1,10 @@
 """Freeze all model-affecting summary policy without provider calls."""
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
-from harborrag_adapters.topology import default_extraction_profile
-from harborrag_adapters.topology.descriptions import (
+from harborrag_adapters.models import HarborChatClientConfig
+from harborrag_adapters.topology import (
     DESCRIPTION_CONTRACT_VERSION,
     DESCRIPTION_PROMPT,
+    default_extraction_profile,
 )
 from harborrag_core.summaries import CardWordBudgets, SummaryPolicy
 from harborrag_core.topology.extraction import digest

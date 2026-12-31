@@ -281,6 +281,27 @@ services:
       - harborrag-data-network
     restart: unless-stopped
 
+  # Reads PDFs and images for the worker. Files stay on this host: the models are in
+  # the image and the reader calls nothing. Allow about 0.6 GB of memory per process.
+  page-reader:
+    profiles:
+      - worker
+    image: ${HARBORRAG_PAGE_READER_IMAGE:-harborrag-page-reader}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.page-reader
+    command: ["--host", "0.0.0.0", "--processes", "${HARBORRAG_PAGE_READER_PROCESSES:-2}"]
+    ports:
+      - "127.0.0.1:${HARBORRAG_PAGE_READER_PORT:-8090}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    init: true
+    restart: unless-stopped
+
 networks:
   harborrag-data-network:
     name: harborrag-data-network

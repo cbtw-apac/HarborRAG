@@ -7,11 +7,11 @@ from typing import Any, cast
 
 import pytest
 
+from harborrag_adapters.connectors import RateLimitError
 from harborrag_adapters.connectors.exceptions import (
     AuthenticationError,
     AuthorizationError,
     FetchError,
-    RateLimitError,
 )
 from harborrag_core.domain.source import SourceRecord
 from harborrag_runtime.ingestion.connection_checks import (

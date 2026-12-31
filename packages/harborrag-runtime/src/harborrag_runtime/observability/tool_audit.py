@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from harborrag_adapters.repositories.tool_audit import JsonlToolExecutionAudit
+from harborrag_adapters.repositories import JsonlToolExecutionAudit
 
 
 def build_tool_execution_audit() -> JsonlToolExecutionAudit:

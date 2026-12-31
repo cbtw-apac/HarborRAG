@@ -4,17 +4,16 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
-from harborrag_adapters.repositories.database.ingestion_control import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ChunkArtifactReader,
     ChunkArtifactWriter,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
+    IngestionControlPlaneDatabase,
     MemoryObjectStore,
+    SQLAlchemyDBClient,
 )
-from harborrag_adapters.topology.artifacts import ExtractionArtifacts
+from harborrag_adapters.topology import ExtractionArtifacts
 from harborrag_core.base import utc_now
 from harborrag_core.chunking import (
     ChunkKind,
@@ -142,7 +141,7 @@ class Harness:
         self.control = IngestionControlPlaneDatabase(
             SQLAlchemyDBClient(
                 backend="sqlite",
-                url=prepare_sqlite_database(str(tmp_path / "topology.db")),
+                url=f"sqlite+aiosqlite:///{tmp_path / 'topology.db'}",
                 pool_size=None,
                 max_overflow=None,
                 pool_recycle_seconds=1800,
@@ -334,7 +333,7 @@ class Harness:
                 await repo.transition(str(version_id), state)
         graph_reference = None
         if self.include_graph:
-            from harborrag_adapters.repositories.object_store import ProjectionArtifactRepository
+            from harborrag_adapters.repositories import ProjectionArtifactRepository
             from harborrag_core.domain.document import Document
             from harborrag_core.domain.provenance import DocumentProvenance
             from harborrag_engine.ingestion import GraphProjectionBuilder

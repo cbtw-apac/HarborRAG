@@ -6,11 +6,11 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from harborrag_adapters.topology.extraction_budget import (
+from harborrag_adapters.topology import (
     MAX_PROVIDER_CALLS,
     extraction_operation_key,
+    extraction_request_budget,
 )
-from harborrag_adapters.topology.extractor import extraction_request_budget
 from harborrag_core.ports.topology import TopologyBudgetRepositoryPort
 from harborrag_core.ports.topology_extraction import UsageAwareExtractionPort
 from harborrag_core.topology import (

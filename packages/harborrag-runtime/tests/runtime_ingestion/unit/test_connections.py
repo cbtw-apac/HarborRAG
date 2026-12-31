@@ -11,15 +11,15 @@ from types import SimpleNamespace
 import pytest
 from requests import Session
 
-from harborrag_adapters.connectors.exceptions import AuthenticationError
-from harborrag_adapters.connectors.github import GitHubConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.connectors.local import LocalFileConnector
-from harborrag_adapters.connectors.policies.network import (
-    ALLOWED_HOSTS_VARIABLE,
+from harborrag_adapters.connectors import (
     BlockedDestinationError,
     DestinationPolicy,
+    GitHubConnector,
+    HarborConnector,
+    LocalFileConnector,
 )
+from harborrag_adapters.connectors.exceptions import AuthenticationError
+from harborrag_adapters.connectors.policies.network import ALLOWED_HOSTS_VARIABLE
 from harborrag_adapters.parsers import HarborParserFactory
 from harborrag_core.domain.connection import ConnectionBuilder
 from harborrag_core.ingestion.run_contracts import RunSettings
@@ -302,14 +302,14 @@ def test_build_connector_rejects_extensions_no_parser_can_read(tmp_path: Path) -
     source.mkdir()
     resolved = resolved_connection(
         "local_file",
-        config={"source_path": str(source), "allowed_extensions": ["md", "xyz", ".RTF"]},
+        config={"source_path": str(source), "allowed_extensions": ["md", "xyz", ".MP3"]},
     )
 
     with pytest.raises(ConnectorConfigurationError) as raised:
         build_connector(resolved.snapshot, {}, parser=HarborParserFactory().create_registry())
 
     message = str(raised.value)
-    assert ".rtf" in message and ".xyz" in message and ".md" not in message
+    assert ".mp3" in message and ".xyz" in message and ".md" not in message
 
 
 def test_capture_max_document_mb_narrows_but_never_raises_the_connection_ceiling(

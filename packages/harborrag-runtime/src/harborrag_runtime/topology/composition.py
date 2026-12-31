@@ -8,21 +8,24 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
-from harborrag_adapters.models.chat import (
+from harborrag_adapters.models import (
     ChatClientDependencies,
     ChatClientFactory,
     HarborChatClientConfig,
+    ResourceOwnership,
 )
-from harborrag_adapters.models.runtime import ResourceOwnership
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ChunkArtifactReader,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
+    IngestionControlPlaneDatabase,
 )
-from harborrag_adapters.topology import LLMEntityExtractor, pinned_configuration
-from harborrag_adapters.topology.artifacts import ExtractionArtifacts
+from harborrag_adapters.topology import (
+    ExtractionArtifacts,
+    LLMEntityExtractor,
+    pinned_configuration,
+)
 from harborrag_core.ports.topology_extraction import UsageAwareExtractionPort
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import ExtractionProfile
@@ -59,7 +62,7 @@ async def connect_topology_authority(
     migrate: bool = True,
 ) -> AsyncIterator[IngestionControlPlaneDatabase]:
     if migrate:
-        from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
+        from harborrag_adapters.repositories import run_migrations
 
         await asyncio.to_thread(run_migrations, settings.control_db_url.get_secret_value())
     control = build_ingestion_control(settings)

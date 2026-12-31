@@ -9,16 +9,16 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from harborrag_adapters._shared.telemetry import (
+    RepositoryTelemetry,
+    StorageTelemetryHook,
+    traced_repository_operation,
+)
 from harborrag_adapters.repositories.errors import (
     HarborStorageCapabilityError,
     MissingOptionalDependencyError,
 )
 from harborrag_adapters.repositories.policies.tenancy import ensure_tenant
-from harborrag_adapters.repositories.telemetry import (
-    RepositoryTelemetry,
-    StorageTelemetryHook,
-    traced_repository_operation,
-)
 from harborrag_adapters.repositories.vector.base import HarborVectorRepository
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
 from harborrag_adapters.repositories.vector.qdrant.collections import (

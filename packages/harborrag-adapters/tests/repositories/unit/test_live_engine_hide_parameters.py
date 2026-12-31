@@ -6,7 +6,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.backends.sqlite import sqlite_url
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
@@ -57,7 +56,7 @@ def test_postgres_control_plane_engine_hides_sql_parameters() -> None:
 async def test_sqlalchemy_client_keeps_sql_parameters_out_of_errors() -> None:
     client = SQLAlchemyDBClient(
         backend="sqlite",
-        url=sqlite_url(":memory:"),
+        url="sqlite+aiosqlite:///:memory:",
         pool_size=None,
         max_overflow=None,
         pool_recycle_seconds=1800,

@@ -92,23 +92,6 @@ class Tracer:
         return span
 
 
-class Sink:
-    """Record provider callback events."""
-
-    def __init__(self) -> None:
-        self.events: list[TelemetryEvent] = []
-
-    def emit(self, event: TelemetryEvent) -> None:
-        """Record a synchronous event."""
-
-        self.events.append(event)
-
-    async def aemit(self, event: TelemetryEvent) -> None:
-        """Record an asynchronous event."""
-
-        self.events.append(event)
-
-
 def _event(event_type: TelemetryEventType, request_id: str | None = "request") -> TelemetryEvent:
     return TelemetryEvent(
         event_type=event_type,

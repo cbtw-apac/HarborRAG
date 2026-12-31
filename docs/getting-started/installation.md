@@ -55,8 +55,8 @@ uv run pytest
 ```
 
 CI syncs with `uv sync --all-packages --all-extras`, which pulls every heavy and
-provider-specific extra. Use it only when you need every PDF engine, repository SDK and
-telemetry integration.
+provider-specific extra. Use it only when you need every repository SDK and telemetry
+integration.
 
 ### Option B: editable pip install
 
@@ -138,7 +138,7 @@ the same as in 2.0.0a2, except `memory`, which is gone: conversation memory ship
 | Install | Adds | Use it when |
 | --- | --- | --- |
 | `harborrag` | the `harborrag` command, the runtime and the public facade | you supply the provider clients yourself |
-| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers, LiteParse PDF and tables | you use the SDK against the local stack, together with `postgres` |
+| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers and tables | you use the SDK against the local stack, together with `postgres` |
 | `harborrag[chat]` | model client | chat completion, embeddings and reranking |
 | `harborrag[cli]` | `harborrag-app`, already part of the bare install | pinning the CLI explicitly |
 | `harborrag[server]` | `harborrag-app[api]` and the reader providers | running the HTTP API |
@@ -218,29 +218,21 @@ selector back (`uv run --package harborrag-app harborrag --help`) or re-sync wit
 
 ## Add parser and PDF extras
 
-`harborrag-adapters` keeps document parsing optional. Install only the families your content
-needs:
+`harborrag-adapters` keeps document parsing optional. The `parsers` extra installs what
+every format needs:
 
 ```bash
-pip install "harborrag-adapters[parsers]"        # text, Office and image formats, PyMuPDF, LiteParse
-pip install "harborrag-adapters[pdf-docling]"    # Docling with RapidOCR
-pip install "harborrag-adapters[pdf]"            # every supported PDF backend
-pip install "harborrag-adapters[parsers-all]"    # parsers plus every PDF backend
+pip install "harborrag-adapters[parsers]"
 ```
 
-Narrower extras exist for single backends: `pdf-pymupdf`, `pdf-liteparse`, `pdf-mineru`,
-`pdf-ocr`, `document`, `spreadsheet`, `presentation`, `markup`, `image`, `image-tesseract`
-and `image-rapidocr`.
+To install less, name only the families your content needs: `pdf`, `image`, `document`,
+`spreadsheet`, `presentation` or `markup`.
 
 In a checkout with Option B, use the editable form:
 
 ```bash
 python -m pip install -e "packages/harborrag-adapters[parsers]"
 ```
-
-Some PDF backends download models or need platform-specific runtimes. The `pdf` extra
-includes RapidOCR and the CPU `onnxruntime` package; Docling can independently use CUDA, MPS
-or XPU through an accelerator-enabled PyTorch installation.
 
 ## Verify the install
 
@@ -279,9 +271,9 @@ It prints the names the public facade exports, such as `HarborRAG` and `Retrieva
 - Model configuration fails with `environment variable <NAME> is not set`: every `${NAME}` in
   `config/models/models.yaml` is expanded when the file loads, so each one must be set. A set
   but blank value is refused too: a blank model name when the catalog loads, and a blank key
-  when the model's client is built. `harborrag doctor` names each blank key variable, and
-  `python -m harborrag_adapters.models validate` does too for the family it checks. Both name
-  a blank model by its catalog field, such as `models.primary.deployments.0.model`.
+  when the model's client is built. `harborrag doctor` names each blank key variable in its
+  `models catalog` check, and a blank model by its catalog field, such as
+  `models.primary.deployments.0.model`.
 - uv uses an unwritable global cache in a restricted environment: set `UV_CACHE_DIR` to a
   writable project or temporary directory.
 

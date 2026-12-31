@@ -5,11 +5,9 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.connectors.rate_limiting import ConnectorRateLimiter
-from harborrag_adapters.models.embed import HarborEmbedClient, HarborEmbedClientConfig
-from harborrag_adapters.models.runtime import ResourceOwnership
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.connectors import ConnectorRateLimiter, DestinationPolicy
+from harborrag_adapters.models import HarborEmbedClient, HarborEmbedClientConfig, ResourceOwnership
+from harborrag_adapters.repositories import (
     CanonicalCommentArtifactRepository,
     CanonicalDocumentArtifactRepository,
     CanonicalTableArtifactRepository,
@@ -116,7 +114,7 @@ class IngestionRuntimeBuilder:
             metrics_port=settings.metrics_port,
             metrics_bind_address=settings.metrics_bind_address,
         )
-        parser = settings.parser_catalog.build_harbor_parser()
+        parser = settings.parser_catalog.build_registry()
         chunking = chunking_settings_from(settings)
         boot_chunking = replace(chunking, config=self._chunking_config or chunking.config)
         boot_chunker = build_default_chunker(

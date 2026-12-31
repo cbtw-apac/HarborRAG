@@ -35,10 +35,10 @@ from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from harborrag_adapters._shared.text.languages import GRAMMAR_SET, GRAMMARS, normalize_language
 from harborrag_core.contracts.chunking import SplitBoundaryKind, TextRefinementRequest
 
 from ._base import BaseTextRefiner, Cut
-from .languages import GRAMMAR_SET, GRAMMARS, normalize_language
 
 logger = logging.getLogger(__name__)
 

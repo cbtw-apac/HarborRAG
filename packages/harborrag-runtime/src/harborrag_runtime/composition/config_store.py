@@ -18,12 +18,7 @@ _POSTGRESQL = "postgresql"
 
 def build_settings_store(engine: AsyncEngine) -> SettingsStore:
     """Return the SQL settings store over ``engine``."""
-    from harborrag_adapters.repositories.database.control_plane.config_store import (
-        SqlSettingsStore,
-    )
-    from harborrag_adapters.repositories.database.control_plane.engine import (
-        create_session_factory,
-    )
+    from harborrag_adapters.repositories import SqlSettingsStore, create_session_factory
 
     return SqlSettingsStore(create_session_factory(engine))
 
@@ -43,9 +38,7 @@ def build_config_provider(
     """
     feed = None
     if engine.dialect.name == _POSTGRESQL:
-        from harborrag_adapters.repositories.database.control_plane.config_store_feed import (
-            PostgresSettingsChangeFeed,
-        )
+        from harborrag_adapters.repositories import PostgresSettingsChangeFeed
 
         feed = PostgresSettingsChangeFeed(settings.control_db_url.get_secret_value())
     return CachedConfigProvider(

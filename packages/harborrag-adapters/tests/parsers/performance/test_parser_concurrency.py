@@ -34,9 +34,9 @@ def test_concurrent_parse_is_deterministic_and_route_tables_intact() -> None:
     inputs = [_make_input(i) for i in range(len(_DOC_TEMPLATES))]
     baseline = [parser.parse(inp).content for inp in inputs]
 
-    suffix_before = dict(parser._by_suffix)
-    content_type_before = dict(parser._by_content_type)
-    name_before = dict(parser._by_name)
+    suffix_before = dict(parser._extensions)
+    content_type_before = dict(parser._mime_types)
+    name_before = dict(parser._families)
 
     tasks = [(i % len(inputs)) for i in range(200)]
 
@@ -50,6 +50,6 @@ def test_concurrent_parse_is_deterministic_and_route_tables_intact() -> None:
     for idx, content in outcomes:
         assert content == baseline[idx]
 
-    assert dict(parser._by_suffix) == suffix_before
-    assert dict(parser._by_content_type) == content_type_before
-    assert dict(parser._by_name) == name_before
+    assert dict(parser._extensions) == suffix_before
+    assert dict(parser._mime_types) == content_type_before
+    assert dict(parser._families) == name_before

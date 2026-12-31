@@ -16,14 +16,16 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from redis.exceptions import AuthenticationError as RedisAuthenticationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from harborrag_adapters.repositories import (
+    QdrantVectorConfig,
+    QdrantVectorRepository,
+    S3ObjectStore,
+    S3ObjectStoreConfig,
+)
 from harborrag_adapters.repositories.errors import StorageErrorContext
 from harborrag_adapters.repositories.graph.falkordb import client as falkordb_client_module
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
-from harborrag_adapters.repositories.object_store.s3.config import S3ObjectStoreConfig
-from harborrag_adapters.repositories.object_store.s3.repository import S3ObjectStore
 from harborrag_adapters.repositories.policies.tenancy import ensure_tenant
-from harborrag_adapters.repositories.vector.qdrant.config import QdrantVectorConfig
-from harborrag_adapters.repositories.vector.qdrant.repository import QdrantVectorRepository
 from harborrag_app.api.errors import register_error_handlers
 from harborrag_app.operations import error_body
 from harborrag_core.storage import StorageFamily, StorageOperationContext

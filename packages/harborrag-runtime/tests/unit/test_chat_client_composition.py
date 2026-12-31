@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from harborrag_adapters.models.runtime import ResourceOwnership
+from harborrag_adapters.models import ResourceOwnership
 from harborrag_runtime.chat import composition as chat_composition
 from harborrag_runtime.config.settings import RuntimeSettings
 

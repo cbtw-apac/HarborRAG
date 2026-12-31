@@ -2,11 +2,8 @@
 
 from types import SimpleNamespace
 
-from harborrag_adapters.models.embed.configs import (
-    HarborEmbedClientConfig,
-    HarborEmbedModelConfig,
-    HarborEmbedProviderConfig,
-)
+from harborrag_adapters.models import HarborEmbedClientConfig, HarborEmbedModelConfig
+from harborrag_adapters.models.embed.configs import HarborEmbedProviderConfig
 from harborrag_adapters.models.embed.registry import HarborEmbedProvider
 from harborrag_runtime.topology import embedding_profile
 from harborrag_runtime.topology.embedding_profile import build_contextual_profile

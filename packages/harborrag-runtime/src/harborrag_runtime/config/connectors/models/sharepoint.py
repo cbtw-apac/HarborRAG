@@ -11,7 +11,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, ConfigDict, Field, model_validator
 
-from harborrag_adapters.connectors.sharepoint.delegated import require_plain_id
+from harborrag_adapters.connectors import require_plain_id
 
 from .common import PagedHttpTuning
 from .fields import HttpsUrl, PathText, Secret, StrictModel, widget

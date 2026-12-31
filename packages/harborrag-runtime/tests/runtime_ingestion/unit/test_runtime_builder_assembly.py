@@ -8,10 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import (
-    ALLOWED_HOSTS_VARIABLE,
-    DestinationPolicy,
-)
+from harborrag_adapters.connectors import DestinationPolicy
+from harborrag_adapters.connectors.policies.network import ALLOWED_HOSTS_VARIABLE
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion import runtime_builder
 from harborrag_runtime.ingestion.connections import ConnectorPool
@@ -77,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         config_paths=[],
     )
     monkeypatch.setattr(
-        "harborrag_runtime.config.parsers.ParserCatalog.build_harbor_parser",
+        "harborrag_runtime.config.parsers.ParserCatalog.build_registry",
         lambda self: infra.parser,
     )
     monkeypatch.setattr(runtime_builder, "build_ingestion_control", lambda _s: infra.control)

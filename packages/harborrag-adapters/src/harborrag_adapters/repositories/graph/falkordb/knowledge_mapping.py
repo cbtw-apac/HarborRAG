@@ -114,14 +114,6 @@ class KnowledgeGraphMapper:
             decoded["owner_id"] = FalkorDBMapper.decode_property(values["tenant_id"])
         return decoded
 
-    @staticmethod
-    def decoded_list(value: object) -> tuple[Any, ...]:
-        """Return a stored list property as a tuple, or an empty tuple for anything else."""
-        decoded = FalkorDBMapper.decode_property(value)
-        if isinstance(decoded, (list, tuple)):
-            return tuple(decoded)
-        return ()
-
 
 def _with_safe_source_uri(attributes: Mapping[str, Any]) -> dict[str, Any]:
     """Return the attributes with a link to a safe web page, or without any link.

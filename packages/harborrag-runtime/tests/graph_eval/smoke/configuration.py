@@ -9,8 +9,8 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 from pydantic import SecretStr
 
+from harborrag_adapters.repositories import FalkorDBGraphConfig
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
-from harborrag_adapters.repositories.graph.falkordb.config import FalkorDBGraphConfig
 
 ROOT = Path(__file__).resolve().parents[5]
 

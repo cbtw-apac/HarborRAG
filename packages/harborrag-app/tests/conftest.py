@@ -170,11 +170,3 @@ def _plain_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
     codes then split the option names the tests look for.
     """
     monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", False)
-
-
-@pytest.fixture
-def absent_connectors_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point the one-time connector import at a file that does not exist."""
-    path = tmp_path / "absent-connectors.yaml"
-    monkeypatch.setenv("HARBORRAG_CONNECTOR_CONFIG_PATH", str(path))
-    return path

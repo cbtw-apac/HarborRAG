@@ -52,7 +52,6 @@ dev = [
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",
-    "pytesseract>=0.3.13",
     "cairosvg>=2.7.0",
     "import-linter>=2.13,<3",
     "mypy>=1.0.0",
@@ -69,8 +68,6 @@ dev = [
     "python-docx>=1.1.0",
     "python-pptx>=1.0.0",
     "pyarrow==25.0.0",
-    "PyMuPDF>=1.24.0",
-    "xlrd>=2.0.1",
     "xlwt>=1.3.0",
     "prometheus-client>=0.19.0,<1.0.0",
     "fastapi>=0.115",
@@ -114,35 +111,20 @@ mypy_path = "packages/harborrag-core/src:packages/harborrag-adapters/src:package
 # and index into loosely-typed diagnostics payloads; keep strictness for src only.
 exclude = "packages/[^/]+/tests/"
 
-# Optional, lazily-imported provider integrations (secrets backends, OCR/PDF
-# engines) with no usable stubs. Each import site already fails closed with a
+# Optional, lazily-imported provider integrations (OCR/PDF engines, storage
+# drivers) with no usable stubs. Each import site already fails closed with a
 # friendly error when the library isn't installed; ignore_missing_imports just
 # keeps that intentional optionality from failing the type check.
 [[tool.mypy.overrides]]
 module = [
-    "fitz",
-    "paddleocr",
-    "pytesseract",
-    "rapidocr",
-    "odf",
-    "odf.*",
-    "olefile",
-    "boto3",
-    "google.cloud",
-    "google.cloud.*",
     "langchain_text_splitters",
     "asyncpg",
-    "azure.identity",
-    "azure.keyvault.secrets",
     "falkordb.asyncio",
-    "docling.*",
     "fastmcp",
     "langfuse",
-    "liteparse",
-    "pptx",
     "pyarrow",
     "pyarrow.*",
-    "pypdfium2",
+    "pypdfium2.*",
 ]
 ignore_missing_imports = true
 
@@ -323,19 +305,16 @@ known-first-party = [
 
 [tool.uv]
 package = false
-# onnxruntime (RapidOCR) and torch publish no emscripten wheels, so a Pyodide
-# split has no solution. This stack targets CPython on Linux and macOS only.
+# This stack targets CPython on Linux and macOS only.
 environments = [
     "python_version == '3.12' and sys_platform != 'emscripten'",
 ]
 override-dependencies = [
     "pillow>=13.0.0",
-    "pyyaml>=6.0.3,<7",
     "filelock>=4.3.0",
     "dnspython==2.9.2",
     "opentelemetry-api==1.45.2",
     "soupsieve==4.1.1",
-    "mail-parser==4.6.3",
 ]
 
 [tool.uv.workspace]
@@ -380,5 +359,5 @@ dev = [
     # `uv run` environment or every attachment fails as "unavailable".
     # Narrowing the sync to one package instead drops harborrag-runtime's
     # own dependencies, which those scripts import from source.
-    "harborrag-adapters[parsers,pdf-liteparse]",
+    "harborrag-adapters[parsers]",
 ]

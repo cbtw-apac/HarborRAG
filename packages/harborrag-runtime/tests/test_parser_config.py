@@ -6,31 +6,31 @@ from textwrap import dedent
 
 import pytest
 
-from harborrag_adapters.parsers import HarborParserFactory, HarborParserRegistry
-from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
-from harborrag_adapters.parsers.compat import (
-    DoclingBackend,
-    LiteParseBackend,
-    MinerUBackend,
-    PdfParser,
-    PdfParserProfile,
-    PyMuPdfBackend,
+from harborrag_adapters.parsers import (
+    HarborImageParser,
+    HarborParserFactory,
+    HarborParserRegistry,
+    HarborPDFParser,
+    HarborSingleEngineFamilyParser,
+    OcrServerConfig,
+    OcrServerEngine,
 )
-from harborrag_adapters.parsers.image.parser import HarborImageParser
 from harborrag_runtime.config import (
     ParserConfigurationError,
     load_parser_catalog,
 )
 from harborrag_runtime.config.parsers.providers import parser_family, supported_parser_names
 from harborrag_runtime.config.parsers.schemas import (
+    PageEngineDefinition,
     ParserCatalog,
     ParserDefinition,
-    PdfBackendDefinition,
 )
 
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+SHIPPED_CATALOG = REPO_ROOT / "config" / "ingestion" / "parsers.yaml"
+SHIPPED_READER = OcrServerConfig(url="http://page-reader:8080/read", reader="myna-ocr-1.0.0")
 
 
 def _write_config(tmp_path: Path, content: str) -> Path:
@@ -43,31 +43,27 @@ def test_repository_config_builds_enabled_parser_overrides(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("HARBORRAG_OCR_SERVER_URL", raising=False)
+    monkeypatch.delenv("HARBORRAG_PAGE_READER_URL", raising=False)
     with caplog.at_level(logging.INFO, logger="harborrag.runtime.config.parsers"):
-        catalog = load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml")
+        catalog = load_parser_catalog(SHIPPED_CATALOG)
 
-    assert catalog.names(enabled_only=True) == ["image-liteparse", "pdf-liteparse"]
+    assert catalog.names() == catalog.names(enabled_only=True) == ["image", "pdf"]
 
-    pdf_parser = catalog.build("pdf-liteparse")
-    assert isinstance(pdf_parser, PdfParser)
-    assert [backend.name for backend in pdf_parser.backends] == ["liteparse"]
-    assert isinstance(pdf_parser.backends[0], LiteParseBackend)
-    assert pdf_parser.backends[0].options.ocr_server_url is None, (
-        "without HARBORRAG_OCR_SERVER_URL LiteParse OCRs locally"
-    )
+    pdf_parser = catalog.build("pdf")
+    assert isinstance(pdf_parser, HarborPDFParser)
+    assert isinstance(pdf_parser.engine, OcrServerEngine)
+    assert pdf_parser.engine.options == SHIPPED_READER
 
-    image_parser = catalog.build("image-liteparse")
+    image_parser = catalog.build("image")
     assert isinstance(image_parser, HarborImageParser)
-    assert image_parser.ocr_engine == "liteparse"
-    assert image_parser.engines[0].ocr_server_url is None
+    assert isinstance(image_parser.engine, OcrServerEngine)
+    assert image_parser.engine.options == SHIPPED_READER
 
-    harbor_parser = catalog.build_harbor_parser()
-    attachment_parser = catalog.build_harbor_parser()
-    assert isinstance(harbor_parser.create("pdf"), PdfParser)
-    assert attachment_parser is not harbor_parser
-    assert isinstance(harbor_parser.create("image"), HarborImageParser)
-    assert harbor_parser.resolve("README.md", "text/markdown") is not None
+    registry = catalog.build_registry()
+    assert catalog.build_registry() is not registry
+    assert isinstance(registry.create("pdf"), HarborPDFParser)
+    assert isinstance(registry.create("image"), HarborImageParser)
+    assert registry.resolve("README.md", "text/markdown") is not None
     (loaded,) = [
         record
         for record in caplog.records
@@ -79,43 +75,31 @@ def test_repository_config_builds_enabled_parser_overrides(
     assert "dropped_fields" not in loaded.__dict__
 
 
-def test_repository_config_keeps_inactive_alternatives_commented() -> None:
-    catalog = load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml")
-
-    assert catalog.names() == ["image-liteparse", "pdf-liteparse"]
-
-
-def test_ocr_server_url_follows_the_environment_over_the_catalog_default(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("configured", "used"),
+    [("http://localhost:8090/read", "http://localhost:8090/read"), ("  ", None)],
+)
+def test_page_reader_url_follows_the_environment_over_the_catalog_default(
+    monkeypatch: pytest.MonkeyPatch, configured: str, used: str | None
 ) -> None:
-    monkeypatch.setenv("HARBORRAG_OCR_SERVER_URL", "http://localhost:8888/ocr")
+    monkeypatch.setenv("HARBORRAG_PAGE_READER_URL", configured)
 
-    catalog = load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml")
+    catalog = load_parser_catalog(SHIPPED_CATALOG)
 
-    assert catalog.build("pdf-liteparse").backends[0].options.ocr_server_url == (
-        "http://localhost:8888/ocr"
-    )
-    assert catalog.build("image-liteparse").engines[0].ocr_server_url == (
-        "http://localhost:8888/ocr"
-    )
+    assert [catalog.build(name).engine.options.url for name in ("pdf", "image")] == [used] * 2
 
 
-def test_an_empty_ocr_server_url_means_no_ocr_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HARBORRAG_OCR_SERVER_URL", "  ")
+def test_page_reader_is_the_same_for_pdfs_and_images() -> None:
+    catalog = load_parser_catalog(SHIPPED_CATALOG)
 
-    catalog = load_parser_catalog(REPO_ROOT / "config" / "ingestion" / "parsers.yaml")
-
-    liteparse = catalog.build("pdf-liteparse").backends[0]
-    assert liteparse.options.ocr_server_url is None
-    assert "ocr_server_url" not in liteparse._constructor_kwargs()
-    assert catalog.build("image-liteparse").engines[0].ocr_server_url is None
+    assert catalog.get("pdf").engine == catalog.get("image").engine
 
 
 def test_setting_reference_to_an_unset_variable_without_a_default_is_rejected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("TEST_OCR_SERVER_URL", raising=False)
+    monkeypatch.delenv("TEST_PAGE_READER_URL", raising=False)
     config_path = _write_config(
         tmp_path,
         """
@@ -123,17 +107,18 @@ def test_setting_reference_to_an_unset_variable_without_a_default_is_rejected(
         parsers:
           custom-image:
             parser: image
-            settings:
-              ocr_engine: liteparse
-              ocr_server_url: ${TEST_OCR_SERVER_URL}
+            engines:
+              - backend: ocr-server
+                settings:
+                  url: ${TEST_PAGE_READER_URL}
         """,
     )
 
-    with pytest.raises(ParserConfigurationError, match="TEST_OCR_SERVER_URL"):
+    with pytest.raises(ParserConfigurationError, match="TEST_PAGE_READER_URL"):
         load_parser_catalog(config_path)
 
 
-def test_builds_explicit_pdf_backend_order_and_options(tmp_path: Path) -> None:
+def test_builds_the_configured_engine_with_its_options(tmp_path: Path) -> None:
     config_path = _write_config(
         tmp_path,
         """
@@ -144,108 +129,28 @@ def test_builds_explicit_pdf_backend_order_and_options(tmp_path: Path) -> None:
             settings:
               min_content_chars: 40
             engines:
-              - backend: pymupdf
-              - backend: docling
+              - backend: OCR-Server
                 settings:
-                  do_ocr: true
-                  force_full_page_ocr: true
+                  url: https://reader.example.com/read
+                  reader: reader-2.1
         """,
     )
 
     parser = load_parser_catalog(config_path).build("custom-pdf")
 
-    assert isinstance(parser, PdfParser)
-    assert parser.min_content_chars == 40
-    assert [backend.name for backend in parser.backends] == ["pymupdf", "docling"]
-    assert isinstance(parser.backends[0], PyMuPdfBackend)
-    assert isinstance(parser.backends[1], DoclingBackend)
-    assert parser.backends[1].options.force_full_page_ocr is True
-
-
-def test_build_allows_explicit_code_overrides(tmp_path: Path) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          fast-pdf:
-            parser: pdf
-            settings:
-              profile: fast
-              min_content_chars: 20
-        """,
-    )
-    catalog = load_parser_catalog(config_path)
-
-    parser = catalog.build("fast-pdf", overrides={"min_content_chars": 100})
-
-    assert isinstance(parser, PdfParser)
-    assert parser.profile == PdfParserProfile.FAST
-    assert parser.min_content_chars == 100
-
-
-def test_backend_secrets_and_subprocess_environment_resolve_from_environment(
-    tmp_path: Path,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          protected-pdf:
-            parser: pdf
-            engines:
-              - backend: liteparse
-                secrets:
-                  password_env: TEST_PDF_PASSWORD
-              - backend: mineru
-                settings:
-                  backend: vlm-http-client
-                  server_url: https://vlm.example.test/v1
-                environment:
-                  MINERU_VL_API_KEY: TEST_OPENAI_API_KEY
-                  MINERU_VL_MODEL_NAME: TEST_OPENAI_VLM_MODEL
-        """,
+    assert isinstance(parser, HarborPDFParser)
+    assert parser.config.min_content_chars == 40
+    assert isinstance(parser.engine, OcrServerEngine)
+    assert parser.engine.options == OcrServerConfig(
+        url="https://reader.example.com/read", reader="reader-2.1"
     )
 
-    parser = load_parser_catalog(config_path).build(
-        "protected-pdf",
-        environment={
-            "TEST_PDF_PASSWORD": "pdf-secret",
-            "TEST_OPENAI_API_KEY": "api-secret",
-            "TEST_OPENAI_VLM_MODEL": "document-vlm",
-        },
-    )
 
-    assert isinstance(parser, PdfParser)
-    assert isinstance(parser.backends[0], LiteParseBackend)
-    assert parser.backends[0].options.password == "pdf-secret"
-    assert isinstance(parser.backends[1], MinerUBackend)
-    assert parser.backends[1].options.server_url == "https://vlm.example.test/v1"
-    assert parser.backends[1].options.env == {
-        "MINERU_VL_API_KEY": "api-secret",
-        "MINERU_VL_MODEL_NAME": "document-vlm",
-    }
+def test_build_allows_explicit_code_overrides() -> None:
+    parser = load_parser_catalog(SHIPPED_CATALOG).build("pdf", overrides={"min_content_chars": 100})
 
-
-def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          protected-pdf:
-            parser: pdf
-            engines:
-              - backend: liteparse
-                secrets:
-                  password_env: TEST_PDF_PASSWORD
-        """,
-    )
-    catalog = load_parser_catalog(config_path)
-
-    with pytest.raises(ParserConfigurationError, match="TEST_PDF_PASSWORD"):
-        catalog.build("protected-pdf", environment={})
+    assert isinstance(parser, HarborPDFParser)
+    assert (parser.config.min_content_chars, parser.config.max_pages) == (100, 200)
 
 
 @pytest.mark.parametrize(
@@ -280,9 +185,30 @@ def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) ->
               broken:
                 parser: markdown
                 engines:
-                  - backend: pymupdf
+                  - backend: ocr-server
             """,
-            "engines only when parser is 'pdf'",
+            "engines only when parser is 'pdf' or 'image'",
+        ),
+        (
+            """
+            version: 1
+            parsers:
+              broken:
+                parser: pdf
+            """,
+            "engines must be a list of exactly one engine; expected one of: ocr-server",
+        ),
+        (
+            """
+            version: 1
+            parsers:
+              broken:
+                parser: image
+                engines:
+                  - backend: ocr-server
+                  - backend: ocr-server
+            """,
+            "engines must be a list of exactly one engine",
         ),
         (
             """
@@ -291,9 +217,9 @@ def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) ->
               broken:
                 parser: pdf
                 engines:
-                  - backend: unknown
+                  - backend: docling
             """,
-            "unsupported PDF backend",
+            "unsupported pdf backend 'docling'; expected one of: ocr-server",
         ),
         (
             """
@@ -304,8 +230,7 @@ def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) ->
                 engines:
                   - backend: ""
             """,
-            "parser 'broken' engine 0 must define a non-empty backend; "
-            "expected one of: docling, liteparse, mineru, paddleocr, pymupdf",
+            "parser 'broken' engine must define a non-empty backend; expected one of: ocr-server",
         ),
         (
             """
@@ -314,24 +239,25 @@ def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) ->
               broken:
                 parser: pdf
                 engines:
-                  - backend: pymupdf
+                  - backend: ocr-server
                     settings:
-                      unknown: true
+                      do_ocr: true
+                      reader: myna-ocr-1.0.0
             """,
-            "unknown pymupdf setting",
+            r"unknown ocr-server setting\(s\): do_ocr$",
         ),
         (
             """
             version: 1
             parsers:
               broken:
-                parser: pdf
+                parser: image
                 settings:
-                  profile: quality
+                  ocr_engine: ocr-server
                 engines:
-                  - backend: pymupdf
+                  - backend: ocr-server
             """,
-            "cannot combine",
+            r"unknown image setting\(s\): ocr_engine$",
         ),
         (
             """
@@ -340,24 +266,11 @@ def test_missing_backend_environment_reference_fails_at_build(tmp_path: Path) ->
               broken:
                 parser: pdf
                 engines:
-                  - backend: liteparse
-                    settings:
-                      password: secret
+                  - backend: ocr-server
+                    secrets:
+                      password_env: PDF_PASSWORD
             """,
-            "cannot store secret",
-        ),
-        (
-            """
-            version: 1
-            parsers:
-              broken:
-                parser: pdf
-                engines:
-                  - backend: docling
-                    environment:
-                      OPENAI_API_KEY: OPENAI_API_KEY
-            """,
-            "supported only for the MinerU",
+            "secrets",
         ),
     ],
 )
@@ -370,7 +283,7 @@ def test_rejects_invalid_parser_configuration(
         load_parser_catalog(_write_config(tmp_path, content))
 
 
-def _liteparse_config(tmp_path: Path, settings: str) -> Path:
+def _page_reader_config(tmp_path: Path, settings: str) -> Path:
     return _write_config(
         tmp_path,
         f"""
@@ -379,14 +292,10 @@ def _liteparse_config(tmp_path: Path, settings: str) -> Path:
           custom-pdf:
             parser: pdf
             engines:
-              - backend: liteparse
+              - backend: ocr-server
                 settings: {settings}
         """,
     )
-
-
-def _liteparse_num_workers_config(tmp_path: Path, value: str) -> Path:
-    return _liteparse_config(tmp_path, f"{{num_workers: {value}}}")
 
 
 def _parser_settings_config(tmp_path: Path, parser: str, settings: str) -> Path:
@@ -398,183 +307,44 @@ def _parser_settings_config(tmp_path: Path, parser: str, settings: str) -> Path:
           custom:
             parser: {parser}
             settings: {settings}
-        """,
-    )
-
-
-@pytest.mark.parametrize(
-    ("value", "reported"),
-    [
-        ("0", "got 0"),
-        ("-2", "got -2"),
-        ("1.5", "got 1.5"),
-        ("true", "got True"),
-        ("three", "got 'three'"),
-    ],
-)
-def test_load_parser_catalog_invalid_liteparse_num_workers_is_rejected(
-    tmp_path: Path,
-    value: str,
-    reported: str,
-) -> None:
-    config_path = _liteparse_num_workers_config(tmp_path, value)
-
-    with pytest.raises(ParserConfigurationError) as error:
-        load_parser_catalog(config_path)
-
-    message = str(error.value)
-    assert "parser 'custom-pdf' engine 0 (liteparse)" in message
-    assert "num_workers must be an integer of at least 1" in message
-    assert reported in message
-
-
-@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("null", None)])
-def test_load_parser_catalog_valid_liteparse_num_workers_is_kept(
-    tmp_path: Path,
-    value: str,
-    expected: int | None,
-) -> None:
-    catalog = load_parser_catalog(_liteparse_num_workers_config(tmp_path, value))
-
-    assert catalog.build("custom-pdf").backends[0].options.num_workers == expected
-
-
-@pytest.mark.parametrize(
-    ("backend", "settings", "unsupported", "supported"),
-    [
-        (
-            "docling",
-            "{do_ocr: true, num_workers: 3, output_format: markdown}",
-            ("num_workers", "output_format"),
-            "do_ocr",
-        ),
-        (
-            "liteparse",
-            "{output_format: markdown, do_ocr: true, force_full_page_ocr: true}",
-            ("do_ocr", "force_full_page_ocr"),
-            "output_format",
-        ),
-    ],
-    ids=["docling-given-liteparse-settings", "liteparse-given-docling-settings"],
-)
-def test_load_parser_catalog_settings_of_another_pdf_backend_are_rejected(
-    tmp_path: Path,
-    backend: str,
-    settings: str,
-    unsupported: tuple[str, ...],
-    supported: str,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        f"""
-        version: 1
-        parsers:
-          custom-pdf:
-            parser: pdf
             engines:
-              - backend: {backend}
-                settings: {settings}
+              - backend: ocr-server
         """,
     )
-
-    with pytest.raises(ParserConfigurationError) as error:
-        load_parser_catalog(config_path)
-
-    message = str(error.value)
-    assert "parser 'custom-pdf' engine 0" in message
-    assert backend in message
-    assert [option for option in unsupported if option not in message] == []
-    assert supported not in message
 
 
 @pytest.mark.parametrize(
     ("settings", "named_in_error"),
     [
-        ("{output_format: nonsense}", ("output_format", "markdown", "got 'nonsense'")),
-        ("{image_mode: nonsense}", ("image_mode", "placeholder", "got 'nonsense'")),
-        ("{input_mode: stream}", ("input_mode", "bytes", "got 'stream'")),
-        ("{dpi: -3}", ("dpi", "at least 1", "got -3")),
-        ("{max_pages: 0}", ("max_pages", "at least 1", "got 0")),
-        ("{ocr_enabled: maybe}", ("ocr_enabled", "true or false", "got 'maybe'")),
-        ("{extra_options: {num_workers: 0}}", ("extra_options", "num_workers")),
+        ("{url: reader.example.com}", ("url", "http:// or https://", "got str")),
+        ("{url: 'https://reader.example.com/read'}", ("reader", "name the page reader")),
+        ("{url: 'https://reader.example.com/read', reader: 1.0}", ("reader", "text", "got 1.0")),
     ],
 )
-def test_load_parser_catalog_invalid_liteparse_setting_value_is_rejected(
+def test_load_parser_catalog_invalid_page_reader_setting_is_rejected(
     tmp_path: Path,
     settings: str,
     named_in_error: tuple[str, ...],
 ) -> None:
-    config_path = _liteparse_config(tmp_path, settings)
+    config_path = _page_reader_config(tmp_path, settings)
 
     with pytest.raises(ParserConfigurationError) as error:
         load_parser_catalog(config_path)
 
     message = str(error.value)
-    assert "parser 'custom-pdf' engine 0 (liteparse)" in message
+    assert "parser 'custom-pdf' engine (ocr-server)" in message
     assert [name for name in named_in_error if name not in message] == []
-
-
-@pytest.mark.parametrize("written", ["null", "5", "[pipeline]"])
-def test_load_parser_catalog_non_text_mineru_backend_is_rejected(
-    tmp_path: Path,
-    written: str,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        f"""
-        version: 1
-        parsers:
-          custom-pdf:
-            parser: pdf
-            engines:
-              - backend: mineru
-                settings: {{backend: {written}}}
-        """,
-    )
-
-    with pytest.raises(ParserConfigurationError) as error:
-        load_parser_catalog(config_path)
-
-    message = str(error.value)
-    assert "parser 'custom-pdf' engine 0 (mineru)" in message
-    assert "MinerU backend must be a non-empty string" in message
-
-
-@pytest.mark.parametrize(
-    ("settings", "option", "kept"),
-    [
-        ("{image_mode: off}", "image_mode", "off"),
-        ("{image_mode: none}", "image_mode", "none"),
-        ("{output_format: Markdown}", "output_format", "markdown"),
-        ("{ocr_language: null}", "ocr_language", None),
-        ("{tessdata_path: ''}", "tessdata_path", None),
-    ],
-)
-def test_load_parser_catalog_liteparse_setting_is_read_as_written_in_yaml(
-    tmp_path: Path,
-    settings: str,
-    option: str,
-    kept: str | None,
-) -> None:
-    catalog = load_parser_catalog(_liteparse_config(tmp_path, settings))
-
-    assert getattr(catalog.build("custom-pdf").backends[0].options, option) == kept
 
 
 @pytest.mark.parametrize(
     ("parser", "settings", "named_in_error"),
     [
-        ("pdf", "{profile: nonsense}", ("profile", "'nonsense'", "fast")),
-        ("pdf", "{profile: null}", ("profile", "None", "fast")),
         ("pdf", "{min_content_chars: -1}", ("min_content_chars", "at least 0", "got -1")),
         ("pdf", "{min_content_chars: abc}", ("min_content_chars", "an integer", "got 'abc'")),
         ("pdf", "{max_pages: 0}", ("max_pages", "at least 1", "got 0")),
         ("pdf", "{max_pages: abc}", ("max_pages", "an integer", "got 'abc'")),
-        ("image", "{ocr_engine: nonsense}", ("OCR engine", "'nonsense'", "liteparse")),
-        ("image", '{ocr_engine: ""}', ("OCR engine", "liteparse")),
         ("image", "{max_pixels: 0}", ("max_pixels", "at least 1", "got 0")),
-        ("image", "{timeout: abc}", ("timeout", "a number", "got 'abc'")),
-        ("image", "{lang: 5}", ("lang", "text", "got 5")),
+        ("image", "{enabled: 5}", ("enabled", "true or false", "got 5")),
     ],
 )
 def test_load_parser_catalog_invalid_parser_setting_value_is_rejected(
@@ -593,39 +363,18 @@ def test_load_parser_catalog_invalid_parser_setting_value_is_rejected(
     assert [name for name in named_in_error if name not in message] == []
 
 
-def test_load_parser_catalog_invalid_page_limit_beside_an_engine_chain_is_rejected(
-    tmp_path: Path,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          custom:
-            parser: pdf
-            settings:
-              max_pages: -5
-            engines:
-              - backend: pymupdf
-        """,
-    )
-
-    with pytest.raises(ParserConfigurationError, match="max_pages must be .*got -5"):
-        load_parser_catalog(config_path)
-
-
 @pytest.mark.parametrize(
     ("parser", "settings", "kept"),
     [
         (
             "pdf",
-            "{profile: fast, min_content_chars: 0, max_pages: null}",
-            {"profile": "fast", "min_content_chars": 0, "max_pages": None},
+            "{min_content_chars: 0, max_pages: null}",
+            {"min_content_chars": 0, "max_pages": None},
         ),
         (
             "image",
-            "{ocr_engine: PyTesseract, timeout: 0, lang: en, max_pixels: null}",
-            {"ocr_engine": "PyTesseract", "timeout": 0, "lang": "en", "max_pixels": None},
+            "{enabled: false, max_pixels: null}",
+            {"enabled": False, "max_pixels": None},
         ),
     ],
 )
@@ -653,22 +402,21 @@ def test_parser_definition_repr_hides_settings() -> None:
     assert "secretive" in representation
 
 
-def test_pdf_backend_definition_repr_hides_settings() -> None:
-    backend = PdfBackendDefinition(
-        backend="mineru",
-        settings={"server_url": "https://secret.internal/v1"},
+def test_page_engine_definition_repr_hides_settings() -> None:
+    engine = PageEngineDefinition(
+        backend="ocr-server",
+        settings={"url": "https://reader:secret@ocr.example.test"},
     )
 
-    representation = repr(backend)
+    representation = repr(engine)
 
-    assert "https://secret.internal/v1" not in representation
-    assert "mineru" in representation
+    assert "ocr.example.test" not in representation
+    assert "ocr-server" in representation
 
 
 @pytest.mark.parametrize(
     ("first", "second", "family"),
     [
-        ("pdf", "pdf", "pdf"),
         ("docx", "epub", "document"),
         ("csv", "excel", "spreadsheet"),
         ("html", "markdown", "markup"),
@@ -711,41 +459,40 @@ def test_load_parser_catalog_disabled_definition_of_a_configured_family_is_kept(
           active-pdf:
             parser: pdf
             engines:
-              - backend: liteparse
+              - backend: ocr-server
           standby-pdf:
             parser: pdf
             enabled: false
             engines:
-              - backend: docling
+              - backend: ocr-server
         """,
     )
 
     catalog = load_parser_catalog(config_path)
 
     assert catalog.names(enabled_only=True) == ["active-pdf"]
+    assert catalog.names() == ["active-pdf", "standby-pdf"]
 
 
-def test_build_harbor_parser_two_enabled_definitions_made_in_code_are_rejected(
+def test_build_registry_two_enabled_definitions_made_in_code_are_rejected(
     tmp_path: Path,
 ) -> None:
+    engine = PageEngineDefinition("ocr-server")
     catalog = ParserCatalog(
-        {
-            "fast": ParserDefinition(name="fast", parser="pdf", settings={"profile": "fast"}),
-            "quality": ParserDefinition(
-                name="quality", parser="pdf", settings={"profile": "quality"}
-            ),
-        },
+        {name: ParserDefinition(name, "pdf", engine=engine) for name in ("first", "second")},
         source_path=tmp_path / "parsers.yaml",
         version=1,
     )
 
     with pytest.raises(ParserConfigurationError, match="both configure family"):
-        catalog.build_harbor_parser()
+        catalog.build_registry()
 
 
 @pytest.mark.parametrize("parser", supported_parser_names())
 def test_parser_family_is_the_family_a_definition_builds(parser: str) -> None:
-    built = ParserDefinition(name="custom", parser=parser).build()
+    engine = PageEngineDefinition("ocr-server") if parser in {"image", "pdf"} else None
+
+    built = ParserDefinition("custom", parser, engine=engine).build()
 
     assert parser_family(parser) == built.parser_name
 
@@ -756,7 +503,6 @@ _FORMAT_PARSER_SAMPLE_FILES = {
     "epub": "a.epub",
     "excel": "a.xlsx",
     "html": "a.html",
-    "image": "a.png",
     "json": "a.json",
     "markdown": "a.md",
     "pptx": "a.pptx",
@@ -777,9 +523,9 @@ def _engine_names(family: HarborSingleEngineFamilyParser) -> list[str]:
     return sorted(engine.name for engine in family.engines)
 
 
-def test_format_parser_samples_cover_every_parser_type_but_pdf() -> None:
+def test_format_parser_samples_cover_every_parser_type_without_a_page_engine() -> None:
     assert sorted(_FORMAT_PARSER_SAMPLE_FILES) == [
-        name for name in supported_parser_names() if name != "pdf"
+        name for name in supported_parser_names() if name not in {"image", "pdf"}
     ]
 
 
@@ -810,100 +556,31 @@ def test_build_registry_one_format_definition_keeps_every_route_of_its_family(
     assert _engine_names(family) == _engine_names(default_family)
 
 
-def test_build_registry_without_ocr_overrides_keeps_todays_defaults() -> None:
-    registry = load_parser_catalog(
-        REPO_ROOT / "config" / "ingestion" / "parsers.yaml"
-    ).build_registry()
+def test_build_registry_without_overrides_keeps_the_yaml_settings() -> None:
+    registry = load_parser_catalog(SHIPPED_CATALOG).build_registry()
 
-    image = registry.resolve("scan.png", None)
-    assert image.engines[0].enabled is True
-
-    pdf = registry.resolve("report.pdf", None)
-    assert pdf.backends[0].options.ocr_enabled is True
+    assert registry.create("image").config.enabled is True
+    assert registry.create("pdf").config.max_pages == 200
 
 
-def test_build_registry_other_ocr_engine_replaces_the_default_image_engine(
-    tmp_path: Path,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          custom-image:
-            parser: image
-            settings:
-              ocr_engine: pytesseract
-        """,
-    )
-
-    registry = load_parser_catalog(config_path).build_registry()
-
-    assert _engine_names(_single_engine_family(registry, "scan.png")) == ["pytesseract"]
-
-
-@pytest.mark.parametrize("profile", ["liteparse", "fast", "balanced", "quality"])
-def test_a_named_pdf_profile_sends_scanned_pages_to_the_ocr_server(
-    tmp_path: Path, profile: str
-) -> None:
+@pytest.mark.parametrize("parser", ["pdf", "image"])
+def test_a_rejected_page_reader_url_is_not_shown(tmp_path: Path, parser: str) -> None:
+    """A page reader URL can hold a credential, so the error names only the value's type."""
     config_path = _write_config(
         tmp_path,
         f"""
         version: 1
         parsers:
-          pdf-profile:
-            parser: pdf
-            settings:
-              profile: {profile}
-              ocr_server_url: http://ppocr-server:8888/ocr
+          custom:
+            parser: {parser}
+            engines:
+              - backend: ocr-server
+                settings:
+                  url: [https://reader:synthetic-secret@page-reader/read]
         """,
     )
 
-    parser = load_parser_catalog(config_path).build("pdf-profile")
-
-    [liteparse] = [backend for backend in parser.backends if backend.name == "liteparse"]
-    assert liteparse.options.ocr_server_url == "http://ppocr-server:8888/ocr"
-
-
-def test_a_pdf_profile_rejected_ocr_server_url_is_not_shown(tmp_path: Path) -> None:
-    """An OCR server URL can hold a credential, so the error names only the value's type."""
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          pdf-profile:
-            parser: pdf
-            settings:
-              profile: balanced
-              ocr_server_url: [https://ocr:synthetic-secret@ppocr-server/ocr]
-        """,
-    )
-
-    with pytest.raises(
-        ParserConfigurationError, match="ocr_server_url must be .*got list"
-    ) as error:
+    with pytest.raises(ParserConfigurationError, match="url must be .*got list") as error:
         load_parser_catalog(config_path)
 
     assert "synthetic-secret" not in str(error.value)
-
-
-def test_an_explicit_engines_chain_sets_the_ocr_server_on_its_liteparse_engine(
-    tmp_path: Path,
-) -> None:
-    config_path = _write_config(
-        tmp_path,
-        """
-        version: 1
-        parsers:
-          pdf-chain:
-            parser: pdf
-            settings:
-              ocr_server_url: http://ppocr-server:8888/ocr
-            engines:
-              - backend: liteparse
-        """,
-    )
-
-    with pytest.raises(ParserConfigurationError, match="liteparse engine"):
-        load_parser_catalog(config_path)

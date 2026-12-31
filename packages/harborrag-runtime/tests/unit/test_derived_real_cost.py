@@ -7,11 +7,8 @@ from decimal import Decimal
 import pytest
 from test_topology_derived import Budget, MemoryObjectStore
 
-from harborrag_adapters.repositories.object_store import (
-    ImmutableArtifactReader,
-    ImmutableArtifactWriter,
-)
-from harborrag_adapters.topology.descriptions import DescriptionRun
+from harborrag_adapters.repositories import ImmutableArtifactReader, ImmutableArtifactWriter
+from harborrag_adapters.topology import DescriptionRun
 from harborrag_core.models.chat import HarborChatUsage
 from harborrag_core.topology.derived import DescriptionOutput, DescriptionPacket
 from harborrag_runtime.topology.derived_models import (

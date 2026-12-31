@@ -66,9 +66,10 @@ Add an opt-in smoke script only when a check against the real system adds value.
 ## Parsers
 
 A parser family turns one group of formats, such as PDF or spreadsheets, into a
-`ParsedDocument`. Add a complete `HarborParser` family under `parsers/<family>/`. Add an
-individual provider below that family's `engines/<provider>/` folder and implement the
-family's engine contract, such as `HarborPDFEngine`.
+`ParsedDocument`. An engine reads one format: add it as `parsers/engines/<engine>.py` and
+implement the engine contract, `HarborPageEngine` for PDFs and images and `HarborParserEngine`
+for the rest. Families are in `parsers/families.py`. The steps are in the
+[parsers README](../../../packages/harborrag-adapters/src/harborrag_adapters/parsers/README.md#add-an-engine).
 
 Parsers:
 
@@ -115,13 +116,18 @@ repositories/graph/<provider>/
 repositories/object_store/<provider>/
 ```
 
-Implement the family's Harbor contract (`HarborVectorRepository`, `HarborGraphRepository`
-or `HarborObjectStore`) and follow its plugin and config pattern, so the family client,
-such as `HarborVectorDBClient`, can build the backend by name. A repository needs:
+Implement the family's contract. A vector backend subclasses `HarborVectorRepository` and
+follows the plugin and config pattern of `repositories/vector/qdrant/`, so
+`HarborVectorDBClient` can build it by name. An object store subclasses
+`HarborObjectStore`. A graph backend implements the core `KnowledgeGraphRepositoryPort`
+and `GraphRetrievalRepositoryPort`, as `FalkorKnowledgeGraphRepository` does, and
+`TopologyProjectionPort` when it also serves topology. A repository needs:
 
 - an async lifecycle and async methods;
 - `StorageOperationContext` on data operations;
 - tenant isolation enforced in keys, collections, queries or rows;
+- for a searchable store, one `access.py` that turns the caller's access scope into the store's
+  own filter and refuses a missing scope;
 - validated typed config and lazy imports of optional SDKs;
 - normalized core records and sanitized health details;
 - tests for conflicts, timeouts, missing records, partial failures, transactions and cleanup;
@@ -134,8 +140,8 @@ The relational stores are not provider families. `repositories/database/control_
 holds the control-plane repositories, and `repositories/database/ingestion_control/` holds
 the source-scan, document-version, task and publication repositories. Both use SQLAlchemy,
 so the database URL alone selects SQLite or PostgreSQL, and `control_plane/alembic/`
-migrates the tables of both. `repositories/backends/` holds the SQLAlchemy client and
-SQLite helpers they share. A change to these tables needs a migration, not a new backend.
+migrates the tables of both. `repositories/backends/` holds the SQLAlchemy client
+they share. A change to these tables needs a migration, not a new backend.
 
 ### Selecting a storage provider in runtime
 
@@ -252,6 +258,12 @@ route, transport or tool.
 Add an export to the `harborrag` meta-package only when it is stable, implemented, tested and
 documented. Package-local public exports are equally intentional and are covered by import
 smoke tests.
+
+Runtime and app import adapters only from a family package, such as
+`harborrag_adapters.connectors` or `harborrag_adapters.parsers`. Export a new adapter name
+that they use from its family's `__init__.py`. If the name needs an optional library, add it
+to that file's `_EXPORT_MODULES`, so that importing the family does not load the library.
+Code inside a family imports its sibling modules directly.
 
 ## Before a pull request
 

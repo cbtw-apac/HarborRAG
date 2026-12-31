@@ -20,26 +20,26 @@ def test_enforce_size_limit_noop_without_configured_limit(tmp_path: Path):
     files.enforce_size_limit(path, 10_000_000)
 
 
-def test_read_capped_bytes_returns_content_within_limit(tmp_path: Path):
+def test_read_snapshot_returns_content_within_limit(tmp_path: Path):
     path = write_file(tmp_path / "a.txt", b"hello")
     files = LocalFileSystem(config(tmp_path, max_file_size_bytes=10))
-    assert files.read_capped_bytes(path) == b"hello"
+    assert files.read_snapshot(path).content == b"hello"
 
 
-def test_read_capped_bytes_ignores_limit_when_not_configured(tmp_path: Path):
+def test_read_snapshot_ignores_limit_when_not_configured(tmp_path: Path):
     path = write_file(tmp_path / "a.txt", b"hello")
     files = LocalFileSystem(config(tmp_path, max_file_size_bytes=None))
-    assert files.read_capped_bytes(path) == b"hello"
+    assert files.read_snapshot(path).content == b"hello"
 
 
-def test_read_capped_bytes_raises_when_content_exceeds_limit_during_read(
+def test_read_snapshot_raises_when_content_exceeds_limit_during_read(
     tmp_path: Path,
 ):
     path = write_file(tmp_path / "big.txt", b"0123456789")
     files = LocalFileSystem(config(tmp_path, max_file_size_bytes=5))
 
     with pytest.raises(DocumentProcessingError, match="exceeds max_file_size_bytes"):
-        files.read_capped_bytes(path)
+        files.read_snapshot(path)
 
 
 def test_checksum_mode_none_returns_no_checksum(tmp_path: Path):

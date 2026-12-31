@@ -10,8 +10,8 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from harborrag_adapters._shared.telemetry import traced_repository_operation
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
-from harborrag_adapters.repositories.telemetry import traced_repository_operation
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
 from harborrag_adapters.repositories.vector.qdrant.errors import translate_qdrant_errors
 from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper

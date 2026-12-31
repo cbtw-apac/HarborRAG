@@ -11,6 +11,7 @@ from harborrag_adapters.connectors.attachments.processing import (
 )
 from harborrag_adapters.connectors.exceptions import FetchError
 from harborrag_adapters.connectors.file_filters import ExtensionFilter
+from harborrag_adapters.parsers import PageReaderDownError
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
@@ -195,6 +196,20 @@ def test_attachment_error_without_fail_on_error_marks_failed():
 
     assert result.status == "failed"
     assert "parser exploded" in result.reason
+
+
+@pytest.mark.parametrize("fail_on_error", [True, False])
+def test_a_page_reader_that_is_down_fails_the_whole_item_so_it_is_read_again(fail_on_error):
+    def down(content: bytes, ext: str) -> str:
+        raise PageReaderDownError("The page reader did not answer: ConnectionError")
+
+    processor = _text_processor(
+        custom_parsers={FileType.TEXT: down},
+        fail_on_error=fail_on_error,
+    )
+
+    with pytest.raises(PageReaderDownError):
+        processor.process([_attachment(), _attachment(id="att-2")])
 
 
 def test_attachment_without_parser_or_matching_custom_parser_marks_failed():

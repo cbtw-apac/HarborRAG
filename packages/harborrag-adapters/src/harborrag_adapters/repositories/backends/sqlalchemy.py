@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.types import TypeDecorator
 
-from harborrag_adapters.repositories.lifecycle import AsyncLifecycle
+from harborrag_adapters._shared.lifecycle import AsyncLifecycle
 
 
 def enforce_sqlite_foreign_keys(engine: AsyncEngine) -> None:
@@ -87,12 +87,6 @@ class SQLAlchemyDBClient(AsyncLifecycle):
     @property
     def backend(self) -> str:
         return self._backend
-
-    @staticmethod
-    def require_url_prefix(url: str, prefix: str, backend: str) -> None:
-        """Reject URLs that cannot use the provider's asynchronous dialect."""
-        if not url.startswith(prefix):
-            raise ValueError(f"{backend} URL must use {prefix.removesuffix('://')}")
 
     @property
     def raw(self) -> AsyncEngine:

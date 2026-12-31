@@ -1,32 +1,31 @@
-"""Unit tests for the HarborParser registry: routing, logging, content_from_any."""
+"""Unit tests for the HarborParser registry: routing, logging."""
 
 from __future__ import annotations
 
 import logging
-from typing import Any, ClassVar
+from typing import ClassVar
 
 import pytest
 
 from harborrag_adapters.parsers import HarborParserFactory, HarborParserRegistry
+from harborrag_adapters.parsers.common.base import HarborParserEngine
 from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
-from harborrag_adapters.parsers.common.resources import read_parse_input_text
-from harborrag_adapters.parsers.compat import (
+from harborrag_adapters.parsers.common.inputs import read_parse_input_text
+from harborrag_adapters.parsers.common.logs import (
     PARSER_LOGGER_NAME,
-    BaseParser,
-    HtmlParser,
-    UnsupportedFormatError,
     get_parser_logger,
     parser_log_extra,
 )
-from harborrag_adapters.parsers.markup.parser import HarborMarkupParser
-from harborrag_adapters.parsers.pdf.normalization import content_from_any
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
+from harborrag_adapters.parsers.errors import UnsupportedFormatError
+from harborrag_adapters.parsers.families import HarborMarkupParser
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 pytestmark = pytest.mark.unit
 
 
-class FakeParser(BaseParser[ParseInput, ParsedDocument]):
+class FakeParser(HarborParserEngine[ParseInput, ParsedDocument]):
     parser_name: ClassVar[str] = "fake"
     parser_engine: ClassVar[str] = "test-engine"
     suffixes: ClassVar[frozenset[str]] = frozenset({"fake"})
@@ -105,7 +104,7 @@ def test_registry_indexes_routes_and_rejects_duplicate_ownership():
 def test_registry_rejects_conflicting_suffix_and_content_type_routes():
     registry = HarborParserRegistry()
     registry.register_family(FakeFamily())
-    registry.register_family(HarborMarkupParser((HtmlParser(),)))
+    registry.register_family(HarborMarkupParser((HtmlMarkupEngine(),)))
     ambiguous = ParseInput(
         content="<p>hello</p>",
         filename="doc.fake",
@@ -123,39 +122,6 @@ def test_unexpected_parser_bug_is_not_normalized_or_skipped():
 
     with pytest.raises(TypeError, match="implementation bug"):
         registry.parse_many([parse_input], on_error="skip")
-
-
-@pytest.mark.whitebox
-def test_pdf_result_normalizer_keeps_ocr_text_without_scores():
-    raw_ocr = [
-        [
-            ([[0, 0], [1, 0], [1, 1], [0, 1]], ("Hello", 0.99)),
-            ([[0, 2], [1, 2], [1, 3], [0, 3]], ("World", 0.98)),
-        ]
-    ]
-
-    assert content_from_any(raw_ocr) == "Hello\nWorld"
-
-
-@pytest.mark.whitebox
-def test_content_from_any_does_not_recurse_forever_on_self_reference():
-    cyclic: dict[str, Any] = {"text": "leaf value"}
-    cyclic["self"] = cyclic
-
-    # Must not raise RecursionError; the cycle guard should short-circuit
-    # once the object has already been visited.
-    assert content_from_any(cyclic) == "leaf value"
-
-
-@pytest.mark.whitebox
-def test_content_from_any_bails_out_on_pathologically_deep_nesting():
-    nested: Any = "leaf value"
-    for _ in range(1000):
-        nested = {"content": nested}
-
-    # Must not raise RecursionError; deep nesting past the walk-depth cap
-    # bails out cleanly instead of blowing the Python call stack.
-    content_from_any(nested)
 
 
 @pytest.mark.graybox

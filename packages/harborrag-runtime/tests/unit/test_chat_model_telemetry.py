@@ -6,8 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
-from harborrag_adapters.models.runtime.lifecycle import ResourceOwnership
+from harborrag_adapters.models import HarborChatClientConfig, ResourceOwnership
 from harborrag_runtime.chat import composition
 from harborrag_runtime.config.settings import RuntimeSettings
 

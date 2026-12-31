@@ -1,24 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from .element import DocumentElement
-
-
-class ParserFormat(StrEnum):
-    PPTX = "pptx"
-    DOCX = "docx"
-    EXCEL = "excel"
-    CSV = "csv"
-    IMAGE = "image"
-    HTML = "html"
-    EPUB = "epub"
-    JSON = "json"
-    MARKDOWN = "markdown"
-    PDF = "pdf"
 
 
 @dataclass(slots=True)

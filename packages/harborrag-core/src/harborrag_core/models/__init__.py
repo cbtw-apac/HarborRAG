@@ -26,7 +26,6 @@ from .chat import (
     StructuredOutputDegradation,
     TextContentPart,
 )
-from .context import ModelOperationContext
 from .embed import (
     EmbeddingEncodingFormat,
     EmbeddingInput,
@@ -170,7 +169,6 @@ __all__ = [
     "InputAudioContentPart",
     "MessageRole",
     "ModelHeaderValue",
-    "ModelOperationContext",
     "ModelRequestMetadata",
     "ModelTokenUsage",
     "RawEmbeddingInput",

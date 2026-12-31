@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from harborrag_adapters.connectors.jira.config import JiraDeploymentType
+from harborrag_adapters.connectors import JiraDeploymentType
 from harborrag_adapters.connectors.limits import DEFAULT_ALLOWED_EXTENSIONS
 from harborrag_runtime.config import load_connector_catalog
 from harborrag_runtime.config.connectors.models import (

@@ -1,35 +1,27 @@
 """Every parser engine must treat a 0-byte source the same way: succeed with
 empty output instead of raising.
 
-Text-oriented engines (CSV, Markdown, HTML, plain text, Excel) already get
-this for free -- running zero bytes through their normal decode path just
-happens to produce empty content. Format-sniffing engines (docx, odt, pptx,
-epub, image OCR, JSON) instead raise trying to open/parse an empty stream as
-their format ("File is not a zip file", "cannot identify image file",
-"Expecting value"). This module pins the same contract across all of them so
-a 0-byte file behaves identically regardless of which engine handles it.
+Engines that decode text (CSV, Markdown, HTML, plain text) get this for free.
+Engines that open a container (AnyDoc, EPUB, JSON) would raise on zero bytes
+instead. This module pins the same contract across all of them, whichever
+engine handles the file. PDFs and images are covered in ``test_page_families``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.parsers.compat import (
-    CsvParser,
-    DocxParser,
-    EpubParser,
-    ExcelParser,
-    HtmlParser,
-    ImageParser,
-    JsonParser,
-    MarkdownParser,
-    MsWordParser,
-    OdtParser,
-    PdfParser,
-    PptParser,
-    PptxParser,
-    TextParser,
+from harborrag_adapters.parsers.engines.anydoc import (
+    AnyDocDocumentEngine,
+    AnyDocPresentationEngine,
+    AnyDocSpreadsheetEngine,
 )
+from harborrag_adapters.parsers.engines.csv import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
+from harborrag_adapters.parsers.engines.markdown import MarkdownMarkupEngine
+from harborrag_adapters.parsers.engines.plain_text import PlainTextEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.blackbox]
@@ -38,19 +30,15 @@ pytestmark = [pytest.mark.unit, pytest.mark.blackbox]
 @pytest.mark.parametrize(
     ("parser", "filename"),
     [
-        (DocxParser(), "empty.docx"),
-        (MsWordParser(), "empty.doc"),
-        (PptParser(), "empty.ppt"),
-        (OdtParser(), "empty.odt"),
-        (PptxParser(), "empty.pptx"),
-        (EpubParser(), "empty.epub"),
-        (ImageParser(), "empty.png"),
-        (JsonParser(), "empty.json"),
-        (CsvParser(), "empty.csv"),
-        (ExcelParser(), "empty.xlsx"),
-        (HtmlParser(), "empty.html"),
-        (MarkdownParser(), "empty.md"),
-        (TextParser(), "empty.txt"),
+        (AnyDocDocumentEngine(), "empty.docx"),
+        (AnyDocPresentationEngine(), "empty.pptx"),
+        (EpubDocumentEngine(), "empty.epub"),
+        (JsonStructuredEngine(), "empty.json"),
+        (CsvSpreadsheetEngine(), "empty.csv"),
+        (AnyDocSpreadsheetEngine(), "empty.xlsx"),
+        (HtmlMarkupEngine(), "empty.html"),
+        (MarkdownMarkupEngine(), "empty.md"),
+        (PlainTextEngine(), "empty.txt"),
     ],
 )
 def test_engine_succeeds_with_empty_output_for_zero_byte_input(parser, filename):
@@ -59,17 +47,3 @@ def test_engine_succeeds_with_empty_output_for_zero_byte_input(parser, filename)
     assert document.content == ""
     assert document.elements == []
     assert document.warnings is None
-
-
-def test_pdf_family_returns_empty_content_for_zero_byte_input_without_trying_engines():
-    """The PDF family has its own multi-engine fallback router (unlike the
-    single-engine formats above), so the empty-input short-circuit lives at
-    `HarborPDFParser` instead of on any one engine -- covered here rather than
-    parametrized alongside the single-engine parsers."""
-    document = PdfParser(backends=[], min_content_chars=10).parse_input(
-        ParseInput(content=b"", filename="empty.pdf")
-    )
-
-    assert document.content == ""
-    assert document.elements == []
-    assert document.metadata["pdf_engine"] == "empty-input"

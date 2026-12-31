@@ -1,10 +1,10 @@
-"""White-box unit tests for BaseParser.metadata_for provenance handling."""
+"""White-box unit tests for HarborParserEngine.metadata_for provenance handling."""
 
 from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.parsers.common.metadata import parse_metadata
+from harborrag_adapters.parsers.common.inputs import parse_metadata
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]

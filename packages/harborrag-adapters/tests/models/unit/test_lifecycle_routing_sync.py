@@ -175,19 +175,13 @@ async def test_async_semaphore_cancellation_does_not_consume_permit() -> None:
     assert state.active_requests == 0
 
 
-def test_retry_controller_delays_and_sync_sleep(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Bound exponential delays and delegate synchronous sleeping."""
+def test_retry_controller_bounds_exponential_delays() -> None:
+    """Grow the delay with each retry, up to the configured maximum."""
     controller = RetryController(
         RetryPolicyConfig(base_delay_seconds=1, max_delay_seconds=2, jitter_ratio=0)
     )
     assert controller.delay_seconds(1) == 1
     assert controller.delay_seconds(3) == 2
-    calls: list[float] = []
-    monkeypatch.setattr(time, "sleep", calls.append)
-    controller.sleep_sync(1)
-    assert calls == [1]
 
 
 @pytest.mark.asyncio

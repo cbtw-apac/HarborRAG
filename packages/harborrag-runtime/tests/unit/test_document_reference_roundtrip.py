@@ -13,10 +13,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from topology_service_support import LABELS, Harness
 
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
-    SqlPermissionReader,
-    create_access_engine,
-)
+from harborrag_adapters.repositories import SqlPermissionReader, create_access_engine
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_adapters.repositories.object_store import ChunkArtifactReader, ChunkArtifactWriter
 from harborrag_adapters.repositories.vector.qdrant.config import (

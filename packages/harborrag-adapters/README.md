@@ -26,7 +26,6 @@ filesystem and in-memory repositories. Everything else is an extra:
 | `llm` | LiteLLM, Pydantic, PyYAML | the chat, embedding and reranking clients |
 | `langfuse`, `opentelemetry` | the Langfuse or OpenTelemetry SDK | the model telemetry sink of the same name |
 | `chunking-code` | tree-sitter and its language grammars | splitting code at syntax boundaries |
-| `chunking-tokens` | `tiktoken` | exact token counts with `TiktokenTokenCounter` |
 | `chunking` | LangChain text splitters | the `recursive` refiner |
 | `qdrant`, `falkordb`, `s3` | one storage client each | that storage provider |
 | `control-plane` | SQLAlchemy, Alembic, `cryptography` | the migrated control-plane database |
@@ -34,8 +33,7 @@ filesystem and in-memory repositories. Everything else is an extra:
 | `redis` | the Redis client | the model clients' Redis cache, routing state and single-flight |
 | `tables` | `pyarrow` | stored table artifacts |
 
-Parsers for Office files, images and PDFs have their own extras, such as `parsers`,
-`pdf` and `parsers-all`; see
+Parsers for Office files, images and PDFs come with the `parsers` extra; see
 [Add parser and PDF extras](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#add-parser-and-pdf-extras).
 
 ```bash
@@ -100,10 +98,15 @@ picks a parser family, and the family picks the engine.
 | --- | --- | --- |
 | `harborrag_adapters.connectors` | `local`, `github`, `confluence`, `jira` and `sharepoint` connectors that discover and load source items | [Connectors](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/connectors/README.md), [Confluence normalization](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/connectors/confluence/normalization/README.md) |
 | `harborrag_adapters.parsers` | `HarborParserFactory` and eight parser families: `text`, `markup`, `structured`, `spreadsheet`, `document`, `presentation`, `image` and `pdf` | [Parsers](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/parsers/README.md), [PDF parsers](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/parsers/pdf/README.md) |
-| `harborrag_adapters.chunking` | `build_text_refiner`, which splits an oversized unit of a document at code, Markdown or sentence boundaries, plus `MarkdownChunker` and `RecursiveTextRefiner` | [Chunking configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/chunking-config.md#refiner) |
+| `harborrag_adapters.chunking` | `build_text_refiner`, which splits an oversized unit of a document at code, Markdown or sentence boundaries, plus `RecursiveTextRefiner` | [Chunking configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/chunking-config.md#refiner) |
 | `harborrag_adapters.models` | chat, embedding and reranking clients behind the model contracts of `harborrag-core` | [Model adapters](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/models/README.md), [Chat adapter](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/src/harborrag_adapters/models/chat/README.md) |
 | `harborrag_adapters.repositories` | tenant-isolated vector, graph and object storage, and the control-plane and ingestion-control databases | Repositories, below |
 | `harborrag_adapters.topology` | `LLMEntityExtractor`, the model adapter that extracts entities for the knowledge graph | [Graph build configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/graph-build-config.md) |
+
+Import from the family package, as in the quick start: each one exports the names that
+HarborRAG's own services use. A name that needs an optional library, such as a storage
+client, loads it on first use, so importing `harborrag_adapters.repositories` needs none of
+the storage extras. `harborrag_adapters._shared` is private.
 
 Each family keeps its own registry or factory: connectors, parsers, model providers and
 repository backends are registered separately. There is no registry shared across
@@ -143,14 +146,14 @@ Repository backends are asynchronous context managers. Every data operation take
 `StorageOperationContext`, which carries the tenant boundary, so callers never put
 tenant IDs into keys themselves.
 
-| Family | Client | Built-in backends | What it stores |
+| Family | Classes | Built-in backends | What it stores |
 | --- | --- | --- | --- |
-| Vector | `HarborVectorDBClient` | `qdrant` | Collections, point CRUD, scan, dense and hybrid search |
-| Graph | `HarborGraphDBClient` | `falkordb` | Node and edge CRUD, bounded subgraph expansion |
-| Object store | `HarborObjectStoreDBClient` | `memory`, `filesystem`, `s3` | Streaming bodies, metadata, list and delete, presigned reads |
+| Vector | `HarborVectorDBClient`, `QdrantVectorRepository` | `qdrant` | Collections, point CRUD, scan, dense and hybrid search |
+| Graph | `FalkorKnowledgeGraphRepository`, `FalkorTopologyRepository` | `falkordb` | The document-versioned knowledge graph, with access-scoped traversal, and topology |
+| Object store | `MemoryObjectStore`, `FilesystemObjectStore`, `S3ObjectStore` | `memory`, `filesystem`, `s3` | Streaming bodies, metadata, list and delete, presigned reads |
 
-Use a family client to build a backend by name, or construct a backend class directly
-when its configuration is already typed.
+`HarborVectorDBClient` builds a vector backend by name. Build a graph or object-store
+backend from its class and its typed configuration, such as `S3ObjectStoreConfig`.
 
 The relational state lives in two SQLAlchemy databases under
 `harborrag_adapters.repositories.database`. `control_plane` holds projects, connections,
@@ -166,7 +169,7 @@ publication. The database URL selects SQLite or PostgreSQL.
 - [Model configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/model-config.md)
   describes the model catalog the `models` clients load.
 - [Parser configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/parser-config.md)
-  lists the formats the parsers read and the PDF engines.
+  lists the formats the parsers read and the PDF and image settings.
 
 ## Contributing
 
@@ -187,7 +190,7 @@ The [adapter test
 index](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/tests/README.md)
 lists every test folder and the workspace-wide coverage gate, and [Repository smoke
 checks](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-adapters/tests/repositories/smoke/README.md)
-run against live Qdrant and FalkorDB services.
+run against a live Qdrant service.
 
 ## License
 

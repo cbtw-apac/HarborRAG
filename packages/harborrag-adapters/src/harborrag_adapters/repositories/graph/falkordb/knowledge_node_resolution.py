@@ -13,9 +13,10 @@ from harborrag_core.retrieval import (
 )
 from harborrag_core.storage import StorageOperationContext
 
+from .access import access_parameters, access_predicate
 from .client import FalkorDBClient
 from .knowledge_mapping import KnowledgeGraphMapper
-from .knowledge_support import access_parameters, access_predicate, read_retrieval_rows
+from .knowledge_support import read_retrieval_rows
 
 _SELECTOR_TIERS = (
     ("node_key", "$selector"),

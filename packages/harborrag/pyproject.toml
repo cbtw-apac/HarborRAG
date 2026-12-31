@@ -31,7 +31,7 @@ Issues = "https://github.com/cbtw-apac/HarborRAG/issues"
 
 [project.optional-dependencies]
 local = [
-    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,llm,parsers,pdf-liteparse,qdrant,s3,tables]==2.0.1",
+    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,llm,parsers,qdrant,s3,tables]==2.0.1",
 ]
 chat = ["harborrag-adapters[llm]==2.0.1"]
 cli = ["harborrag-app==2.0.1"]
@@ -47,7 +47,7 @@ postgres = ["harborrag-adapters[control-plane,postgres]==2.0.1"]
 s3 = ["harborrag-adapters[s3]==2.0.1"]
 redis = ["harborrag-adapters[redis]==2.0.1"]
 all = [
-    "harborrag-adapters[parsers-all]==2.0.1",
+    "harborrag-adapters[parsers]==2.0.1",
     "harborrag-app[api]==2.0.1",
     "harborrag-mcp-server[mcp]==2.0.1",
     "harborrag-runtime[production,temporal]==2.0.1",

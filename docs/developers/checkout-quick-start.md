@@ -101,7 +101,7 @@ print('enabled parsers:', c.names(enabled_only=True))
 Four connections are enabled: `harborrag-workspace` (local files, no credentials),
 `confluence-main`, `jira-main` and `sharepoint-main`. Only the first works without
 credentials, and it is the one the rest of this page uses. The enabled parsers are
-`image-liteparse` and `pdf-liteparse`.
+`image` and `pdf`.
 
 Continue below for the full stack, or see [Configuration](../users/configuration/README.md)
 to point HarborRAG at your own sources.
@@ -129,12 +129,13 @@ in `env/.env.models`, and uncomments the `HARBORRAG_CONTROL_DB_URL` line in
 Check that the model catalog resolves before you start anything:
 
 ```bash
-uv run --env-file env/.env.models \
-  python -m harborrag_adapters.models explain config/models/models.yaml --family chat
+uv run harborrag doctor
 ```
 
-It prints the chat family as JSON. References expand eagerly, so an unset variable fails here
-with `environment variable <NAME> is not set` instead of in the middle of an ingestion.
+Its `models catalog` row reads `chat=primary embed=primary` once every variable the catalog
+reads is set. References expand eagerly, so an unset variable fails that row with
+`environment variable <NAME> is not set` instead of failing in the middle of an ingestion.
+The service rows fail until step 6 starts the services.
 
 [Deployment](deployment/README.md#prepare-the-environment-files) lists which service reads
 which file, and [Configuration](../users/configuration/README.md) explains how to keep them
@@ -153,19 +154,18 @@ To bring things up one at a time, use these commands:
 | --- | --- |
 | `dev.sh data` | data services only; creates the shared network, so it goes first |
 | `dev.sh temporal` | Temporal server, schema, namespace and UI; never a worker |
-| `dev.sh worker` | the ingestion worker only |
+| `dev.sh worker` | the ingestion worker and its page reader |
 | `dev.sh api` | the API only |
 | `dev.sh up --no-worker` | everything except the worker |
 | `dev.sh down` | stops everything; `--volumes` also discards the data |
 | `dev.sh sharepoint-login` | signs the worker in to SharePoint for `auth_mode: device_code` |
 
 Add `--build` to `up`, `worker` or `api` after changing source or dependencies. `config/` is
-mounted into the containers, so a configuration change needs only a restart. Add
-`--device gpu` to `up` or `worker` to build the CUDA worker image, which needs the NVIDIA
-Container Toolkit on the host.
+mounted into the containers, so a configuration change needs only a restart.
 
-The first worker build installs the selected parser and model dependencies and can take
-several minutes. Downloaded Hugging Face assets persist in the shared `harborrag-model-cache`
+The first worker build installs the parser and model dependencies, and builds the
+[page reader](../users/configuration/parser-config.md#page-reader) that reads PDFs and images.
+It can take several minutes. Downloaded Hugging Face assets persist in the shared `harborrag-model-cache`
 volume and are reused after the container is replaced.
 
 **If `up` fails with `HARBORRAG_SECRETS_ENCRYPTION_KEY is blank in env/.env.database, but …
@@ -326,8 +326,7 @@ uv run pytest
 
 - [Troubleshooting](../users/troubleshooting/README.md) - setup, configuration, provider and
   quality-gate failures.
-- [Installation](../getting-started/installation.md) - uv and pip workflows, extras, PDF and
-  OCR backends.
+- [Installation](../getting-started/installation.md) - uv and pip workflows and extras.
 
 ## Read next
 

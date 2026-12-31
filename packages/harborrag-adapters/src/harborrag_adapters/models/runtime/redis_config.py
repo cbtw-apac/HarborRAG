@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from harborrag_core.security import RemoteTransportPolicy
+from harborrag_core.security.remote_transport import RemoteTransportPolicy
 
 from .security import SecretValue, reveal_secret
 

@@ -32,7 +32,7 @@ from .dev_script_support import bootstrap_project
 def test_dev_up_resolves_the_same_mount_for_api_and_worker(
     tmp_path: Path, setting: str | None, expected_folder: str, warning: str
 ) -> None:
-    """Start from the shipped templates and check both Compose calls, including GPU mode."""
+    """Start from the shipped templates and check both Compose calls."""
     bootstrap = bootstrap_project(tmp_path, database_volume=False)()
     assert bootstrap.returncode == 0, bootstrap.stderr
     if setting is not None:
@@ -67,7 +67,7 @@ esac
     )
 
     result = subprocess.run(
-        ["bash", "scripts/deployment/dev.sh", "up", "--device", "gpu"],
+        ["bash", "scripts/deployment/dev.sh", "up"],
         cwd=tmp_path,
         env={
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
@@ -83,12 +83,12 @@ esac
     assert not (tmp_path / "executed").exists()
     calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
     (api,) = [line for line in calls if "--project-name harborrag-api" in line]
-    (worker,) = [line for line in calls if "--profile worker up" in line]
-    assert "docker-compose.temporal.gpu.yml" in worker
+    workers = [line for line in calls if "--profile worker up" in line]
+    assert len(workers) == 2, "the page reader and the ingestion worker start from one stack"
     # Without a folder, mount one every checkout has, and keep it out of /data/sources.
     expected_dir = tmp_path / (expected_folder or "config")
     expected_name = "sources" if expected_folder else "local-source-missing"
-    for call in (api, worker):
+    for call in (api, *workers):
         assert call.endswith(f"source_dir={expected_dir} name={expected_name}")
     if warning:
         assert warning in result.stderr

@@ -43,13 +43,6 @@ class HarborTokenBudget(StrictModel):
             raise ValueError("reserved_output_tokens must be smaller than max_input_tokens")
         return self
 
-    @property
-    def effective_input_limit(self) -> int | None:
-        """Return the prompt limit after reserving completion capacity."""
-        if self.max_input_tokens is None:
-            return None
-        return self.max_input_tokens - self.reserved_output_tokens
-
 
 class HarborChatRequest(StrictModel):
     """Represent a validated, provider-neutral chat request."""

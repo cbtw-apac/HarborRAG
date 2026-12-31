@@ -161,10 +161,10 @@ An override that matches what already applies changes nothing (for example
 `embedding.*`, `ingestion.*`, `retrieval.*` and `schedules.*` keys never change the
 identity.
 
-The [parser catalog](parser-config.md) sets the PDF engine, page limit and OCR
-options for every connection. Deploy the same file to the API and worker and restart
-both together. Different catalogs can cause API and scheduled runs to alternate
-between processing identities and reprocess the same documents repeatedly.
+The [parser catalog](parser-config.md) sets the page reader, page limit and image settings
+for every connection. Deploy the same file to the API and worker and restart both together.
+Different catalogs can cause API and scheduled runs to alternate between processing
+identities and reprocess the same documents repeatedly.
 
 ## Read and change settings over HTTP
 

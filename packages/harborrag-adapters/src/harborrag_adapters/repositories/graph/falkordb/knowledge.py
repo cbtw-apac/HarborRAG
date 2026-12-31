@@ -2,7 +2,7 @@
 
 The port surface lives here; the Cypher and the row handling live in focused sibling
 modules (`knowledge_provisioning`, `knowledge_writes`, `knowledge_queries`,
-`knowledge_admin`, `knowledge_labels`) so each has a single reason to change.
+`knowledge_admin`, `labels`) so each has a single reason to change.
 """
 
 from __future__ import annotations
@@ -11,21 +11,22 @@ from collections.abc import Collection, Sequence
 
 from harborrag_adapters.repositories.graph.falkordb import (
     knowledge_admin,
-    knowledge_labels,
     knowledge_node_resolution,
     knowledge_provisioning,
     knowledge_queries,
     knowledge_repair,
-    knowledge_support,
     knowledge_writes,
 )
+from harborrag_adapters.repositories.graph.falkordb import (
+    labels as graph_labels,
+)
+from harborrag_adapters.repositories.graph.falkordb.access import access_parameters
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.config import FalkorDBGraphConfig
 from harborrag_core.ingestion import (
     GraphEdgeRecord,
     GraphNodeRecord,
     GraphProjectionVerification,
-    GraphSchemaMigrationVerification,
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
@@ -183,7 +184,7 @@ class FalkorKnowledgeGraphRepository:
 
         The scope is checked before the tenant's graph client is opened.
         """
-        access = knowledge_support.access_parameters(access_scope)
+        access = access_parameters(access_scope)
         return await knowledge_queries.traverse(
             await self.database_for(context),
             start_node_key,
@@ -311,23 +312,6 @@ class FalkorKnowledgeGraphRepository:
             context=context,
         )
 
-    async def retire_legacy_source_relations(
-        self,
-        source_scope_id: str,
-        nodes: Sequence[GraphNodeRecord],
-        relations: Sequence[GraphEdgeRecord],
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Verify rebuilt scope manifests before deleting unsupported legacy assertions."""
-        await knowledge_repair.retire_legacy_source_relations(
-            await self.database_for(context, write=True),
-            source_scope_id,
-            nodes,
-            relations,
-            context=context,
-        )
-
     async def delete_source_item(
         self,
         source_item_node_key: str,
@@ -367,32 +351,6 @@ class FalkorKnowledgeGraphRepository:
             context=context,
         )
 
-    async def verify_schema_v2_migration(
-        self,
-        *,
-        evidence_chunk_ids: Sequence[str],
-        active_source_item_node_keys: Sequence[str],
-        context: StorageOperationContext,
-    ) -> GraphSchemaMigrationVerification:
-        """Check that every active chunk and source item exists in the schema-v2 graph."""
-        return await knowledge_admin.verify_schema_v2_migration(
-            await self.database_for(context),
-            evidence_chunk_ids=tuple(evidence_chunk_ids),
-            active_source_item_node_keys=tuple(active_source_item_node_keys),
-            context=context,
-        )
-
-    async def delete_legacy_tenant_projection(
-        self,
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Delete the tenant's records written before graph schema v2."""
-        await knowledge_admin.delete_legacy_tenant_projection(
-            await self.database_for(context, write=True),
-            context=context,
-        )
-
     async def tenant_projection_counts(
         self,
         *,
@@ -421,7 +379,7 @@ class FalkorKnowledgeGraphRepository:
         context: StorageOperationContext,
     ) -> int:
         """Count the selected records missing a label or holding another, one read per family."""
-        return await knowledge_labels.count_mislabelled(
+        return await graph_labels.count_mislabelled(
             await self.database_for(context), labels, selection, context=context
         )
 
@@ -433,7 +391,7 @@ class FalkorKnowledgeGraphRepository:
         context: StorageOperationContext,
     ) -> int:
         """Set the labels on the selected mislabelled records, one statement per family."""
-        return await knowledge_labels.stamp(
+        return await graph_labels.stamp(
             await self.database_for(context, write=True), labels, selection, context=context
         )
 
@@ -445,7 +403,7 @@ class FalkorKnowledgeGraphRepository:
         context: StorageOperationContext,
     ) -> int:
         """Count the records lacking a known source label that ``reported`` does not select."""
-        return await knowledge_labels.count_unlabelled(
+        return await graph_labels.count_unlabelled(
             await self.database_for(context),
             known_source_ids=known_source_ids,
             reported=reported,
@@ -454,12 +412,12 @@ class FalkorKnowledgeGraphRepository:
 
     async def count_tenant_records_mislabelled(self, *, context: StorageOperationContext) -> int:
         """Count the TENANT-owned and placeholder records lacking the tenant label."""
-        return await knowledge_labels.count_tenant_records_mislabelled(
+        return await graph_labels.count_tenant_records_mislabelled(
             await self.database_for(context), context=context
         )
 
     async def stamp_tenant_records(self, *, context: StorageOperationContext) -> int:
         """Set the tenant label alone on the TENANT-owned and placeholder records lacking it."""
-        return await knowledge_labels.stamp_tenant_records(
+        return await graph_labels.stamp_tenant_records(
             await self.database_for(context, write=True), context=context
         )

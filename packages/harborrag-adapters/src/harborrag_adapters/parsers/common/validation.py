@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
-from harborrag_adapters.parsers.common.limits import SPREADSHEET_MAX_CELLS, SPREADSHEET_MAX_ROWS
 from harborrag_adapters.parsers.errors import ParseError, PasswordProtectedError
 from harborrag_core.domain.parser import ParseInput
 
@@ -17,20 +16,16 @@ DEFAULT_MAX_INPUT_BYTES = 128 * 1024 * 1024  # 128 MiB raw input
 MAX_ARCHIVE_MEMBERS = 5_000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB total
 MAX_ARCHIVE_COMPRESSION_RATIO = 100  # per-member uncompressed / compressed
+SPREADSHEET_MAX_ROWS = 50_000
+SPREADSHEET_MAX_CELLS = 200_000
 MAX_TABLE_ROWS = 100_000
 MAX_TABLE_CELLS = 1_000_000
 MAX_OUTPUT_CHARACTERS = 16 * 1024 * 1024
-_OLE_COMPOUND_FILE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-_OOXML_ENCRYPTION_STREAMS = (
+_OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ENCRYPTION_STREAMS = (
     "EncryptedPackage".encode("utf-16-le"),
     "EncryptionInfo".encode("utf-16-le"),
 )
-# Word, Excel, and PowerPoint all wrap an encrypted package in the same OLE
-# compound-file container with the same EncryptionInfo/EncryptedPackage
-# streams -- the check below isn't docx-specific, so every OOXML format must
-# opt in here or its encrypted files fall through as an unidentified
-# container instead of the typed `PasswordProtectedError`.
-_OOXML_FORMATS = frozenset({"docx", "xlsx", "pptx"})
 
 
 @dataclass(slots=True)
@@ -171,6 +166,10 @@ def open_guarded_zip(data: bytes) -> zipfile.ZipFile:
     to gigabytes in memory. This validates the central directory *before* any
     member is read. Errors leave member names out, since an embedded file keeps
     its own name.
+
+    The sizes are the ones the archive declares. A member that unpacks to more
+    than it declares gains nothing: Python's ``zipfile`` stops at the declared
+    size, and AnyDoc refuses the file.
     """
     archive = zipfile.ZipFile(BytesIO(data))
     infos = archive.infolist()
@@ -203,56 +202,31 @@ def open_guarded_zip(data: bytes) -> zipfile.ZipFile:
             raise ParseError(
                 f"Archive member claims {info.file_size} uncompressed bytes from 0 compressed bytes"
             )
-    # NOTE: this trusts the zip central directory's `file_size`/
-    # `compress_size` fields rather than independently re-verifying
-    # decompressed bytes -- investigated as a possible bypass (a central
-    # directory that under-reports these fields while the real stream
-    # yields more), but it does not hold up: CPython's zipfile.ZipExtFile
-    # physically bounds every read to `min(compress_size, file_size)`
-    # (`ZipExtFile._read1` reads at most `compress_size` compressed bytes
-    # and slices decompressed output to `self._left`, seeded from
-    # `file_size`), so no consumer going through the standard zipfile API
-    # (openpyxl, python-pptx, or this module's own `archive.read()`) can
-    # ever extract more bytes than the declared metadata allows, forged or
-    # not -- under-reporting only truncates output and fails its own CRC
-    # check. A genuinely oversized member is instead caught above by the
-    # total/ratio checks against its (necessarily accurate, since forging
-    # it down just self-truncates) declared size.
     return archive
 
 
+def is_ole_file(data: bytes) -> bool:
+    """Tell whether the bytes are an OLE file, the container of Office 97 to 2003 files."""
+    return data.startswith(_OLE_SIGNATURE)
+
+
 def raise_if_password_protected_document(
-    data: bytes,
-    *,
-    format_name: str,
-    archive: zipfile.ZipFile | None = None,
+    data: bytes, *, archive: zipfile.ZipFile | None = None
 ) -> None:
-    """Identify supported encrypted office containers before parser libraries run.
+    """Refuse an encrypted Office package before a parser library opens it.
 
-    Password-protected OOXML documents are OLE compound files containing the
-    ``EncryptionInfo`` and ``EncryptedPackage`` streams. ODT encryption stays
-    inside a ZIP container and is declared in ``META-INF/manifest.xml``. Some
-    producers also use the ZIP encryption flag, which is checked for both
-    formats.
+    An encrypted ``.docx``, ``.xlsx`` or ``.pptx`` is an OLE file holding two
+    known streams. Some programs encrypt the members of a ZIP package instead.
+
+    Args:
+        data: The file.
+        archive: The same file opened as a ZIP archive, when it is one.
+
+    Raises:
+        PasswordProtectedError: The file is encrypted in one of these two ways.
     """
-
-    normalized_format = format_name.lower().strip()
-    if data.startswith(_OLE_COMPOUND_FILE_SIGNATURE):
-        if normalized_format in _OOXML_FORMATS and all(
-            stream_name in data for stream_name in _OOXML_ENCRYPTION_STREAMS
-        ):
-            raise PasswordProtectedError(f"{normalized_format.upper()} is password-protected")
-        return
-
-    if archive is None:
-        return
-    if any(info.flag_bits & 0x1 for info in archive.infolist()):
-        raise PasswordProtectedError(f"{normalized_format.upper()} is password-protected")
-    if normalized_format != "odt":
-        return
-    try:
-        manifest = archive.read("META-INF/manifest.xml")
-    except KeyError:
-        return
-    if b"encryption-data" in manifest:
-        raise PasswordProtectedError("ODT is password-protected")
+    encrypted_package = is_ole_file(data) and all(name in data for name in _ENCRYPTION_STREAMS)
+    if encrypted_package or (
+        archive is not None and any(info.flag_bits & 0x1 for info in archive.infolist())
+    ):
+        raise PasswordProtectedError("The file is password-protected")

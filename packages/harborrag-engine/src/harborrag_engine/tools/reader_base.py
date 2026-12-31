@@ -21,11 +21,6 @@ class ReaderTool(BaseTool):
     knowledge: KnowledgeReader | None = None
     retrieval: RetrievalReader | None = None
 
-    def require_runtime(self) -> ReaderServices:
-        if self.runtime is None:
-            raise HarborCapabilityError("reader backend is not configured")
-        return self.runtime
-
     def reference_store(self) -> KnowledgeReferenceStore:
         return self.references
 

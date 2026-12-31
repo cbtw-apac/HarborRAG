@@ -15,7 +15,7 @@ MCP_ENV_FILE="${MCP_ENV_FILE:-env/.env.mcp}"
 API_STARTUP_TIMEOUT="${HARBORRAG_API_STARTUP_TIMEOUT:-120}"
 API_IMAGE="${HARBORRAG_API_IMAGE:-harborrag-api-api}"
 TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}"
-WORKER_DEVICE="cpu"
+PAGE_READER_IMAGE="${HARBORRAG_PAGE_READER_IMAGE:-harborrag-page-reader}"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
 
 # Mount config/, which every checkout has, at a path nothing reads. /data/sources then does
@@ -34,19 +34,20 @@ Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
 
 Commands:
   bootstrap          Create missing protected env files, then stop for review
-  up [--no-worker] [--build] [--device cpu|gpu]
+  up [--no-worker] [--build]
                      Start data, Temporal, worker (default), and API, then
                      refresh the MCP server's read-only accounts
   down [--volumes]   Stop API, Temporal/worker, and data services
   data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and RustFS
   temporal           Start only Temporal server services; never starts a worker
-  worker [--build] [--device cpu|gpu]
-                     Start only the ingestion worker; reuse its image by default
+  worker [--build]
+                     Start only the ingestion worker and the page reader that reads
+                     PDFs and images for it; reuse their images by default
   api [--build]      Start only the API, then refresh the MCP server's read-only
                      accounts; reuse its image and never start a worker
   mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
                      and create or refresh its RustFS user; 'up' and 'api' already run it
-  sharepoint-login [--tenant TENANT_ID] [--logout] [--device cpu|gpu]
+  sharepoint-login [--tenant TENANT_ID] [--logout]
                      Sign the worker in to SharePoint (auth_mode: device_code) for
                      the HarborRAG tenant that owns the connection (default: the
                      worker's HARBORRAG_TENANT_ID); the token stays in the
@@ -57,14 +58,7 @@ TEMPORAL_ENV_FILE, CONNECTOR_ENV_FILE, PARSER_ENV_FILE, MODEL_ENV_FILE,
 API_ENV_FILE, and MCP_ENV_FILE.
 Use --build after source, dependency, or baked worker configuration changes.
 For up, worker, and api, --build may appear before or after the command.
-If a local API or worker image is missing, the first start builds it automatically.
-
---device selects the ingestion worker's Dockerfile and compose overlay:
-cpu (default) uses Dockerfile.temporal-worker; gpu uses the CUDA-enabled
-Dockerfile.temporal-worker.gpu and reserves an NVIDIA GPU (requires the
-NVIDIA Container Toolkit on the host). Each device builds its own image tag,
-so switching devices rebuilds automatically the first time:
-  scripts/deployment/dev.sh worker --device gpu --build
+If a local API, worker or page reader image is missing, the first start builds it.
 EOF
 }
 
@@ -247,16 +241,10 @@ data_compose() {
 temporal_compose() {
     require_file "${DATABASE_ENV_FILE}" "database environment"
     require_file "${TEMPORAL_ENV_FILE}" "Temporal environment"
-    local -a compose_files=(
-        --file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.yml"
-    )
-    if [[ "${WORKER_DEVICE}" == "gpu" ]]; then
-        compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.gpu.yml")
-    fi
     docker compose \
         --env-file "${ROOT_DIR}/${DATABASE_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${TEMPORAL_ENV_FILE}" \
-        "${compose_files[@]}" \
+        --file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.yml" \
         "$@"
 }
 
@@ -371,26 +359,38 @@ start_worker() {
     prepare_worker_mount
     local replicas
     replicas="$(worker_replicas)"
-    local worker_image="${TEMPORAL_WORKER_IMAGE}"
-    if [[ "${WORKER_DEVICE}" == "gpu" ]]; then
-        worker_image="${TEMPORAL_WORKER_IMAGE}-gpu"
-    fi
-    export HARBORRAG_TEMPORAL_WORKER_IMAGE="${worker_image}"
+    export HARBORRAG_TEMPORAL_WORKER_IMAGE="${TEMPORAL_WORKER_IMAGE}"
     local -a build_args=(--no-build)
-    if ((rebuild)) || ! docker image inspect "${worker_image}" >/dev/null 2>&1; then
+    if ((rebuild)) || ! docker image inspect "${TEMPORAL_WORKER_IMAGE}" >/dev/null 2>&1; then
         build_args=(--build)
-        echo "Building Temporal ingestion worker image (${WORKER_DEVICE})..."
+        echo "Building Temporal ingestion worker image..."
     else
-        echo "Reusing local worker image ${worker_image}."
+        echo "Reusing local worker image ${TEMPORAL_WORKER_IMAGE}."
     fi
-    echo "Starting Temporal ingestion worker (${replicas} replica(s))..."
     temporal_compose --profile worker config --quiet
+    start_page_reader "${rebuild}"
+    echo "Starting Temporal ingestion worker (${replicas} replica(s))..."
     temporal_compose --profile worker up \
         "${build_args[@]}" \
         --detach \
         --no-deps \
         --scale "temporal-worker=${replicas}" \
         temporal-worker
+}
+
+# Reads PDFs and images for the worker, so it starts first.
+start_page_reader() {
+    local rebuild="${1:-0}"
+    export HARBORRAG_PAGE_READER_IMAGE="${PAGE_READER_IMAGE}"
+    local -a build_args=(--no-build)
+    if ((rebuild)) || ! docker image inspect "${PAGE_READER_IMAGE}" >/dev/null 2>&1; then
+        build_args=(--build)
+        echo "Building page reader image..."
+    else
+        echo "Reusing local page reader image ${PAGE_READER_IMAGE}."
+    fi
+    echo "Starting page reader..."
+    temporal_compose --profile worker up "${build_args[@]}" --detach --no-deps page-reader
 }
 
 start_api() {
@@ -476,13 +476,9 @@ stop_stack() {
 sharepoint_login() {
     require_data_network
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
-    local worker_image="${TEMPORAL_WORKER_IMAGE}"
-    if [[ "${WORKER_DEVICE}" == "gpu" ]]; then
-        worker_image="${TEMPORAL_WORKER_IMAGE}-gpu"
-    fi
-    docker image inspect "${worker_image}" >/dev/null 2>&1 ||
-        fail "Worker image ${worker_image} is missing; run '$0 worker --build' first."
-    export HARBORRAG_TEMPORAL_WORKER_IMAGE="${worker_image}"
+    docker image inspect "${TEMPORAL_WORKER_IMAGE}" >/dev/null 2>&1 ||
+        fail "Worker image ${TEMPORAL_WORKER_IMAGE} is missing; run '$0 worker --build' first."
+    export HARBORRAG_TEMPORAL_WORKER_IMAGE="${TEMPORAL_WORKER_IMAGE}"
     # Runs in the worker image as the worker user, so the token lands in the volume the
     # worker reads (and rotates); the IDs come from the worker's env/.env.connector.
     echo "Signing in to SharePoint for the worker..."
@@ -524,12 +520,6 @@ case "${command}" in
             case "$1" in
                 --no-worker) start_worker_flag=0 ;;
                 --build) rebuild_images=1 ;;
-                --device)
-                    [[ "$#" -ge 2 ]] || fail "--device requires a value: cpu or gpu."
-                    validate_device "$2"
-                    WORKER_DEVICE="$2"
-                    shift
-                    ;;
                 *) fail "Unknown up option: $1" ;;
             esac
             shift
@@ -563,12 +553,6 @@ case "${command}" in
         while [[ "$#" -gt 0 ]]; do
             case "$1" in
                 --build) rebuild_image=1 ;;
-                --device)
-                    [[ "$#" -ge 2 ]] || fail "--device requires a value: cpu or gpu."
-                    validate_device "$2"
-                    WORKER_DEVICE="$2"
-                    shift
-                    ;;
                 *) fail "Unknown worker option: $1" ;;
             esac
             shift
@@ -599,12 +583,6 @@ case "${command}" in
                 --tenant)
                     [[ "$#" -ge 2 && -n "$2" ]] || fail "--tenant requires a HarborRAG tenant ID."
                     login_args+=(--harborrag-tenant "$2")
-                    shift
-                    ;;
-                --device)
-                    [[ "$#" -ge 2 ]] || fail "--device requires a value: cpu or gpu."
-                    validate_device "$2"
-                    WORKER_DEVICE="$2"
                     shift
                     ;;
                 *) fail "Unknown sharepoint-login option: $1" ;;

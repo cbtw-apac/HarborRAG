@@ -9,10 +9,8 @@ from __future__ import annotations
 import logging
 from pathlib import PurePosixPath
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.connectors.registry import connector_registry
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.connectors import BaseConnector, HarborConnector, connector_registry
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.ingestion import (
     BindingKind,
     DocumentIngestionOutcome,

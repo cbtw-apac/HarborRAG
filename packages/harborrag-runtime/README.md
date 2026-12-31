@@ -144,7 +144,7 @@ canonical documents, chunk payloads, Qdrant points or FalkorDB properties.
 from harborrag_runtime.config import load_connector_catalog, load_parser_catalog
 
 connectors = load_connector_catalog("config/sources/connectors.yaml").build_enabled()
-parsers = load_parser_catalog("config/ingestion/parsers.yaml").build_harbor_parser()
+parsers = load_parser_catalog("config/ingestion/parsers.yaml").build_registry()
 ```
 
 `build_enabled()` raises `ConnectorConfigurationError` until every environment variable

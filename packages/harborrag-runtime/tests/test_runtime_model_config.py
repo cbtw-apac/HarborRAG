@@ -4,9 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
-from harborrag_adapters.models.embed import HarborEmbedClient, HarborEmbedClientConfig
-from harborrag_adapters.models.rerank import HarborRerankClientConfig
+from harborrag_adapters.models import (
+    HarborChatClientConfig,
+    HarborEmbedClient,
+    HarborEmbedClientConfig,
+    HarborRerankClientConfig,
+)
 from harborrag_adapters.models.rerank.validation import validate_rerank_configuration
 from harborrag_core.models.embed import EmbeddingPurpose
 from harborrag_core.models.errors import (
