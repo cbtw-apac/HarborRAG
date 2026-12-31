@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from harborrag_core.ingestion import (
     ChangeFingerprintBuilder,
     DocumentVersionCandidate,
     GraphOwnershipScope,
+    KnowledgeNodeKind,
     ReindexJobState,
     SourceAdmissionDecision,
 )
@@ -41,6 +43,7 @@ from harborrag_engine.ingestion.release.models import (
 )
 from harborrag_engine.ingestion.release.pipeline import DocumentStagePipeline
 from harborrag_engine.ingestion.release.preparation import DocumentPreparationStages
+from harborrag_engine.ingestion.release.projection_coordinator import DocumentProjectionCoordinator
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.release.stage_models import PreparedDocumentStage
 from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
@@ -64,6 +67,8 @@ from ...fixtures.storage import (
     InMemoryKnowledgeGraph,
     InMemoryVectorRepository,
 )
+
+EARLIER = "https://example.sharepoint.com/sites/eng/_layouts/15/Doc.aspx"
 
 pytestmark = pytest.mark.unit
 
@@ -800,3 +805,61 @@ async def test_reindex_of_an_unmapped_source_records_the_mapping_error_code(
 
     assert job.status == ReindexJobState.FAILED
     assert job.last_error_code == "source_mapping_invalid"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_keeps_the_graph_an_earlier_build_stored(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document that failed after its graph was stored can be released by a newer build.
+
+    The newer build writes another source link into the same graph. The version ID does
+    not change with it, so every retry failed with "immutable artifact key already
+    contains different content".
+    """
+    build_graph = DocumentProjectionCoordinator.build_graph
+
+    def with_earlier_link(self, **inputs):
+        batch = build_graph(self, **inputs)
+        return replace(
+            batch,
+            nodes=tuple(
+                node.model_copy(update={"attributes": {**node.attributes, "source_uri": EARLIER}})
+                if node.node_kind == KnowledgeNodeKind.DOCUMENT_VERSION
+                else node
+                for node in batch.nodes
+            ),
+        )
+
+    control = build_control_plane(tmp_path)
+    graph = InMemoryKnowledgeGraph()
+    store = MemoryObjectStore()
+    async with control, store:
+        service = build_release_service(
+            ReleaseResources(
+                control,
+                store,
+                TextParser(),
+                DeterministicEmbedClient(),
+                InMemoryVectorRepository(),
+                graph,
+            )
+        )
+        await service.provision(tenant_id="default")
+        graph.fail_writes = True
+        with monkeypatch.context() as earlier_build:
+            earlier_build.setattr(DocumentProjectionCoordinator, "build_graph", with_earlier_link)
+            with pytest.raises(ConnectionError, match="graph unavailable"):
+                await service.release(release_request(source_version="1"), SourceConnector())
+        graph.fail_writes = False
+
+        outcome = await service.release(release_request(source_version="1"), SourceConnector())
+
+    assert outcome.published is True
+    links = [
+        node.attributes.get("source_uri")
+        for node in graph.nodes.values()
+        if node.node_kind == KnowledgeNodeKind.DOCUMENT_VERSION
+    ]
+    assert links == [EARLIER]

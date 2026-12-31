@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
-from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.contracts.errors import (
+    HarborAuthorizationUnavailableError,
+    HarborValidationError,
+)
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_core.security.access_rules import Action, CandidateRef
@@ -14,11 +18,13 @@ from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
     TENANT_B,
+    CanaryKey,
+    CanaryTenant,
     canary_document_id,
     canary_source_id,
     canary_version_id,
 )
-from harborrag_core.security.grants import CallerAccess
+from harborrag_core.security.grants import CallerAccess, CallerKind
 from harborrag_core.testing.access_fakes import KEY_LIFETIME
 from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
 from harborrag_engine.tools.access_arguments import access_request
@@ -34,6 +40,16 @@ pytestmark = [
 CANDIDATES = 1000
 HR_SOURCES = frozenset({"employees", "recruiting"})
 SEARCH_TOOL = "vector_search"
+HIDDEN_CHARACTER_TENANT = f"{TENANT_B}\u200b"
+HIDDEN_CHARACTER_KEY = CanaryKey(
+    "hidden.user", CallerKind.USER, HIDDEN_CHARACTER_TENANT, (), "hidden.user@canary.example.com"
+)
+WITH_HIDDEN_CHARACTER_TENANT = replace(
+    CANARY_CORPUS,
+    tenants=(*CANARY_CORPUS.tenants, CanaryTenant(HIDDEN_CHARACTER_TENANT)),
+    keys=(*CANARY_CORPUS.keys, HIDDEN_CHARACTER_KEY),
+)
+"""The corpus with a key of a tenant ID that only an earlier release accepted."""
 
 
 class FakeClock:
@@ -122,6 +138,23 @@ async def test_final_check_of_1000_candidates_is_one_statement(
         for document in CANARY_CORPUS.documents
         if document.source_key in HR_SOURCES
     }
+
+
+@pytest.mark.parametrize(
+    "world_corpus", [WITH_HIDDEN_CHARACTER_TENANT], ids=["hidden-character-tenant"]
+)
+async def test_a_key_of_a_tenant_id_the_rule_refuses_is_an_unreadable_row(
+    permission_world: PermissionWorld,
+) -> None:
+    """Such a key is refused as unavailable, like every other stored row that cannot be read.
+
+    Kills the mutant that loads the key: the tenant rule then fails while the scope of the
+    request is built, as an error that no transport can name.
+    """
+    service = _service(permission_world, FakeClock())
+
+    with pytest.raises(HarborAuthorizationUnavailableError, match="permission store unavailable"):
+        await service.context_for_key(permission_world.raw_keys[HIDDEN_CHARACTER_KEY.name])
 
 
 async def test_context_build_is_at_most_two_statements_then_none_while_cached(

@@ -14,7 +14,7 @@ from harborrag_core.ingestion import IngestionTaskState
 from harborrag_runtime.application.control_plane.schedule_models import SlotStart
 
 from .schedule_doubles import TENANT
-from .test_connection_schedules import DUE, KEY, WRITE, _put, _World, _world
+from .test_connection_schedules import DUE, KEY, WRITE, _create_again, _put, _World, _world
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -249,3 +249,21 @@ async def test_settling_a_slot_of_a_deleted_schedule_does_nothing() -> None:
     settled = await world.service.settle_failed_slot(KEY, due_at=DUE)
 
     assert settled == SlotStart("ignored")
+
+
+async def test_settling_a_slot_from_before_the_schedule_records_nothing() -> None:
+    """A slot of a deleted schedule is settled after another schedule took the ID.
+
+    Kills the mutants: the slot added to that schedule's history; the waiting place kept,
+    which makes every later slot skip when two clocks differ and the slot was its own.
+    """
+    world = _world()
+    await _put(world)
+    await _create_again(world, at=DUE + timedelta(seconds=1))
+    world.schedules.waiting[(TENANT, "nightly")] = DUE
+
+    settled = await world.service.settle_failed_slot(KEY, due_at=DUE)
+
+    assert settled == SlotStart("ignored")
+    assert world.schedules.slots == {}
+    assert world.schedules.waiting == {}

@@ -31,7 +31,7 @@ from harborrag_core.ingestion import (
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ports.indexing import require_graph_access
-from harborrag_core.ports.labels import GraphLabelSelection
+from harborrag_core.ports.labels import NO_GRAPH_RECORDS, GraphLabelSelection
 from harborrag_core.retrieval import (
     GraphAccessScope,
     GraphNodeResolutionQuery,
@@ -438,11 +438,18 @@ class FalkorKnowledgeGraphRepository:
         )
 
     async def count_unlabelled(
-        self, *, known_source_ids: Collection[str], context: StorageOperationContext
+        self,
+        *,
+        known_source_ids: Collection[str],
+        reported: GraphLabelSelection = NO_GRAPH_RECORDS,
+        context: StorageOperationContext,
     ) -> int:
-        """Count the tenant's records lacking a known source label, or the tenant label."""
+        """Count the records lacking a known source label that ``reported`` does not select."""
         return await knowledge_labels.count_unlabelled(
-            await self.database_for(context), known_source_ids=known_source_ids, context=context
+            await self.database_for(context),
+            known_source_ids=known_source_ids,
+            reported=reported,
+            context=context,
         )
 
     async def count_tenant_records_mislabelled(self, *, context: StorageOperationContext) -> int:

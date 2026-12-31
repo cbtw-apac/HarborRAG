@@ -17,8 +17,10 @@ from harborrag_runtime.application.memory import ConversationSessionService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.locks import SessionLocks
+from harborrag_runtime.memory.messages import DocumentLookup
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
@@ -46,9 +48,15 @@ class _Projects:
 
 
 class _Client(ChatClientMixin):
-    def __init__(self, chat: ChatApplicationService, memory: InMemoryConversationMemory) -> None:
+    def __init__(
+        self,
+        chat: ChatApplicationService,
+        memory: InMemoryConversationMemory,
+        document_lookup: DocumentLookup,
+    ) -> None:
         self._chat = chat
         self._sessions = ConversationSessionService(memory)
+        self._document_lookup = document_lookup
 
 
 async def _client() -> tuple[_Client, InMemoryConversationMemory]:
@@ -62,7 +70,7 @@ async def _client() -> tuple[_Client, InMemoryConversationMemory]:
         source_id="src_demo_tickets",
         documents=4,
     )
-    runtime = FakeRuntime(FakeChatFacade(answer=ANSWER), FakeRetrievalFacade(PASSAGES))
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(answer=ANSWER)), FakeRetrievalFacade(PASSAGES))
     chat = ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type, return-value]
         RuntimeSettings(),
@@ -72,7 +80,7 @@ async def _client() -> tuple[_Client, InMemoryConversationMemory]:
         config=FakeConfigProvider(),
         catalog=catalog,
     )
-    return _Client(chat, memory), memory
+    return _Client(chat, memory, runtime.retrieval.readable_documents), memory
 
 
 def _request() -> CompletionRequest:

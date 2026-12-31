@@ -2,7 +2,7 @@
 
 Ingest sources, retrieve passages and chat from your own Python code. `HarborRAG` is an async context manager that exposes service facades over
 one configured runtime: `ingestion`, `retrieval`, `graph` and `chat`, plus `knowledge`
-for evidence and document reads and `memory` for conversation context.
+for evidence and document reads.
 
 ## Before you start
 
@@ -21,7 +21,7 @@ for evidence and document reads and `memory` for conversation context.
   [Run from a repository checkout](../cli-reference/README.md#run-from-a-repository-checkout)).
   Export at least `HARBORRAG_CONTROL_DB_URL` and `HARBORRAG_SECRETS_ENCRYPTION_KEY`
   with the stack's values, the object-store keys `HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID`
-  and `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` (the stack's MinIO root user and
+  and `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` (the stack's RustFS root user and
   password), and the model variables of `env/.env.models`.
 
 Without `HARBORRAG_CONTROL_DB_URL`, the SDK keeps connections and run state in a local
@@ -47,13 +47,14 @@ from harborrag import (
     IngestionRequest,
     RetrievalRequest,
 )
+from harborrag_core.schemas.ids import TenantId
+
+tenant = TenantId("DEFAULT")
 
 
 async def main() -> None:
     access = AccessContext(
-        principal_id="user-1",
-        tenant_id="DEFAULT",
-        scope=AccessScope.whole_tenant("DEFAULT"),
+        principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
     )
 
     config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
@@ -81,8 +82,8 @@ ports, this sets the values for the script in a subshell.
   set -a
   . env/.env.database
   . env/.env.models
-  export HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID="$MINIO_ROOT_USER"
-  export HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD"
+  export HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID="$RUSTFS_ROOT_USER"
+  export HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY="$RUSTFS_ROOT_PASSWORD"
   uv run python search_docs.py
 )
 ```
@@ -104,9 +105,8 @@ passages.
   data; see [Tenant and workspace status](../configuration/workspace-mode.md). The SDK
   trusts the context it is given, so your application must authenticate the caller and
   check its tenant before it builds one.
-- `scope=AccessScope.whole_tenant("DEFAULT")` lets this caller read every published
-  document of the tenant. Without a scope the search returns nothing; see
-  [Retrieval](#retrieval).
+- `scope=AccessScope.whole_tenant(tenant)` lets this caller read every published document
+  of the tenant. Without a scope, the search returns nothing; see [Retrieval](#retrieval).
 - `harborrag-workspace` is the `source_key` of the shipped local-folder connection when
   it was imported from `config/sources/connectors.yaml`. On a stack whose connections
   existed before database migration 0041, the key is `default/harborrag-workspace`.
@@ -193,12 +193,15 @@ Lanes are `DENSE`, `SPARSE` and `HYBRID` (the default). Results resolve against 
 authoritative active document version, so a superseded version is never returned, even
 while a reindex is in flight.
 
-`AccessContext.scope` decides which documents the search may return, whatever the
-`corpus_mode`: those of the projects and sources the scope covers.
-`AccessScope.whole_tenant("DEFAULT")` covers the whole tenant. Without a scope the search
-returns nothing. The search does not read per-document permission snapshots, so give a
-caller a scope only when it may read every document the scope covers. See
-[Tenant and workspace status](../configuration/workspace-mode.md).
+`AccessContext.scope` decides which documents the search may return.
+`AccessScope.whole_tenant(tenant)` reads the whole tenant. A partial scope, with
+`coverage=ScopeCoverage.PARTIAL` and `project_ids` or `source_ids`, reads only those
+projects and sources. A context without a scope reads nothing. The SDK trusts the scope it
+is given, so set it from your application's own authorization. The search does not read
+per-document permission snapshots, so give a caller a scope only when it may read every
+document the scope covers. `AccessContext` no longer takes `corpus_mode`, and passing it
+raises a `ValidationError`. See
+[Read access inside a tenant](../configuration/workspace-mode.md#read-access-inside-a-tenant).
 
 `rerank=True` reorders the passages with the `rerank` model of
 `config/models/models.yaml`: retrieval fetches a larger pool, keeps the first `top_k` in

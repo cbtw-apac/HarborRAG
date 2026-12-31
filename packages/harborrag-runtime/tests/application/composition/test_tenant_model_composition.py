@@ -99,7 +99,7 @@ def test_the_sdk_is_told_about_tenant_catalogs_when_they_are_wired() -> None:
     resources = AppResources(
         settings,
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]  # a fake SDK
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]  # a fake SDK
         ),
         composition=_composition(catalog=_Catalog(), secrets=_Secrets()),
     )
@@ -118,7 +118,7 @@ def test_the_sdk_is_left_alone_when_no_catalogs_are_wired() -> None:
     resources = AppResources(
         settings,
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]  # a fake SDK
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]  # a fake SDK
         ),
         composition=_composition(catalog=_Catalog(), secrets=_Secrets()),
     )

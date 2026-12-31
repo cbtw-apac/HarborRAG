@@ -2,30 +2,57 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Collection
 from dataclasses import replace
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.identity import MemoryIdentity
 from harborrag_core.ports.conversation import ConversationMessage
+from harborrag_core.schemas.ids import DocumentId, TenantId
+from harborrag_core.security.context import AccessScope
 from harborrag_runtime.application.memory.context import recent_memory_context
-from harborrag_runtime.memory.messages import answer_message, question_message
+from harborrag_runtime.memory.messages import AnswerReader, answer_message, question_message
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 
 IDENTITY = MemoryIdentity("ACME", "reader", "alice", "session")
-FINGERPRINT = "a1" * 32
+SCOPE = AccessScope.whole_tenant(TenantId("ACME"))
+FINGERPRINT = SCOPE.fingerprint()
 """The reader's scope fingerprint now; an answer stored under it is replayed."""
 OTHER_FINGERPRINT = "b2" * 32
+REMOVED = DocumentId("document-removed")
+"""The only document the reader cannot read now."""
+
+
+async def _readable(
+    scope: AccessScope, document_ids: Collection[DocumentId]
+) -> frozenset[DocumentId]:
+    """Return every document asked about but ``REMOVED``."""
+    return frozenset(document_ids) - {REMOVED}
+
+
+READER = AnswerReader(SCOPE, _readable)
 
 
 def _answer(
-    content: str, *, partial: bool = False, fingerprint: str | None = FINGERPRINT
+    content: str,
+    *,
+    partial: bool = False,
+    fingerprint: str | None = FINGERPRINT,
+    cited: DocumentId | None = None,
 ) -> ConversationMessage:
-    """Return an assistant answer stored under ``fingerprint``."""
-    return replace(answer_message(content, partial=partial), access_fingerprint=fingerprint)
+    """Return an assistant answer stored under ``fingerprint`` that cites ``cited``."""
+    citations = [] if cited is None else [{"n": 1, "document_id": cited}]
+    return replace(
+        answer_message(content, partial=partial),
+        access_fingerprint=fingerprint,
+        citations_json=json.dumps(citations),
+    )
 
 
 @pytest.mark.asyncio
@@ -39,9 +66,7 @@ async def test_only_latest_three_complete_exchanges_enter_context() -> None:
             (question_message(f"question-{index}"), _answer(f"answer-{index}")),
         )
 
-    context = await recent_memory_context(
-        memory, IDENTITY, "and next?", reader_fingerprint=FINGERPRINT
-    )
+    context = await recent_memory_context(memory, IDENTITY, "and next?", reader=READER)
 
     assert [message.content for message in context.messages] == [
         "question-2",
@@ -69,20 +94,22 @@ async def test_partial_and_unmatched_messages_do_not_displace_completed_exchange
         )
     await memory.append_messages(IDENTITY.conversation(), (question_message("unanswered"),))
 
-    context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
+    context = await recent_memory_context(memory, IDENTITY, "now", reader=READER)
 
     assert context.messages == complete
 
 
 @pytest.mark.asyncio
-async def test_exchanges_answered_under_other_access_are_left_out_whole() -> None:
-    """An answer stored under another fingerprint, or under none, never enters the context.
+async def test_exchanges_whose_answer_is_withheld_are_left_out_whole() -> None:
+    """An answer the reader may not see now never enters the context.
 
-    Its question goes with it, and the exchange stored under the reader's fingerprint stays.
+    It is stored under another fingerprint, or under none, or cites a document the reader
+    cannot read now. Its question goes with it, and the exchange the reader may still see
+    stays.
 
     Mutants killed: the window read without the fingerprint check; a missing fingerprint
-    treated as a match; the question kept alone, which models that need alternating turns
-    refuse on every later turn of the session.
+    treated as a match; the cited documents not looked up; the question kept alone, which
+    models that need alternating turns refuse on every later turn of the session.
     """
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
@@ -92,12 +119,19 @@ async def test_exchanges_answered_under_other_access_are_left_out_whole() -> Non
             question_message("before the change"),
             _answer("old answer", fingerprint=OTHER_FINGERPRINT),
         ),
-        (question_message("after the change"), _answer("current answer")),
+        (
+            question_message("before the removal"),
+            _answer("answer about a removed document", cited=REMOVED),
+        ),
+        (
+            question_message("after the change"),
+            _answer("current answer", cited=DocumentId("document-1")),
+        ),
     )
     for exchange in exchanges:
         await memory.append_messages(IDENTITY.conversation(), exchange)
 
-    context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
+    context = await recent_memory_context(memory, IDENTITY, "now", reader=READER)
 
     assert [message.content for message in context.messages] == [
         "after the change",
@@ -110,9 +144,7 @@ async def test_empty_history_needs_no_memory_model() -> None:
     """A session with no history replays nothing and searches the question as asked."""
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
-    context = await recent_memory_context(
-        memory, IDENTITY, "first question", reader_fingerprint=FINGERPRINT
-    )
+    context = await recent_memory_context(memory, IDENTITY, "first question", reader=READER)
     assert context.messages == ()
     assert context.standalone_query == "first question"
 
@@ -128,7 +160,7 @@ async def test_history_failure_returns_empty_context_without_logging_content(
             raise RuntimeError("private message content")
 
     context = await recent_memory_context(
-        BrokenMemory(), IDENTITY, "secret question", reader_fingerprint=FINGERPRINT
+        BrokenMemory(), IDENTITY, "secret question", reader=READER
     )
     assert context.messages == ()
     assert context.standalone_query == "secret question"
@@ -139,3 +171,29 @@ async def test_history_failure_returns_empty_context_without_logging_content(
     assert (record.__dict__["tenant_id"], record.__dict__["session_id"]) == ("ACME", "session")
     assert "private message content" not in caplog.text
     assert "secret question" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_permission_store_outage_returns_empty_context() -> None:
+    """Answers that cannot be checked against the permission store are not replayed.
+
+    Mutant killed: the outage taken for "nothing is withheld", which replays every answer.
+    """
+
+    async def unavailable(
+        scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        raise HarborAuthorizationUnavailableError
+
+    memory = InMemoryConversationMemory()
+    await memory.create(IDENTITY.conversation())
+    await memory.append_messages(
+        IDENTITY.conversation(),
+        (question_message("question"), _answer("answer", cited=DocumentId("document-1"))),
+    )
+
+    context = await recent_memory_context(
+        memory, IDENTITY, "now", reader=AnswerReader(SCOPE, unavailable)
+    )
+
+    assert context.messages == ()

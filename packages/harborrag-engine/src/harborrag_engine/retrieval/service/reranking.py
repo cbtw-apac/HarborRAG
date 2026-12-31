@@ -18,6 +18,8 @@ from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.models.rerank import HarborRerankDocument, HarborRerankRequest
 from harborrag_core.ports.model_clients import AsyncHarborRerankClientProtocol
 
+from .errors import model_outage_as_unavailable
+
 RERANK_SCORE_KEY = "rerank_score"
 
 
@@ -34,27 +36,28 @@ class PassageReranker:
     async def rerank(self, query: str, results: Sequence[RetrievalResult]) -> list[RetrievalResult]:
         """Return ``results`` most relevant first, each with its rerank score.
 
-        Errors from the rerank client, such as ``HarborRerankTimeoutError``,
-        propagate unchanged, as embedding errors do.
-
         Args:
             query: The question the passages should answer.
             results: Passages to order.
 
         Returns:
             The passages the model ranked, most relevant first.
+
+        Raises:
+            HarborUnavailableError: The rerank model is down, slow or rate limited, so a
+                later try may succeed.
         """
         if not results:
             return []
-        response = await self._client.arerank(
-            request=HarborRerankRequest(
-                query=query,
-                documents=tuple(HarborRerankDocument.text(result.text) for result in results),
-                return_documents=False,
-                cacheable=False,
-                sensitive=True,
-            )
+        request = HarborRerankRequest(
+            query=query,
+            documents=tuple(HarborRerankDocument.text(result.text) for result in results),
+            return_documents=False,
+            cacheable=False,
+            sensitive=True,
         )
+        with model_outage_as_unavailable("rerank"):
+            response = await self._client.arerank(request=request)
         return [
             replace(
                 results[ranked.index],

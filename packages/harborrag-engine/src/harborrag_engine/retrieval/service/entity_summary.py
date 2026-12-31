@@ -18,7 +18,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from harborrag_core.contracts.reader import (
-    ENTITIES_WITHOUT_RELEASED_EVIDENCE,
     ENTITY_INDEX_UNAVAILABLE,
     EntityFindRequest,
     EntityFindResponse,
@@ -313,11 +312,10 @@ class EntitySummarySearch:
     ) -> EntityFindResponse:
         """Rank entity points and return the matches the summary authority releases.
 
-        Hits the authority withholds are counted only on a tenant-shared corpus.
-        Under source ACLs they stay silent, because a count would reveal how many
-        hidden entities match. There the answer is marked truncated only when more
-        than ``limit`` hits were released, so it may omit visible matches ranked
-        further down without saying so.
+        Hits the authority withholds stay silent, because a count would reveal how many
+        hidden entities match. The answer is marked truncated only when more than
+        ``limit`` hits were released, so it may omit visible matches ranked further down
+        without saying so.
 
         Args:
             request: The caller's access, query, facets, source scopes and limit.
@@ -327,8 +325,7 @@ class EntitySummarySearch:
 
         Returns:
             At most ``request.limit`` released matches in rank order, with the
-            truncation flag, reason codes such as a missing entity index and, on a
-            tenant-shared corpus, the number of withheld hits.
+            truncation flag and reason codes such as a missing entity index.
         """
         facet_filter = facet_filter_from_mapping(request.facets, request.source_scope_ids)
         hits = await self._rank(dense_vector, context, facet_filter, limit=request.limit + 1)
@@ -337,31 +334,19 @@ class EntitySummarySearch:
         if not hits:
             unknown = await self._undeclared_facets(request.facets, context)
             return EntityFindResponse(request_id, (), reasons=(UNKNOWN_FACET,) if unknown else ())
-        released, withheld = await self._released(request, hits)
+        released = await self._released(request, hits)
         matches = tuple(
             self._match(item, rank=rank)
             for rank, item in enumerate(released[: request.limit], start=1)
         )
-        tenant_shared = request.access.corpus_mode == "tenant_shared"
-        truncated = (len(hits) if tenant_shared else len(released)) > request.limit
-        if not withheld or not tenant_shared:
-            return EntityFindResponse(request_id, matches, truncated=truncated)
-        return EntityFindResponse(
-            request_id,
-            matches,
-            truncated=truncated,
-            reasons=(ENTITIES_WITHOUT_RELEASED_EVIDENCE,),
-            withheld_count=withheld,
-        )
+        return EntityFindResponse(request_id, matches, truncated=len(released) > request.limit)
 
     async def _released(
         self, request: EntityFindRequest, hits: tuple[EntityHit, ...]
-    ) -> tuple[list[_ReleasedHit], int]:
-        """Return the hits the authority releases, and how many it withheld.
+    ) -> list[_ReleasedHit]:
+        """Return the hits the authority releases, in rank order.
 
         Every ranked hit is checked, so the released count is known past ``limit``.
-        A withheld hit is counted only while fewer than ``limit`` hits were
-        released, because the answer stops at the ``limit``-th match.
         """
         tenant_id = str(request.access.tenant_id)
         keys = tuple(hit.node_key for hit in hits)
@@ -369,15 +354,10 @@ class EntitySummarySearch:
             self.summaries.entity_evidence(tenant_id, keys, access=request.access),
             self.summaries.views(tenant_id, keys, access=request.access),
         )
-        released: list[_ReleasedHit] = []
-        withheld = 0
-        for hit in hits:
-            item = _released_hit(hit, evidence.get(hit.node_key), views.get(hit.node_key))
-            if item is not None:
-                released.append(item)
-            elif len(released) < request.limit:
-                withheld += 1
-        return released, withheld
+        released = (
+            _released_hit(hit, evidence.get(hit.node_key), views.get(hit.node_key)) for hit in hits
+        )
+        return [item for item in released if item is not None]
 
     def _match(self, released: _ReleasedHit, *, rank: int) -> EntityMatch:
         card = released.card

@@ -116,7 +116,7 @@ async def test_error_body_for_a_qdrant_outage_is_dependency_unavailable(error: E
 
 @pytest.mark.asyncio
 async def test_error_body_for_an_object_store_outage_is_dependency_unavailable() -> None:
-    outage = await _s3_outage(EndpointConnectionError(endpoint_url="http://minio.invalid"))
+    outage = await _s3_outage(EndpointConnectionError(endpoint_url="http://rustfs.invalid"))
 
     body = error_body(outage)
 
@@ -150,14 +150,29 @@ async def test_error_body_for_a_graph_outage_is_dependency_unavailable(
         _grpc(grpc.StatusCode.UNAUTHENTICATED),
         _grpc(grpc.StatusCode.PERMISSION_DENIED),
         _http(503),
+        _http(429),
+        _grpc(grpc.StatusCode.RESOURCE_EXHAUSTED),
+        _grpc(grpc.StatusCode.INTERNAL),
+        _grpc(grpc.StatusCode.UNKNOWN),
     ],
-    ids=["http-401", "http-403", "grpc-unauthenticated", "grpc-denied", "http-503"],
+    ids=[
+        "http-401",
+        "http-403",
+        "grpc-unauthenticated",
+        "grpc-denied",
+        "http-503",
+        "http-429",
+        "grpc-exhausted",
+        "grpc-internal",
+        "grpc-unknown",
+    ],
 )
 async def test_qdrant_down_or_refusing_the_key_answers_503_over_http(error: Exception) -> None:
-    """A refused key answers like an outage: ``503`` naming ``qdrant``, with no vendor text.
+    """A refused key or a busy server answers like an outage: ``503`` naming ``qdrant``.
 
-    Mutants killed: a refused key mapped to an error the catalogue does not know, which
-    answers ``500 internal_error``; the vendor's answer copied into the response.
+    Mutants killed: a refused key, a rate limit or a gRPC server error left to an error the
+    catalogue does not know, which answers ``500 internal_error``; the vendor's answer copied
+    into the response.
     """
     app = FastAPI()
     register_error_handlers(app)

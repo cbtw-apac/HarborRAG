@@ -100,6 +100,7 @@ from .source_contracts import (
     StoredSourceItem,
 )
 from .states import (
+    SUBMISSION_STATE_KEY,
     BindingKind,
     CleanupJobState,
     DocumentIngestionOutcome,
@@ -112,6 +113,7 @@ from .states import (
     ReindexJobState,
     SourceAdmissionDecision,
     SourceScanState,
+    SubmissionState,
     is_explicitly_retryable_failure_code,
     is_retryable_failure_code,
 )
@@ -170,6 +172,8 @@ __all__ = [
     "IndexVerificationResult",
     "IngestionTask",
     "IngestionTaskState",
+    "SUBMISSION_STATE_KEY",
+    "SubmissionState",
     "KnowledgeNodeKind",
     "KnowledgeGraphTraversal",
     "ChunkValidationError",

@@ -6,6 +6,7 @@ import json
 
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, SourceSubmission
 from harborrag_core.ingestion.source_query import SourceQuery
+from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.contracts import IngestionRequest
 from harborrag_runtime.execution.gateway import prepare_configured_source_submission
@@ -31,6 +32,8 @@ def build_ingestion_input(
     request: IngestionRequest,
     *,
     connection: ResolvedConnection,
+    chunking_config: ChunkingConfig | None = None,
+    chunking_strategies: tuple[ChunkStrategy, ...] = (),
 ) -> PreparedSourceSubmission:
     """Build the single source input shared by direct and Temporal strategies."""
     return prepare_configured_source_submission(
@@ -61,4 +64,6 @@ def build_ingestion_input(
             document_concurrency=request.document_concurrency,
         ),
         connection=connection,
+        chunking_config=chunking_config,
+        chunking_strategies=chunking_strategies,
     )

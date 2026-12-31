@@ -252,7 +252,7 @@ def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
 
     assert response.status_code == 405
     assert response.headers["allow"] == "GET"
-    assert _error(response)["code"] == "not_found"
+    assert _error(response)["code"] == "method_not_allowed"
 
 
 def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
@@ -263,6 +263,14 @@ def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
     error = _error(response)
     assert error["code"] == "validation_error"
     assert {"field": "message", "issue": "Field required"} in error["details"]
+
+
+def test_a_search_without_a_query_names_the_query(client: TestClient) -> None:
+    """A search request missing its query names the field ``query``, not the whole body."""
+    response = client.post("/v1/search", json={})
+
+    assert response.status_code == 422
+    assert _error(response)["details"] == [{"field": "query", "issue": "Field required"}]
 
 
 def test_a_valid_client_trace_id_is_kept(client: TestClient) -> None:

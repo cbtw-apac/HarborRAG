@@ -7,7 +7,7 @@ every step:
 ```text
 local discovery
   -> Temporal source/batch/document workflows
-  -> immutable MinIO artifacts
+  -> immutable RustFS artifacts
   -> Postgres publication
   -> Qdrant route/evidence projections
   -> FalkorDB structural/link graph
@@ -26,7 +26,7 @@ On a fresh checkout, first create the `env/` files with
 generates `HARBORRAG_SECRETS_ENCRYPTION_KEY` in `env/.env.database` while no database
 volume exists; the worker started below cannot use the control database without it.
 
-1. Start the data services (PostgreSQL, Qdrant, FalkorDB, Redis and MinIO). This also
+1. Start the data services (PostgreSQL, Qdrant, FalkorDB, Redis and RustFS). This also
    creates the `harborrag-data-network` network that the Temporal stack joins:
 
    ```bash

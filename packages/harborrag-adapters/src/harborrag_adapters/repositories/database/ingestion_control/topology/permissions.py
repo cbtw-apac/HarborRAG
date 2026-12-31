@@ -1,4 +1,4 @@
-"""Resolved source-specific ACLs; unknown, expired and mismatched revisions deny."""
+"""Resolved source-specific ACLs, where unknown, expired and mismatched revisions deny."""
 
 from datetime import datetime
 from typing import cast
@@ -28,6 +28,9 @@ from .configuration import lock_indexing_config
 from .policy_schema import PERMISSION_GRANTS, PERMISSION_HISTORY, PERMISSION_SNAPSHOTS
 from .transactions import topology_transaction
 
+PUBLISHED_SCOPE_LIMIT = 10000
+"""Most source scopes one tenant may list as published before the read refuses."""
+
 
 async def _permission_coverage_counts(
     session: AsyncSession,
@@ -46,6 +49,7 @@ async def _permission_coverage_counts(
     expired = and_(known, snapshot.c.resolved_at <= now, snapshot.c.expires_at <= now)
 
     def count_when(predicate: ColumnElement[bool]) -> ColumnElement[int]:
+        # sqlalchemy types func.coalesce as a generic function, not as the integer column it yields
         return cast(ColumnElement[int], func.coalesce(func.sum(case((predicate, 1), else_=0)), 0))
 
     row = (
@@ -90,6 +94,11 @@ async def _permission_coverage_counts(
 async def permission_dependencies(
     session: AsyncSession, tenant_id: str, source_scope_id: str, document_id: str
 ) -> tuple[PermissionDependency, ...]:
+    """Return the permission dependencies a summary of the document may rely on.
+
+    Both the source and the document snapshot must be known, current and allow
+    processing. Otherwise the result is empty.
+    """
     rows = (
         (
             await session.execute(
@@ -125,34 +134,14 @@ async def permission_dependencies(
 
 
 class TopologyPermissionOperations:
-    _client: SQLAlchemyDBClient
-    # False when summarization is disabled: permission imports then leave the
-    # summary tables alone (no tenant lock, no dirty scopes).
-    _summaries_enabled: bool = True
+    """Permission snapshot reads and writes of the topology repository.
 
-    async def published_document_page(
-        self, tenant_id: str, *, access: AccessContext, after: str, limit: int
-    ) -> tuple[str, ...]:
-        if access.corpus_mode != "tenant_shared" or str(access.tenant_id) != tenant_id:
-            raise PermissionError("tenant-wide publication requires a shared reader policy")
-        async with self._client.sessions() as session:
-            rows = (
-                (
-                    await session.execute(
-                        select(DOCUMENTS.c.document_id)
-                        .where(
-                            DOCUMENTS.c.tenant_id == tenant_id,
-                            DOCUMENTS.c.active_document_version_id.is_not(None),
-                            DOCUMENTS.c.document_id > after,
-                        )
-                        .order_by(DOCUMENTS.c.document_id)
-                        .limit(limit)
-                    )
-                )
-                .scalars()
-                .all()
-            )
-        return tuple(str(value) for value in rows)
+    While summarization is off, ``_summaries_enabled`` is False and permission imports leave
+    the summary tables alone. They then take no tenant lock and mark no scope dirty.
+    """
+
+    _client: SQLAlchemyDBClient
+    _summaries_enabled: bool = True
 
     async def _invalidate_summaries(
         self,
@@ -162,7 +151,6 @@ class TopologyPermissionOperations:
         changed_revision: bool,
     ) -> None:
         """Mark the snapshot's summary scope dirty when its permissions moved."""
-
         scope_id = (
             snapshot.resource_id
             if snapshot.resource_kind == "source"
@@ -191,6 +179,12 @@ class TopologyPermissionOperations:
             await invalidate_summary_scope(session, snapshot.tenant_id, scope_id)
 
     async def set_permissions(self, snapshot: ResolvedPermissionSnapshot) -> None:
+        """Store a permission snapshot as current and keep its revision history.
+
+        A snapshot older than the current one, a changed snapshot under the same revision
+        and a retired revision are refused as conflicts. A moved revision or validity marks
+        the summary scope dirty while summarization is on.
+        """
         async with topology_transaction(self._client) as session:
             if self._summaries_enabled:
                 await lock_summary_tenant(session, snapshot.tenant_id)
@@ -289,7 +283,6 @@ class TopologyPermissionOperations:
 
     async def permission_coverage(self, tenant_id: str) -> PermissionCoverageReport:
         """Report ACL coverage for active corpus resources without returning identifiers."""
-
         active_documents = (
             select(DOCUMENTS.c.document_id.label("resource_id"))
             .where(
@@ -336,6 +329,7 @@ class TopologyPermissionOperations:
     async def allowed_document_ids(
         self, tenant_id: str, *, access: AccessContext | None, limit: int = 10000
     ) -> tuple[str, ...]:
+        """Enumerate the documents ``access`` may read, refusing more than the bound."""
         bound = max(1, min(limit, 10000))
         async with self._client.sessions() as session:
             values = (
@@ -359,7 +353,6 @@ class TopologyPermissionOperations:
         self, tenant_id: str, *, access: AccessContext | None, limit: int = 10000
     ) -> tuple[str, ...]:
         """Enumerate readable source scopes for a pre-query graph ACL."""
-
         if access is None:
             return ()
         if str(access.tenant_id) != tenant_id:
@@ -370,25 +363,13 @@ class TopologyPermissionOperations:
             values = (
                 (
                     await session.execute(
-                        (
-                            select(DOCUMENTS.c.source_scope_id)
-                            .where(
-                                DOCUMENTS.c.tenant_id == tenant_id,
-                                DOCUMENTS.c.active_document_version_id.is_not(None),
-                            )
-                            .distinct()
-                            if access.corpus_mode == "tenant_shared"
-                            else select(source.c.resource_id).where(
-                                source.c.tenant_id == tenant_id,
-                                source.c.resource_kind == "source",
-                                readable_snapshot(source, access),
-                            )
+                        select(source.c.resource_id)
+                        .where(
+                            source.c.tenant_id == tenant_id,
+                            source.c.resource_kind == "source",
+                            readable_snapshot(source, access),
                         )
-                        .order_by(
-                            "source_scope_id"
-                            if access.corpus_mode == "tenant_shared"
-                            else source.c.resource_id
-                        )
+                        .order_by(source.c.resource_id)
                         .limit(bound + 1)
                     )
                 )
@@ -399,9 +380,47 @@ class TopologyPermissionOperations:
             raise HarborConflictError("authorized source enumeration exceeds the configured budget")
         return tuple(str(value) for value in values)
 
+    async def published_source_scope_ids(self, tenant_id: str) -> tuple[str, ...]:
+        """Return each source scope of the tenant that holds a published document, in order.
+
+        A system read for shared summary processing, which takes no caller. A scope counts
+        while one of its documents has an active version.
+
+        Args:
+            tenant_id: Tenant whose scopes are listed.
+
+        Returns:
+            The scope IDs, each once, ordered by ID.
+
+        Raises:
+            HarborConflictError: The tenant has more such scopes than
+                ``PUBLISHED_SCOPE_LIMIT``.
+        """
+        async with self._client.sessions() as session:
+            values = (
+                (
+                    await session.execute(
+                        select(DOCUMENTS.c.source_scope_id)
+                        .where(
+                            DOCUMENTS.c.tenant_id == tenant_id,
+                            DOCUMENTS.c.active_document_version_id.is_not(None),
+                        )
+                        .distinct()
+                        .order_by(DOCUMENTS.c.source_scope_id)
+                        .limit(PUBLISHED_SCOPE_LIMIT + 1)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        if len(values) > PUBLISHED_SCOPE_LIMIT:
+            raise HarborConflictError("published source enumeration exceeds the configured budget")
+        return tuple(str(value) for value in values)
+
     async def authorized_document_ids(
         self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext | None
     ) -> set[str]:
+        """Return the documents of ``document_ids`` that ``access`` may read."""
         if not document_ids:
             return set()
         async with self._client.sessions() as session:
@@ -426,7 +445,6 @@ class TopologyPermissionOperations:
         access: AccessContext | None,
     ) -> set[str]:
         """Return source scopes with a current readable source permission snapshot."""
-
         if not source_scope_ids or access is None:
             return set()
         if str(access.tenant_id) != tenant_id:
@@ -436,21 +454,11 @@ class TopologyPermissionOperations:
             rows = (
                 (
                     await session.execute(
-                        (
-                            select(DOCUMENTS.c.source_scope_id)
-                            .where(
-                                DOCUMENTS.c.tenant_id == tenant_id,
-                                DOCUMENTS.c.active_document_version_id.is_not(None),
-                                DOCUMENTS.c.source_scope_id.in_(source_scope_ids),
-                            )
-                            .distinct()
-                            if access.corpus_mode == "tenant_shared"
-                            else select(source.c.resource_id).where(
-                                source.c.tenant_id == tenant_id,
-                                source.c.resource_kind == "source",
-                                source.c.resource_id.in_(source_scope_ids),
-                                readable_snapshot(source, access),
-                            )
+                        select(source.c.resource_id).where(
+                            source.c.tenant_id == tenant_id,
+                            source.c.resource_kind == "source",
+                            source.c.resource_id.in_(source_scope_ids),
+                            readable_snapshot(source, access),
                         )
                     )
                 )

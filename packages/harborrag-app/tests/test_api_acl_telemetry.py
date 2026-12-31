@@ -280,6 +280,28 @@ async def test_each_protected_request_leaves_exactly_one_record(
 
 
 @pytest.mark.asyncio
+async def test_a_request_over_its_rate_limit_is_an_allowed_record(
+    world: CanarySearchWorld, recording: RecordingAccessTelemetry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid key's request refused with 429 leaves one ``allowed`` record, as the others do.
+
+    The limit is charged to a caller whose key check already passed.
+
+    Mutants killed: a refusal for rate recorded as an access refusal, or not at all.
+    """
+    monkeypatch.setenv("HARBORRAG_HTTP_RATE_DEFAULT", "1")
+    async with canary_client(world, admin=canary_admin(world), telemetry=recording) as limited:
+        headers = bearer(world.keys["hr.user"])
+        responses = await asyncio.gather(
+            *(limited.get("/v1/me", headers=headers) for _ in range(5))
+        )
+
+    assert {response.status_code for response in responses} == {200, 429}
+    assert [record.decision for record in recording.records] == [AccessDecision.ALLOWED] * 5
+    assert {record.key_id for record in recording.records} == {world.store.key_id("hr.user")}
+
+
+@pytest.mark.asyncio
 async def test_missing_key_is_one_unauthenticated_record_without_a_key_id(
     client: AsyncClient, recording: RecordingAccessTelemetry
 ) -> None:

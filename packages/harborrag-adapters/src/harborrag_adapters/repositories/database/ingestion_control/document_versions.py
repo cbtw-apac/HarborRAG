@@ -23,6 +23,7 @@ from harborrag_core.contracts import (
     HarborValidationError,
 )
 from harborrag_core.contracts.errors import MappingGap, SourceMappingError
+from harborrag_core.domain.document_ref import DocumentIdentity
 from harborrag_core.ingestion import (
     ActiveDocumentVersion,
     ActiveSourceDocument,
@@ -346,6 +347,15 @@ class DocumentVersionRepository:
     async def document_labels(self, document_ids: Sequence[str]) -> dict[str, SourceLabels]:
         """Return the labels stored on each labelled document, in one statement."""
         return await self._reader.document_labels(document_ids)
+
+    async def document_identities(
+        self,
+        tenant_id: str,
+        document_ids: Sequence[str],
+        parent_source_keys: Sequence[str] = (),
+    ) -> dict[str, DocumentIdentity]:
+        """Return the identity of each document of the tenant, in one statement."""
+        return await self._reader.document_identities(tenant_id, document_ids, parent_source_keys)
 
     async def get_version(
         self,

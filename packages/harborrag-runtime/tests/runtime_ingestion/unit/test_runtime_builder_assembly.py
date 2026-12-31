@@ -76,8 +76,10 @@ def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         model_telemetry_flags=[],
         config_paths=[],
     )
-    catalog = SimpleNamespace(build_harbor_parser=lambda: infra.parser)
-    monkeypatch.setattr(runtime_builder, "load_parser_catalog", lambda _path: catalog)
+    monkeypatch.setattr(
+        "harborrag_runtime.config.parsers.ParserCatalog.build_harbor_parser",
+        lambda self: infra.parser,
+    )
     monkeypatch.setattr(runtime_builder, "build_ingestion_control", lambda _s: infra.control)
     monkeypatch.setattr(runtime_builder, "build_object_store", lambda _s: infra.object_store)
     monkeypatch.setattr(runtime_builder, "build_vector_repository", lambda _s: infra.vectors)
@@ -276,8 +278,8 @@ def test_resource_hints_follow_the_configured_transport_and_provider() -> None:
     # Already on HTTP: telling the operator to switch to HTTP would be wrong.
     assert "PREFER_GRPC" not in http["vector"]
     assert "HARBORRAG_QDRANT_URL" in http["vector"]
-    assert "HARBORRAG_OBJECT_STORE_" in s3["object_store"] and "MinIO" in s3["object_store"]
-    assert "MinIO" not in filesystem["object_store"]
+    assert "HARBORRAG_OBJECT_STORE_" in s3["object_store"] and "RustFS" in s3["object_store"]
+    assert "RustFS" not in filesystem["object_store"]
     assert "HARBORRAG_OBJECT_STORE_ROOT" in filesystem["object_store"]
     assert set(grpc) == {"control", "object_store", "vector", "graph"}
 

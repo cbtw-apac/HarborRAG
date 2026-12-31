@@ -88,7 +88,7 @@ class DecisionRecord:
         caller_kind: Whether the key acts for a person or a service group.
         caller_id: The user, or the service group, the key acts for.
         tenant_id: The tenant an access check let the request reach, else ``None``.
-        project_id: The one project the request named, else ``None``.
+        project_id: The one project an access check let the request narrow to, else ``None``.
         grants_count: Number of grants the caller holds.
         candidates_before_count: Search candidates given to the final check.
         candidates_after_count: Search candidates the final check kept.
@@ -392,7 +392,8 @@ def note_refusal(error: BaseException) -> None:
 def note_check_refusal(error: BaseException) -> None:
     """Note the refusal of an access check itself, a later and narrower one included.
 
-    Does nothing outside a scope, and never raises.
+    A check that ends in any other error decided nothing, so it is noted as unavailable and
+    never as allowed. Does nothing outside a scope, and never raises.
 
     Args:
         error: The error the access check raised.
@@ -401,7 +402,7 @@ def note_check_refusal(error: BaseException) -> None:
     if notes is None:
         return
     with _failures_logged(_Recording.REFUSAL):
-        _refuse(notes, access_outcome(error))
+        _refuse(notes, access_outcome(error) or AccessOutcome.UNAVAILABLE)
 
 
 def note_check_cancelled() -> None:

@@ -20,6 +20,14 @@ ConnectionStatus = Literal["active", "needs_reauth", "error", "deleting", "delet
 ConnectionPutOutcome = Literal["created", "overwritten"]
 
 ATTENTION_STATUSES: frozenset[str] = frozenset({"needs_reauth", "error"})
+REMOVED_STATUSES: frozenset[str] = frozenset({"deleting", "deleted"})
+"""A connection that nothing ingests any more: its removal runs, or left only its row."""
+KEPT_SOURCE_TYPE_REFUSAL = (
+    "source_type cannot change: a connection deleted without purge=true still holds this "
+    "connection_id; pick another connection_id, or create the connection again with its old "
+    "source_type and then delete it with purge=true"
+)
+"""The answer to a write that would bring a ``deleted`` connection back as another type."""
 CONNECTION_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 CONNECTION_ID_MAX_LENGTH = 63
 SYSTEM_ACTOR = "system"

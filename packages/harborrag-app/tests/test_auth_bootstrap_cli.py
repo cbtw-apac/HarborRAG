@@ -122,13 +122,17 @@ def _audit_actions(database: Path) -> list[tuple[str, str]]:
 def test_malformed_tenant_is_refused_before_any_file_or_row(
     database: Path, tmp_path: Path, tenant: str
 ) -> None:
-    """The padded tenant the review probed no longer bootstraps a second admin.
+    """A malformed tenant bootstraps no second admin beside the real tenant's.
 
-    The real tenant is bootstrapped first, so a padded one would be a second admin that MCP
-    reads as ``CANARY-TENANT-A``. Mutants killed: the command's early tenant check removed, so
-    the secret file's directory is created for a refused request; and that check removed
-    together with the engine's, so the padded run exits 0 (``*`` then fails only on the
-    database check, as an unattributed reference error).
+    The real tenant is bootstrapped first, so a padded one would be a second admin whose
+    tenant prints as ``CANARY-TENANT-A``. A padded, ``*`` or over-long tenant is refused by the
+    CLI's own tenant check, before the command runs. A blank one reaches the command,
+    because the CLI counts an empty ``--tenant`` as unset and checks the tenant it falls
+    back to.
+
+    Mutants killed, by the blank case: the command's early tenant check removed, so the
+    secret file's directory is created for a refused request; and that check removed
+    together with the engine's, so the run exits 0.
     """
     assert _bootstrap(tmp_path / "first.key", "-o", "json").exit_code == 0
     before = _row_counts(database)
@@ -558,19 +562,16 @@ def test_partial_file_is_removed_after_a_write_failure(
     """Mutant killed: a half-written secret file stays and blocks the retry."""
 
     class _Full:
-        def __init__(self, descriptor: int) -> None:
-            self.descriptor = descriptor
-
         def __enter__(self) -> _Full:
             return self
 
         def __exit__(self, *exc: object) -> None:
-            os.close(self.descriptor)
+            """Leave the descriptor open, as a file made with ``closefd=False`` does."""
 
         def write(self, text: str) -> None:
             raise OSError(errno.ENOSPC, "no space")
 
-    monkeypatch.setattr(os, "fdopen", lambda descriptor, *a, **k: _Full(descriptor))
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: _Full())
     output = tmp_path / "admin.key"
 
     with pytest.raises(OSError, match="no space"):

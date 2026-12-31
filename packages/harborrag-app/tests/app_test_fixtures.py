@@ -15,6 +15,7 @@ from harborrag_runtime.application import AppResponse, BaseAppService
 from harborrag_runtime.application.chat import ChatClientMixin
 from harborrag_runtime.application.memory import MemoryAdminClientMixin
 from harborrag_runtime.application.search import SearchClientMixin
+from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.administration import MemoryAdministrationService
 from harborrag_runtime.memory.directory import ConversationDirectoryService
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
@@ -89,6 +90,11 @@ class MockAppService(
     def use_runtime(self, runtime: FakeRuntime) -> None:
         """Answer chat and search through ``runtime``, such as the canary search world's."""
         self.chat_runtime = runtime
+
+    @property
+    def runtime_settings(self) -> RuntimeSettings:
+        """The settings of the test's environment, as composition would read them."""
+        return RuntimeSettings()
 
     def health(self) -> AppResponse:
         """Report a ready development runtime."""

@@ -49,7 +49,7 @@ async def connect_retrieval_service(
     *,
     access: AccessService | None = None,
 ) -> RuntimeRetrievalService:
-    """Connect Postgres, MinIO, Qdrant, and FalkorDB as one owned resource set.
+    """Connect Postgres, the object store, Qdrant, and FalkorDB as one owned resource set.
 
     Summary views are joined onto nodes only when summarization is enabled. A
     metrics port that cannot be bound leaves the service without its exporter.
@@ -88,10 +88,6 @@ async def connect_retrieval_service(
     )
     rerank_client = _rerank_client(settings)
     control = build_ingestion_control(settings)
-    if settings.summary_processing_allowed:
-        control.summaries.allow_shared_processing(
-            settings.tenant_id, settings.summary_processing_revision
-        )
     object_store = build_object_store(settings)
     vector_repository = build_vector_repository(settings)
     graph_repository = build_knowledge_graph(settings)

@@ -11,12 +11,21 @@ SHELL_VARIABLES = (
     "HARBORRAG_LOCAL_SOURCE_ROOT",
     "HARBORRAG_TENANT_ID",
     "HARBORRAG_INGESTION_TENANT_ID",
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
 )
+"""Variables a developer's shell may export that change how runtime settings load.
+
+The last two belong to the shared-tenant access removed in 2.1.0, and refuse the start.
+"""
 
 
 @pytest.fixture(autouse=True)
 def _isolated_from_shell(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drop the variables a developer's shell may export; a test that needs one sets it."""
+    """Drop the variables a developer's shell may export.
+
+    A test that needs one of them sets it.
+    """
     for name in SHELL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
 

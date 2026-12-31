@@ -494,7 +494,7 @@ class InMemoryConversationMemory:
     ) -> None:
         """Append one completed turn as a user and assistant message pair.
 
-        The answer keeps the turn's access fingerprint.
+        The answer keeps the turn's access fingerprint and citations.
         """
         now = utc_now()
         await self.append_messages(
@@ -506,6 +506,7 @@ class InMemoryConversationMemory:
                     "assistant",
                     turn.assistant_content,
                     now,
+                    citations_json=turn.citations_json,
                     access_fingerprint=turn.access_fingerprint,
                 ),
             ),

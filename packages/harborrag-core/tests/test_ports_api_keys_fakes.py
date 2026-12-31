@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from harborrag_core.invariants import HarborInvariantError
-from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader, ApiKeyRecord
+from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyRecord
 from harborrag_core.ports.known_tenants import KnownTenants
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
@@ -61,11 +61,10 @@ def tenants() -> FakeKnownTenants:
 
 
 def test_the_fakes_implement_their_ports(store: FakeApiKeyStore, tenants: FakeKnownTenants) -> None:
-    reader: ApiKeyReader = store
     manager: ApiKeyManager = store
     known: KnownTenants = tenants
 
-    assert reader is manager is store
+    assert manager is store
     assert known is tenants
 
 

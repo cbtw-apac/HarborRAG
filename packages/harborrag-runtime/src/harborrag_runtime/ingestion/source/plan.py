@@ -334,10 +334,11 @@ class SourcePlanRepository:
 
     @staticmethod
     def _dump(item: PlannedDocumentRelease) -> dict[str, object]:
-        """Serialize one plan entry.
+        """Return the stored form of one planned release.
 
-        An entry without labels has no ``labels`` key, so it is written exactly as a
-        plan stored before labels existed.
+        A worker from before a field refuses a plan that names it. An admission field
+        without a value is therefore left out, and an entry without labels has no
+        ``labels`` key.
         """
         request = item.request
         source = request.source
@@ -358,7 +359,7 @@ class SourcePlanRepository:
                     "checksum": source.checksum,
                 },
                 "source_identity": request.source_identity.model_dump(mode="json"),
-                "admission": request.admission.model_dump(mode="json"),
+                "admission": request.admission.model_dump(mode="json", exclude_none=True),
                 "processing": request.processing.model_dump(mode="json"),
                 "configuration_fingerprint": request.configuration_fingerprint,
                 "discovery_decision": (

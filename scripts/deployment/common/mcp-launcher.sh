@@ -233,7 +233,9 @@ mcp_launcher_main() {
             "${service_compose[@]}" config --quiet >&2
             if [[ " $* " == *" --check "* ]]; then
                 # The handshake connects no backend, so it runs without any network,
-                # and without the data network the Compose service joins.
+                # and without the data network the Compose service joins. It gets no
+                # env file either: docker run passes quotes and inline comments raw,
+                # where Compose strips them. The --http preflight reads the env files.
                 mcp_build_images "${rebuild_image}"
                 exec docker run --rm --network none \
                     --volume "${ROOT_DIR}/config:/app/config:ro" \

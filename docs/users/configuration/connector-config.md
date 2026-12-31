@@ -1,9 +1,9 @@
 # Connector Configuration
 
 `config/sources/connectors.yaml` declares the data sources HarborRAG imports as
-connections when the API starts for the first time. After that, the service ignores
-the file: manage connections through the API or the `harborrag connections` commands,
-as [Connections](../connections.md) describes. `harborrag doctor` and the Python
+connections when the API starts for the first time. On later starts, the development
+Compose API rereads the file to [refresh environment-backed settings](../connections.md#refresh-imported-connections).
+Use the API or `harborrag connections` for other changes. `harborrag doctor` and the Python
 loader ([Load and build](#load-and-build)) still read the file.
 
 This page covers the file's format and each provider's options. The shipped
@@ -22,11 +22,11 @@ database, with runs and settings. A failed import is recorded and never retried.
 
 | Entry | At import |
 | --- | --- |
-| Entry key, such as `jira-main` | Becomes a connection in project `default` of the tenant `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). The key is the `source_key`, and the `connection_id` when it is a valid id (otherwise a slug of the key). `jira-main` becomes `default/jira-main`, the ref `harborrag ingestions start` takes. |
+| Entry key, such as `jira-main` | Becomes a connection in project `default` of the tenant `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). The key is the `source_key`, and the `connection_id` when it is a valid id (otherwise a slug of the key). The import also accepts a `project_id` that names another project, but `harborrag doctor` reports such an entry as invalid in this release. `jira-main` becomes `default/jira-main`, the ref `harborrag ingestions start` takes. |
 | `enabled: false` | Skipped. |
-| `environment:` values | Read once and stored with the connection. |
-| `secrets:` values | Stored as references to their variable. The process running the ingestion reads the variable at the start of every run, so a new token takes effect without another import. |
-| An unset variable | The entry is still imported, with status `error`. Fix it with `harborrag connections update` or the API; see [Connection status](../connections.md#connection-status). |
+| `environment:` values | Read and stored with the connection. Startup refresh can update them later. |
+| `secrets:` values | Secret fields such as tokens are stored as references and resolved by the worker at run time. Non-secret fields such as account emails are stored as values and can refresh at startup. |
+| An unset variable | The entry is still imported, with status `error`. A secret field is the exception: it imports as `active`, and the first run fails with `env_secret_unavailable`. Fix it with `harborrag connections update` or the API; see [Connection status](../connections.md#connection-status). |
 
 ## Supported providers
 
@@ -65,11 +65,12 @@ connectors:
 | `environment` | Option name to environment variable, for values that are not secret, such as URLs and keys |
 | `secrets` | `<option>_env: VARIABLE` references for credentials, such as `token_env`. Never put credentials in `settings`. |
 
-Unknown providers, options, aliases, versions and malformed mappings fail when the
-file loads. Provider-specific values, such as a URL that is not `https://`, are
-checked when the connector is built. Callbacks and custom parser objects
-(`custom_parsers`, attachment callbacks, file callbacks) cannot be written in YAML;
-pass them as code overrides ([Load and build](#load-and-build)).
+An unknown `version` fails when the file loads. An entry with an unknown provider or
+option, or a malformed mapping, is logged and skipped while the others load;
+`harborrag doctor` reports it. Provider-specific values, such as a URL that is not
+`https://`, are checked when the connector is built. Callbacks and custom parser objects
+(`custom_parsers`, attachment callbacks, file callbacks) cannot be written in YAML; pass
+them as code overrides ([Load and build](#load-and-build)).
 
 ## Local files
 
@@ -93,7 +94,7 @@ connectors:
 
 | Option | Meaning |
 | --- | --- |
-| `source_path` | File or folder to read. A relative path written in the YAML resolves against the YAML file's folder; one read from an environment variable or a code override resolves against the process's working directory. |
+| `source_path` | File or folder to read. A relative path written in the YAML or passed as a code override resolves against the YAML file's folder; one read from an environment variable resolves against the process's working directory. |
 | `allowed_extensions` | Allowlist of file types |
 | `excluded_extensions`, `exclude_paths`, `exclude_globs` | Remove candidates from the allowlist |
 | `include_hidden`, `follow_symlinks` | Read hidden files; follow symbolic links |
@@ -208,7 +209,8 @@ connectors:
 | Option | Meaning |
 | --- | --- |
 | `site_url` | Site to read |
-| `auth_mode` | `client_credentials` (app secret), `device_code` ([Delegated sign-in](#delegated-sign-in)) or `access_token`. When left out: `access_token` if a token is set, else `client_credentials`. Delegated access is never inferred. |
+| `site_id` | Graph site ID, instead of `site_url`. When both are set, they must name the same site, or the connection fails to connect. |
+| `auth_mode` | `client_credentials` (app secret), `device_code` ([Delegated sign-in](#delegated-sign-in)) or `access_token`. When left out: `access_token` if a token is set, else `client_credentials`. The import from `connectors.yaml` differs: without a token or `client_secret`, an entry with `tenant_id` and `client_id` becomes a `device_code` connection. |
 | `tenant_id`, `client_id` | Microsoft Entra tenant and app. Not secret, so `environment:` (`tenant_id: MICROSOFT_TENANT_ID`) works as well as `secrets:`. |
 | `client_secret` | App secret for `client_credentials`; `device_code` uses none |
 | `graph_api_url` | Default `https://graph.microsoft.com/v1.0`; differs only for national clouds |
@@ -257,7 +259,10 @@ that user can read. Microsoft describes the flow in
    `--token-cache-path`.
 4. Step 2 serves only `harborrag ingestions start --inline`. The Temporal worker
    (`harborrag ingestions start`) cannot read your home folder, so sign it in with
-   `scripts/deployment/dev.sh sharepoint-login` (`--device gpu` for the GPU worker).
+   `scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant>` (`--device gpu`
+   for the GPU worker). Without `--tenant`, the sign-in is stored for the worker's
+   `HARBORRAG_TENANT_ID` (`DEFAULT`), so sign in once for each tenant that has a
+   device-code connection.
    The token is kept in the `harborrag-sharepoint-tokens` Docker volume, read and
    rotated by every worker replica. If the worker image predates this command, run
    `dev.sh worker --build` first.
@@ -349,7 +354,7 @@ local_docs = catalog.build(
 )
 ```
 
-`catalog.build(name)` builds an entry even if disabled; `catalog.build_enabled()`
+`catalog.build(name)` refuses a disabled entry; `catalog.build_enabled()`
 builds only enabled entries, keyed by name, and needs no secrets for disabled ones.
 Every variable an entry references must be set and non-empty when it is built. A
 connector reads its configuration when built, so build a new one after changing

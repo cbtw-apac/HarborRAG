@@ -426,7 +426,7 @@ async def test_purge_locks_the_tenant_then_documents_then_versions_before_deleti
         "lock summary_tenants",
         "lock documents",
         "lock document_versions",
-        *["delete"] * 8,
+        *["delete"] * 9,
     ]
     bound = {"tenant_id_1": "DEFAULT", "connection_id_1": "wiki"}
     row_locks = {name: _postgres_text(lock) for name, lock in named if name in _ROW_LOCKS}

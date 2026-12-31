@@ -112,9 +112,8 @@ class FakeKnowledgeGraphRepository:
         """Return the node's direct neighbours, in either direction.
 
         One undirected hop is all a fake needs to show that an edgeless node reaches
-        nothing, which the retraction contract depends on. A missing or tenant-shared
-        scope is refused, as FalkorDB refuses it. An accepted scope does not filter the
-        neighbours.
+        nothing, which the retraction contract depends on. A missing scope is refused,
+        as FalkorDB refuses it. An accepted scope does not filter the neighbours.
         """
         require_graph_access(access_scope)
         del max_depth, direction, context

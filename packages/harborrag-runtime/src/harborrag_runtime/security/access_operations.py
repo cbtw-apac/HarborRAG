@@ -143,7 +143,8 @@ async def reset_canary(
         tenants: Tenants to reset, or ``None`` for every corpus tenant.
 
     Returns:
-        The reset's result, with any error closing the stores raised afterwards.
+        The reset's result, and in ``unclosed`` the type name of each error that closing
+        the stores met. No close error is raised.
 
     Raises:
         CanaryResetRefusedError: The environment is not dev, a tenant is not a corpus test

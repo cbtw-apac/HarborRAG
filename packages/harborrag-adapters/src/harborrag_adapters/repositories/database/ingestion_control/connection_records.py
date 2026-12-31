@@ -10,7 +10,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, Result, Select, and_, delete, exists, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    CompoundSelect,
+    Result,
+    Select,
+    and_,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +44,7 @@ from .schema import (
     SOURCE_SCOPES,
 )
 from .summary_intent import lock_summary_tenant
-from .summary_schema import SUMMARY_BINDINGS, SUMMARY_SCOPES
+from .summary_schema import SUMMARY_BINDINGS, SUMMARY_CACHE, SUMMARY_SCOPES
 from .tasks import _task_from_row
 
 _ACTIVE_TASK_STATES = (
@@ -279,6 +290,11 @@ class ConnectionRecordRepository:
         failure records and the scopes' summary state have no foreign key to them, so they
         are deleted here, in the same transaction.
 
+        A cached summary goes too, unless another scope's binding names it. Only the bindings
+        tell whose summary it is, so the purge cannot find one of an earlier document
+        version, or a partial one of content that needed more than one model call. Those
+        stay in the cache.
+
         Before any delete it takes the tenant's summary lock, then locks the connection's
         documents, then their versions, each in key order. Publish, retire, version
         restore and summary processing take the locks they share with the purge in that
@@ -331,6 +347,12 @@ class ConnectionRecordRepository:
             await session.execute(
                 delete(DOCUMENT_FAILURES).where(
                     DOCUMENT_FAILURES.c.document_id.in_(documents.scalar_subquery())
+                )
+            )
+            await session.execute(
+                delete(SUMMARY_CACHE).where(
+                    SUMMARY_CACHE.c.tenant_id == tenant_id,
+                    SUMMARY_CACHE.c.artifact_hash.in_(_own_summary_hashes(tenant_id, scopes)),
                 )
             )
             for summaries in (SUMMARY_BINDINGS, SUMMARY_SCOPES):
@@ -389,6 +411,31 @@ def _connection_documents(tenant_id: str, connection_id: str) -> Select[tuple[st
     return select(DOCUMENTS.c.document_id).where(
         DOCUMENTS.c.tenant_id == tenant_id,
         DOCUMENTS.c.connection_id == connection_id,
+    )
+
+
+def _own_summary_hashes(tenant_id: str, scopes: Select[tuple[str]]) -> CompoundSelect[tuple[str]]:
+    """Select the hashes of the cached summaries that no binding outside ``scopes`` names.
+
+    The hash stands for the text. The same summary is cached under the key its binding
+    names and under the key of the model call that wrote it, so a key alone would leave
+    the text behind.
+
+    Args:
+        tenant_id: Tenant of the bindings and the cache.
+        scopes: The source scopes of one connection.
+
+    Returns:
+        A select of ``artifact_hash``.
+    """
+    bindings, cache = SUMMARY_BINDINGS.c, SUMMARY_CACHE.alias("named_summaries").c
+    named = select(bindings.binding["generation_key"].as_string()).where(
+        bindings.tenant_id == tenant_id
+    )
+    hashes = select(cache.artifact_hash).where(cache.tenant_id == tenant_id)
+    own = bindings.source_scope_id.in_(scopes)
+    return hashes.where(cache.generation_key.in_(named.where(own))).except_(
+        hashes.where(cache.generation_key.in_(named.where(~own)))
     )
 
 

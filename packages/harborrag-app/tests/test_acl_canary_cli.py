@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from unittest.mock import Mock
 
 import pytest
 from canary_stack import Stack, deny_creation, hermetic_cli
@@ -194,14 +195,15 @@ def _refusing_mkstemp(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
 
 
 def _checkout(root: Path, api_env: str | None = None) -> Path:
-    """Make ``root`` a repo checkout with a ``docs`` folder and an optional env file."""
+    """Make ``root`` a repo checkout that mounts ``docs``, with an optional API env file."""
     (root / "config" / "sources").mkdir(parents=True)
     (root / "config" / "sources" / "connectors.yaml").write_text(
         "version: 1\nconnectors: {}\n", encoding="utf-8"
     )
     (root / "docs").mkdir(exist_ok=True)
+    (root / "env").mkdir(exist_ok=True)
+    (root / "env" / ".env.connector").write_text("LOCAL_SOURCE_PATH=./docs\n", encoding="utf-8")
     if api_env is not None:
-        (root / "env").mkdir()
         (root / "env" / ".env.api").write_text(api_env, encoding="utf-8")
     return root
 
@@ -375,8 +377,9 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
 ) -> None:
     """Outside dev the command exits 2, naming the reason, before the stores open.
 
-    Mutant killed: the guard waits for the reset, after the application service has been
-    built and its migrations run against a staging or production database.
+    Not even the keys folder is made. Mutants killed: the guard waits for the reset, after
+    the application service has been built and its migrations run against a staging or
+    production database; and the keys folder prepared before the guard.
     """
     monkeypatch.setenv("HARBORRAG_ENV", "staging")
     monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/never")
@@ -387,45 +390,74 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
     assert code == 2
     assert "not_dev" in _error_message(err)
     assert (reset.calls, served.opened) == ([], 0)
-    assert not _keys_file(cli_project).exists()
+    assert not (cli_project / ".harborrag").exists()
 
 
-def test_canary_reset_needs_the_worker_source_root(
-    reset: _Reset,
+@pytest.mark.parametrize(
+    ("exported", "expected"),
+    [(None, "/data/sources"), ("", "/data/sources"), ("/srv/sources", "/srv/sources")],
+    ids=["unset", "empty", "another-root"],
+)
+@pytest.mark.usefixtures("reset", "served")
+def test_canary_reset_needs_no_worker_source_root(
+    exported: str | None,
+    expected: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reset uses the path the Compose files mount, unless a root is exported.
+
+    Mutants killed: the variable required again; an exported root ignored.
+    """
+    if exported is not None:
+        monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
+    sink = Mock(wraps=OperationsSourceSink)
+    monkeypatch.setattr(acl, "OperationsSourceSink", sink)
+
+    code, _, _ = _run(capsys, "--yes")
+
+    assert code == 0
+    assert sink.call_args.kwargs["worker_root"] == PurePosixPath(expected)
+
+
+@pytest.mark.parametrize("exported", ["  ", " /data/sources"], ids=["spaces", "leading-space"])
+def test_canary_reset_refuses_a_source_root_that_is_not_absolute(
+    exported: str,
     served: _Served,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the workers' source root the command exits 2 naming the variable.
-
-    Mutant killed: ``/data/sources`` assumed when the variable is unset.
-    """
-    monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT")
+    """Spaces count, as in the check of a saved connection, so nothing is opened first."""
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", exported)
 
     code, _, err = _run(capsys, "--yes")
 
-    assert code == 2
+    assert (code, served.opened) == (2, 0)
     assert "HARBORRAG_LOCAL_SOURCE_ROOT" in err
-    assert (reset.calls, served.opened) == ([], 0)
 
 
+@pytest.mark.parametrize(
+    ("folder", "told"),
+    [("./missing", "missing is not a folder"), ("", "not set in env/.env.connector")],
+    ids=["missing", "blank"],
+)
 def test_canary_reset_needs_the_mounted_source_folder(
-    reset: _Reset, served: _Served, cli_project: Path, capsys: pytest.CaptureFixture[str]
+    served: _Served, cli_project: Path, capsys: pytest.CaptureFixture[str], folder: str, told: str
 ) -> None:
-    """A missing source folder exits 2 naming ``LOCAL_SOURCE_PATH`` and the path.
+    """Without a folder that ``dev.sh`` mounts, the reset exits 2 and says what to set.
 
-    Mutant killed: the folder not checked, so the reset writes where no worker reads.
+    Mutants killed: the folder not checked, so the reset writes where no worker reads; a
+    blank value read as ``docs``, which ``dev.sh`` does not mount.
     """
-    (cli_project / "env").mkdir()
     (cli_project / "env" / ".env.connector").write_text(
-        "LOCAL_SOURCE_PATH=./missing\n", encoding="utf-8"
+        f"LOCAL_SOURCE_PATH={folder}\n", encoding="utf-8"
     )
 
     code, _, err = _run(capsys, "--yes")
 
     assert code == 2
-    assert "LOCAL_SOURCE_PATH" in err and "missing" in err
-    assert (reset.calls, served.opened) == ([], 0)
+    assert "LOCAL_SOURCE_PATH" in err and told in " ".join(err.split())
+    assert served.opened == 0
 
 
 @pytest.mark.parametrize("problem", ["directory", "world-writable"])
@@ -557,6 +589,9 @@ def test_close_error_after_a_reset_writes_the_keys_then_says_they_are_live(
             "1 keys this canary reset issued could not be revoked",
             id="one-key-left",
         ),
+        pytest.param(
+            ["routing diagnostics: none"], "every key it issued is revoked", id="unrelated-note"
+        ),
     ],
 )
 def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
@@ -569,8 +604,9 @@ def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
     """A failed reset whose stores also failed to close keeps its own error and advice.
 
     The close note is added after what the message says about the revoked keys, and is
-    never read as a count of keys left. Mutant killed: every note read as the engine's
-    note on unrevoked keys, so a close note replaces "every key it issued is revoked".
+    never read as a count of keys left. Nor is a note another layer put on the error.
+    Mutant killed: every note read as the engine's note on unrevoked keys, so another one
+    replaces "every key it issued is revoked".
     """
     failure = HarborUnavailableError(_FAILED_SOURCE)
     for note in [*notes, "closing the access stores also failed (OSError)"]:
@@ -840,13 +876,17 @@ def test_mismatched_store_refused_before_opening(
     monkeypatch: pytest.MonkeyPatch,
     store: tuple[str, str],
 ) -> None:
-    """Operations, access reads and admin writes must reach the same database."""
+    """Operations, access reads and admin writes must reach the same database.
+
+    Mutant killed: the keys folder prepared before the databases are compared.
+    """
     variable, target = store
     monkeypatch.setenv(variable, f"postgresql+asyncpg://u:private@127.0.0.1:1/{target}")
     code, _, err = _run(capsys, "--yes", "-o", "json")
     assert code == 1
     assert variable in err and "private" not in err
     assert (reset.calls, served.opened) == ([], 0)
+    assert not Path(".harborrag").exists()
 
 
 def test_separate_logins_for_one_database_are_accepted(

@@ -20,8 +20,6 @@ from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.pagination import MAX_LIMIT, PageDependency
 from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.access_admin import (
-    ID_PATTERN,
-    MAX_ID_CHARACTERS,
     ExplainOut,
     GrantCreatedOut,
     GrantCreateRequest,
@@ -39,6 +37,7 @@ from harborrag_app.operations.schemas.access_admin import (
     UserCreateRequest,
     UserPage,
 )
+from harborrag_app.operations.schemas.common import StorableId
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.schemas.ids import (
     ApiKeyId,
@@ -53,16 +52,11 @@ from harborrag_core.schemas.ids import (
 from harborrag_core.security.grants import Caller, CallerKind, ResourceRef
 from harborrag_engine.security.access_admin_service import ADMIN_API_REVOCATION_REASON
 
-IdPath = Annotated[str, Path(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)]
-IdQuery = Annotated[str, Query(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)]
+IdPath = Annotated[StorableId, Path()]
+IdQuery = Annotated[StorableId, Query()]
 GroupFilterQuery = Annotated[
-    str | None,
-    Query(
-        min_length=1,
-        max_length=MAX_ID_CHARACTERS,
-        pattern=ID_PATTERN,
-        description="Only this group's grants; a group outside the tenant is not found",
-    ),
+    StorableId | None,
+    Query(description="Only this group's grants; a group outside the tenant is not found"),
 ]
 _ONE_OWNER = "give exactly one of user_id and group_id"
 
@@ -180,6 +174,9 @@ def _own_tenant_only(authorized: AuthorizedDependency) -> None:
 
     The key check lets an admin of every tenant act in any tenant it names, but the
     service changes only the key's own one. Unrefused, the change would land there.
+
+    Args:
+        authorized: The key's verified access and the tenant the request acts in.
 
     Raises:
         HarborValidationError: ``X-Tenant-Id`` or ``tenant_id`` names another tenant.

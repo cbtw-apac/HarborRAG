@@ -35,7 +35,9 @@ LABELS = SourceLabels(
 )
 
 
-def _planned(labels: SourceLabels | None = None) -> PlannedDocumentRelease:
+def _planned(
+    admission: AdmissionSnapshot | None = None, *, labels: SourceLabels | None = None
+) -> PlannedDocumentRelease:
     """Return the plan entry of ``guide.md``, carrying ``labels`` when given."""
     return PlannedDocumentRelease(
         document_id="document-1",
@@ -55,7 +57,7 @@ def _planned(labels: SourceLabels | None = None) -> PlannedDocumentRelease:
                 source_item_id="guide.md",
                 source_scope_id="docs",
             ),
-            admission=AdmissionSnapshot(source_version="1"),
+            admission=admission or AdmissionSnapshot(source_version="1"),
             processing=ProcessingProfile(
                 parser_profile="parser-v1",
                 normalizer_version="canonical-v1",
@@ -244,7 +246,7 @@ async def test_plan_entry_round_trips_labels() -> None:
             ImmutableArtifactWriter(store), ImmutableArtifactReader(store)
         )
         reference = await repository.put_pages_and_index(
-            task_id="task-6", scan_id="scan-6", planned=(_planned(LABELS),), context=context
+            task_id="task-6", scan_id="scan-6", planned=(_planned(labels=LABELS),), context=context
         )
         pages = [
             page async for page in (await repository.documents(reference, context=context)).pages()
@@ -278,3 +280,33 @@ async def test_plan_entry_without_labels_loads_as_none() -> None:
 
     assert "labels" not in stored[0]["request"]
     assert loaded[0].request.labels is None
+
+
+@pytest.mark.asyncio
+async def test_a_plan_names_an_owner_only_for_an_item_that_has_one() -> None:
+    """Workers from before the field refuse a plan that carries it, even as null."""
+    store = MemoryObjectStore()
+    context = StorageOperationContext.system(tenant_id="tenant-1")
+    owned = _planned(AdmissionSnapshot(source_version="1", owner_account_id="account-ada"))
+    unowned = _planned()
+    async with store:
+        reader = ImmutableArtifactReader(store)
+        repository = SourcePlanRepository(ImmutableArtifactWriter(store), reader)
+
+        reference = await repository.put(
+            task_id="task-6", scan_id="scan-6", planned=(owned, unowned), context=context
+        )
+        stored = json.loads(await reader.get(reference, context=context))
+        loaded = await repository.get(reference, context=context)
+
+    assert [record["request"]["admission"] for record in stored] == [
+        {
+            "source_version": "1",
+            "comments": [],
+            "attachments": [],
+            "relations": [],
+            "owner_account_id": "account-ada",
+        },
+        {"source_version": "1", "comments": [], "attachments": [], "relations": []},
+    ]
+    assert loaded == (owned, unowned)

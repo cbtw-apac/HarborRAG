@@ -20,14 +20,19 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.connection import Connection, ConnectionPutOutcome, ConnectionStatus
+from harborrag_core.domain.connection import (
+    KEPT_SOURCE_TYPE_REFUSAL,
+    Connection,
+    ConnectionPutOutcome,
+    ConnectionStatus,
+)
 from harborrag_core.domain.connection_paging import (
     connection_sort_key,
     decode_connection_cursor,
     encode_connection_cursor,
 )
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
-from harborrag_core.domain.job import Job, JobStatus
+from harborrag_core.domain.job import Job, JobStatus, would_reopen
 from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.domain.project import Project
@@ -56,11 +61,7 @@ def _live_copy(connection: Connection | None) -> Connection | None:
 def _refuse_source_type_change(stored: Connection, connection: Connection) -> None:
     """Refuse to revive a deleted connection as another source type, as SQL does."""
     if stored.source_type != connection.source_type:
-        raise HarborImmutableFieldError(
-            "source_type cannot change; delete the connection with purge=true or pick "
-            "another connection_id",
-            field="source_type",
-        )
+        raise HarborImmutableFieldError(KEPT_SOURCE_TYPE_REFUSAL, field="source_type")
 
 
 @dataclass(slots=True)
@@ -73,6 +74,10 @@ class FakeProjectRepository:
         """Projects visible to ``tenant_ids`` (None: unrestricted), in insertion order."""
         return [p for p in self.projects.values() if _in_scope(p.tenant_id, tenant_ids)]
 
+    async def has_any(self) -> bool:
+        """Whether any project is stored."""
+        return bool(self.projects)
+
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """Project by id within ``tenant_ids``, or None."""
         project = self.projects.get(project_id)
@@ -82,6 +87,8 @@ class FakeProjectRepository:
 
     async def create(self, project: Project) -> Project:
         """Store a new project at version 1."""
+        if project.id in self.projects:
+            raise HarborConflictError(f"project {project.id!r} already exists")
         project.version = 1
         self.projects[project.id] = project
         return project
@@ -91,7 +98,9 @@ class FakeProjectRepository:
         stored = self.projects.get(project.id)
         if expected_version is not None and (stored is None or stored.version != expected_version):
             raise HarborPreconditionFailedError("project version does not match")
-        project.version = (stored.version if stored else 0) + 1
+        if stored is None:
+            raise HarborConflictError(f"project {project.id!r} no longer exists")
+        project.version = stored.version + 1
         self.projects[project.id] = project
         return project
 
@@ -202,12 +211,13 @@ class FakeConnectionRepository:
         connection: Connection,
         *,
         expected_version: int | None = None,
+        expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create, revive or overwrite with the SQL adapter's precondition semantics."""
         stored = self._find(connection.tenant_id, connection.project_id, connection.connection_id)
         if stored is None or not _is_live(stored):
-            if expected_version is not None:
+            if expected_version is not None or expected_status is not None:
                 raise HarborPreconditionFailedError("connection does not exist")
             if stored is not None:
                 _refuse_source_type_change(stored, connection)
@@ -221,8 +231,13 @@ class FakeConnectionRepository:
             raise HarborPreconditionFailedError("connection already exists")
         if expected_version is not None and expected_version != stored.version:
             raise HarborPreconditionFailedError("connection version does not match")
-        if stored.status == "deleting":
+        if stored.status == "deleting" or (
+            expected_status is not None
+            and (stored.status, stored.id) != (expected_status, connection.id)
+        ):
             raise HarborPreconditionFailedError("connection changed during the write")
+        if expected_status is not None and connection.status == expected_status:
+            connection = replace(connection, status_detail=stored.status_detail)
         return self._overwrite(stored, connection), "overwritten"
 
     def _overwrite(self, stored: Connection, connection: Connection) -> Connection:
@@ -331,7 +346,10 @@ class FakeJobRepository:
         return job
 
     async def save(self, job: Job) -> Job:
-        """Insert or overwrite a job."""
+        """Insert or overwrite a job, but never set a finished one back."""
+        stored = self.jobs.get(job.id)
+        if stored is not None and would_reopen(stored=stored.status, saved=job.status):
+            return stored
         self.jobs[job.id] = job
         return job
 

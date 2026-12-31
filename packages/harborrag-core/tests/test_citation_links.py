@@ -15,8 +15,8 @@ from harborrag_core.security.citation_links import (
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 SOURCE_PAGE = "https://docs.example.test/"
-SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
-UNSIGNED_URI = "https://minio.example.test/artifacts/k"
+SIGNED_URI = "https://rustfs.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
+UNSIGNED_URI = "https://rustfs.example.test/artifacts/k"
 
 
 @pytest.mark.parametrize(
@@ -32,15 +32,16 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         ("https://storage.googleapis.com/bucket/k", None),
         ("https://account.blob.core.windows.net/c/k", None),
         ("https://b--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k", None),
-        (f"{SOURCE_PAGE}viewer.html?file=https%3A%2F%2Fminio.example.test%2Fa%2Fk", None),
+        (f"{SOURCE_PAGE}viewer.html?file=https%3A%2F%2Frustfs.example.test%2Fa%2Fk", None),
         (f"{SOURCE_PAGE}viewer.html?file=s3://artifacts/k", None),
-        (f"{SOURCE_PAGE}viewer.html?file=%252F%252Fminio.example.test%252Fk", None),
-        (f"{SOURCE_PAGE}viewer?file=+%2F%2Fminio.example.test%2Fk%3FX-Amz-Signature%3Dabc", None),
-        (f"{SOURCE_PAGE}viewer?file=%20%2F%2Fminio.example.test%2Fk", None),
-        (f"{SOURCE_PAGE}viewer?file=%5C%5Cminio.example.test%5Ck", None),
-        (f"{SOURCE_PAGE}viewer?file=https:minio.example.test/k", None),
+        (f"{SOURCE_PAGE}viewer.html?file=%252F%252Frustfs.example.test%252Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=+%2F%2Frustfs.example.test%2Fk%3FX-Amz-Signature%3Dabc", None),
+        (f"{SOURCE_PAGE}viewer?file=%20%2F%2Frustfs.example.test%2Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=%5C%5Crustfs.example.test%5Ck", None),
+        (f"{SOURCE_PAGE}viewer?file=https:rustfs.example.test/k", None),
         ("https://s3.amazonaws.com/artifacts/k", None),
         ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
+        (r"https://artifacts.s3.eu-west-1.amazonaws.com\k", None),
         ("https://u:p@docs.example.test/x", None),
         ("javascript:alert(1)", None),
         ("https://docs.example.test/x\x07y", None),
@@ -74,6 +75,7 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "page_naming_an_address_without_slashes",
         "amazon_s3",
         "amazon_s3_bucket_host",
+        "amazon_s3_bucket_host_before_a_backslash",
         "userinfo",
         "javascript",
         "control_character",
@@ -95,6 +97,7 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 
     Mutants killed: a presigned link shown without its signature, which still names the
     internal host, the bucket and the key; the public cloud stores' hosts let through; a
+    host compared with the backslash that ends it for a browser; a
     link carried inside a ``file`` parameter, signature included; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
     1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
@@ -106,19 +109,21 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["https://minio.example.test:9000", "https://MINIO.example.test.:9000"]
+    "endpoint", ["https://rustfs.example.test:9000", "https://RUSTFS.example.test.:9000"]
 )
 @pytest.mark.parametrize(
     ("value", "shown"),
     [
         (UNSIGNED_URI, False),
-        ("https://MINIO.example.test:9000/artifacts/k", False),
-        ("https://minio.example.test./artifacts/k", False),
-        ("https://artifacts.minio.example.test/k", False),
-        ("https://minio%2Eexample.test/artifacts/k", False),
-        ("https://minio\uff0eexample.test/artifacts/k", False),
-        ("https://minio\u3002example.test/artifacts/k", False),
-        ("https://notminio.example.test/page", True),
+        ("https://RUSTFS.example.test:9000/artifacts/k", False),
+        ("https://rustfs.example.test./artifacts/k", False),
+        ("https://artifacts.rustfs.example.test/k", False),
+        ("https://rustfs%2Eexample.test/artifacts/k", False),
+        ("https://rustfs\uff0eexample.test/artifacts/k", False),
+        ("https://rustfs\u3002example.test/artifacts/k", False),
+        (r"https://rustfs.example.test\artifacts/k", False),
+        ("https://rustfs.example.test\uff3cartifacts/k", False),
+        ("https://notrustfs.example.test/page", True),
         (f"{SOURCE_PAGE}page", True),
     ],
     ids=[
@@ -129,6 +134,8 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
         "escaped_dot",
         "full_width_dot",
         "ideographic_dot",
+        "backslash_after_the_host",
+        "full_width_backslash_after_the_host",
         "other_host",
         "source_page",
     ],
@@ -151,9 +158,9 @@ def test_a_link_to_the_configured_object_store_is_never_shown(
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["https://minio.b\u00fccher.test", "https://minio.xn--bcher-kva.test"]
+    "endpoint", ["https://rustfs.b\u00fccher.test", "https://rustfs.xn--bcher-kva.test"]
 )
-@pytest.mark.parametrize("host", ["minio.b\u00fccher.test", "minio.xn--bcher-kva.test"])
+@pytest.mark.parametrize("host", ["rustfs.b\u00fccher.test", "rustfs.xn--bcher-kva.test"])
 def test_an_object_store_host_is_refused_in_either_of_its_spellings(
     endpoint: str, host: str
 ) -> None:

@@ -1,23 +1,21 @@
+"""Publication and retirement of document versions in the ingestion control plane."""
+
 from __future__ import annotations
 
-from datetime import datetime
-
-from sqlalchemy import insert, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_core.base import utc_now
-from harborrag_core.chunking import encoded_identifier
 from harborrag_core.contracts import HarborConflictError, HarborNotFoundError
 from harborrag_core.ingestion import (
-    CleanupJobState,
     DocumentRetirementResult,
     DocumentVersionState,
     PublicationResult,
 )
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 
-from .schema import DOCUMENT_VERSIONS, DOCUMENTS, PROJECTION_CLEANUP_JOBS
+from .reliability import open_cleanup_job
+from .schema import DOCUMENT_VERSIONS, DOCUMENTS
 from .summary_intent import invalidate_summary_scope, lock_summary_tenant
 from .topology.intent import enqueue_intent
 
@@ -38,6 +36,7 @@ class DocumentVersionPublisher:
         document_id: str,
         candidate_document_version_id: str,
     ) -> PublicationResult:
+        """Make a verified version the document's active one and retire the one before it."""
         async with self._client.sessions.begin() as session:
             tenant = (
                 await session.execute(
@@ -132,7 +131,7 @@ class DocumentVersionPublisher:
                 candidate_document_version_id,
             )
             if retired_version_id is not None:
-                cleanup_created = await self._ensure_cleanup(
+                cleanup_created = await open_cleanup_job(
                     session,
                     document_id=document_id,
                     document_version_id=retired_version_id,
@@ -155,7 +154,6 @@ class DocumentVersionPublisher:
         document_id: str,
     ) -> DocumentRetirementResult:
         """Retire one removed source without deleting canonical artifacts."""
-
         async with self._client.sessions.begin() as session:
             tenant = (
                 await session.execute(
@@ -198,7 +196,7 @@ class DocumentVersionPublisher:
                 .where(DOCUMENTS.c.document_id == document_id)
                 .values(active_document_version_id=None, updated_at=now)
             )
-            cleanup_created = await self._ensure_cleanup(
+            cleanup_created = await open_cleanup_job(
                 session,
                 document_id=document_id,
                 document_version_id=active_version,
@@ -213,54 +211,3 @@ class DocumentVersionPublisher:
                 retired_document_version_id=DocumentVersionId(active_version),
                 cleanup_job_created=cleanup_created,
             )
-
-    @staticmethod
-    async def _ensure_cleanup(
-        session: AsyncSession,
-        *,
-        document_id: str,
-        document_version_id: str,
-        now: datetime,
-    ) -> bool:
-        cleanup_id = encoded_identifier(
-            "projection-cleanup",
-            {
-                "document_id": document_id,
-                "document_version_id": document_version_id,
-            },
-        )
-        result = await session.execute(
-            select(PROJECTION_CLEANUP_JOBS).where(
-                PROJECTION_CLEANUP_JOBS.c.document_version_id == document_version_id
-            )
-        )
-        cleanup = result.mappings().one_or_none()
-        if cleanup is None:
-            await session.execute(
-                insert(PROJECTION_CLEANUP_JOBS).values(
-                    cleanup_job_id=cleanup_id,
-                    document_id=document_id,
-                    document_version_id=document_version_id,
-                    status=CleanupJobState.PENDING.value,
-                    attempt_count=0,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-            return True
-        if cleanup["status"] not in {
-            CleanupJobState.CANCELLED.value,
-            CleanupJobState.COMPLETED.value,
-        }:
-            return False
-        await session.execute(
-            update(PROJECTION_CLEANUP_JOBS)
-            .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup["cleanup_job_id"])
-            .values(
-                status=CleanupJobState.PENDING.value,
-                last_error_code=None,
-                completed_at=None,
-                updated_at=now,
-            )
-        )
-        return True

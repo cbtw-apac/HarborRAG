@@ -1,9 +1,9 @@
-"""One removal pass's hold on a connection, shared by every API process, and the steps
-that end a removal under it: retiring the connection's secrets and its row.
+"""One removal pass's hold on a connection, and the steps that end the removal under it.
 
-A pass holds the lease ``connection-removal:<tenant>:<source_key>``. It renews the lease
-before each step, and every ``REMOVAL_LEASE_RENEW_SECONDS`` while a step runs, and each
-time re-reads the row: it goes on only while the row is still ``deleting`` for its job.
+Those steps retire the connection's secrets and its row. A pass holds the lease
+``connection-removal:<tenant>:<source_key>``, which every API process shares. It renews the
+lease before each step, and every ``REMOVAL_LEASE_RENEW_SECONDS`` while a step runs, and
+each time re-reads the row: it goes on only while the row is still ``deleting`` for its job.
 Only the holder moves the row out of ``deleting``, so no other pass can still be removing
 a connection's data or secrets when a ``put`` revives it. A step that outlives a lost
 hold, or a renewal that failed, is cancelled, and the pass waits for it to stop before it
@@ -19,8 +19,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from harborrag_core.contracts.errors import HarborInUseError, HarborUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborAlreadyRunningError,
+    HarborInUseError,
+    HarborUnavailableError,
+)
 from harborrag_core.domain.connection import Connection, ConnectionStatus
+from harborrag_core.observability.log_events import FailureKind
 from harborrag_core.security.secret_refs import stored_refs
 from harborrag_runtime.composition import ControlPlaneRepositories
 
@@ -56,6 +61,27 @@ def removal_error(error: Exception) -> str:
     return str(error) if isinstance(error, HarborInUseError) else type(error).__name__
 
 
+def removal_failure_kind(error: Exception) -> FailureKind:
+    """Return how a failed removal is logged: with a traceback unless it only has to wait.
+
+    It waits while something still uses or ingests what it removes, a cleanup is left, or
+    a store is unreachable. Any other error may be a bug, so the log says where it came
+    from.
+    """
+    from harborrag_runtime.ingestion.maintenance.connection_removal import (
+        ConnectionRemovalIncompleteError,
+    )
+
+    waits = isinstance(
+        error,
+        HarborInUseError
+        | HarborAlreadyRunningError
+        | HarborUnavailableError
+        | ConnectionRemovalIncompleteError,
+    )
+    return FailureKind.EXPECTED if waits else FailureKind.UNEXPECTED
+
+
 def removal_job_id(connection: Connection) -> str:
     """Return the job of the removal that marked the row ``deleting``; ``""`` for none."""
     return str((connection.status_detail or {}).get("job_id", ""))
@@ -65,7 +91,7 @@ def removal_job_id(connection: Connection) -> str:
 class RemovalHold:
     """A removal pass's lease on one connection, checked against its row.
 
-    Args:
+    Attributes:
         control_plane: Repositories that hold the lease and the row.
         tenant_id: Tenant of the connection.
         source_key: The connection's source key.

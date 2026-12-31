@@ -15,15 +15,15 @@ from harborrag_core.ports.api_keys import ApiKeyRecord
 from harborrag_core.schemas.storage import StorageOperationContext
 
 if TYPE_CHECKING:
-    from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader
+    from harborrag_core.ports.api_keys import ApiKeyManager
     from harborrag_core.ports.known_tenants import KnownTenants
 
 
 @dataclass(slots=True)
 class FakeApiKeyStore:
-    """``ApiKeyReader`` and ``ApiKeyManager`` over a dict of records keyed by key ID.
+    """``ApiKeyManager`` over a dict of records keyed by key ID.
 
-    The ports issue no keys, so a test seeds ``records`` directly.
+    The port issues no keys, so a test seeds ``records`` directly.
     """
 
     records: dict[str, ApiKeyRecord] = field(default_factory=dict)
@@ -99,6 +99,5 @@ class FakeKnownTenants:
 if TYPE_CHECKING:
     # mypy checks src but not tests: these assignments fail type checking when a fake
     # stops matching its port.
-    _reader: ApiKeyReader = FakeApiKeyStore()
     _manager: ApiKeyManager = FakeApiKeyStore()
     _known: KnownTenants = FakeKnownTenants()

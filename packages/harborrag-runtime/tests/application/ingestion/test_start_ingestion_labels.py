@@ -85,7 +85,7 @@ class _Start:
 def _settings(tmp_path: Path) -> RuntimeSettings:
     """Return settings with a minimal parser catalog and no ``connectors.yaml``."""
     parsers = tmp_path / "parsers.yaml"
-    parsers.write_text("version: 1\n", encoding="utf-8")
+    parsers.write_text("version: 1\nparsers: {}\n", encoding="utf-8")
     return RuntimeSettings(
         tenant_id=TENANT,
         parser_config_path=parsers,

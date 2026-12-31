@@ -133,8 +133,8 @@ class KnowledgeGraphReader(Protocol):
     ) -> KnowledgeGraphTraversal:
         """Return the nodes and relations reachable from one node, within the bounds.
 
-        Every node and relation of a walked path is inside ``access_scope``. A missing or
-        tenant-shared scope raises ``HarborAccessFilterRequiredError`` before any read.
+        Every node and relation of a walked path is inside ``access_scope``. A missing
+        scope raises ``HarborAccessFilterRequiredError`` before any read.
         """
         ...
 

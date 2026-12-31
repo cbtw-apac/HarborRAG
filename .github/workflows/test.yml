@@ -6,7 +6,7 @@ on:
   push:
     branches: [ main, dev/**, release/** ]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -18,7 +18,6 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
-         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
          github.event.pull_request.number ||
          (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
          github.run_id }}
@@ -32,7 +31,6 @@ env:
 jobs:
   plan:
     name: Select tests
-    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -460,17 +458,15 @@ jobs:
           retention-days: 5
 
   test-summary:
-    # Draft or metadata-only events must never satisfy the required merge check.
-    name: >-
-      ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'Metadata edit' ||
-          github.event.pull_request.draft && 'Draft tests' || 'Test Summary' }}
+    # A draft must never satisfy the required merge check.
+    name: ${{ github.event.pull_request.draft && 'Draft tests' || 'Test Summary' }}
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [plan, build-wheels, test-packages, test-integration, coverage-gate, test-website, acl-gates]
-    if: always() && (github.event.action != 'edited' || github.event.changes.base)
+    if: always()
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

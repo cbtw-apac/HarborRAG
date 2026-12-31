@@ -12,7 +12,7 @@ such as `whoami`, `vector_search`, and `fetch_evidence`.
   HarborRAG, start the stack, and ingest a source. Leave the data services running.
 - On Windows, run the HarborRAG shell commands in your WSL 2 distribution. Your
   assistant or IDE can run in Windows or inside WSL.
-- The MCP server reads with its own read-only Postgres and MinIO accounts.
+- The MCP server reads with its own read-only Postgres and RustFS accounts.
   The API's migrations create the Postgres role and its grants, and
   `scripts/deployment/dev.sh up` sets the passwords as its last step, so there
   is nothing to run after the Quick Start. If you started the stack another
@@ -64,12 +64,13 @@ scripts/deployment/mcp.sh --http
 
 The wrapper prints the browser status page at `http://127.0.0.1:8010/` when
 it is healthy. An MCP client uses `http://127.0.0.1:8010/mcp` with
-`Authorization: Bearer <your-harborrag-key>`. Use a client prompt or
-environment-backed setting to supply it. The owner token,
+`Authorization: Bearer <your-harborrag-key>`. Where the client allows it, supply
+the key through a prompt or an environment variable. The owner token,
 `HARBORRAG_MCP_BEARER_TOKEN` in the ignored `env/.env.mcp` file, edits the
 server's configuration and reads no data.
 
-See [HTTP client examples](clients.md#connect-an-http-client) for setup,
+See [HTTP client examples](clients.md#connect-an-http-client) for setup in Claude
+Desktop, Claude Code, Cursor, VS Code, Codex, Zed and Gemini CLI,
 [HarborRAG keys](server-operations.md#give-mcp-clients-a-harborrag-key)
 for other readers, or [run a tool from the browser](server-operations.md#run-tools-from-the-browser).
 To stop the HTTP server, run `scripts/deployment/mcp.sh down`.
@@ -122,7 +123,7 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 - <a name="issue-list-and-revoke-reader-keys" id="issue-list-and-revoke-reader-keys"></a>[Issue, list and revoke HarborRAG keys](server-operations.md#issue-list-and-revoke-harborrag-keys)
 - <a name="how-reader-keys-work" id="how-reader-keys-work"></a>[How HarborRAG keys work](server-operations.md#how-harborrag-keys-work)
 - <a name="where-the-cli-stores-keys" id="where-the-cli-stores-keys"></a>[Where the CLI stores keys](server-operations.md#where-the-cli-stores-keys)
-- <a name="shared-corpus-access" id="shared-corpus-access"></a>[Shared corpus access](server-operations.md#shared-corpus-access)
+- <a name="shared-corpus-access" id="shared-corpus-access"></a>[What an MCP call reads](server-operations.md#what-an-mcp-call-reads)
 - <a name="container-image" id="container-image"></a>[Container image](server-operations.md#container-image)
 - <a name="read-only-database-and-object-store-accounts" id="read-only-database-and-object-store-accounts"></a>[Read-only database and object-store accounts](server-operations.md#read-only-database-and-object-store-accounts)
 - <a name="set-the-passwords" id="set-the-passwords"></a><a name="create-or-refresh-the-accounts" id="create-or-refresh-the-accounts"></a>[Set the passwords](server-operations.md#set-the-passwords)

@@ -31,41 +31,27 @@ def test_default_tenant_is_operator_readable() -> None:
     assert RuntimeSettings().tenant_id == "DEFAULT"
 
 
-def test_corpus_access_defaults_to_source_acl() -> None:
-    """Corpus access defaults to per-source ACLs with no shared tenant."""
-    settings = RuntimeSettings()
+@pytest.mark.acl
+def test_runtime_settings_have_no_corpus_fields() -> None:
+    """No settings field reads the removed shared-tenant access settings.
 
-    assert settings.corpus_access_mode == "source_acl"
-    assert settings.corpus_shared_tenant_id is None
-
-
-@pytest.mark.parametrize("shared", ["*", "DEFAULT"])
-def test_shared_summary_processing_accepts_the_wildcard_or_the_own_tenant(shared: str) -> None:
-    """Shared summary processing accepts ``*`` or the process's own tenant."""
-    settings = RuntimeSettings(
-        corpus_access_mode="tenant_shared",
-        corpus_shared_tenant_id=shared,
-        summary_processing_allowed=True,
+    Kills: either field kept, so code could still read a corpus mode from the settings.
+    """
+    assert {"corpus_access_mode", "corpus_shared_tenant_id"}.isdisjoint(
+        RuntimeSettings.model_fields
     )
 
-    assert settings.corpus_shared_tenant_id == shared
 
+@pytest.mark.acl
+def test_summary_processing_allowed_needs_no_corpus_setting() -> None:
+    """Shared summary processing is approved on its own, with no corpus setting.
 
-def test_shared_summary_processing_still_refuses_another_tenant() -> None:
-    """Shared summary processing refuses a shared tenant other than the own one."""
-    with pytest.raises(ValidationError, match="shared summary processing tenant"):
-        RuntimeSettings(
-            corpus_access_mode="tenant_shared",
-            corpus_shared_tenant_id="finance",
-            summary_processing_allowed=True,
-        )
+    Kills: the old cross-check kept, which refuses the approval without a shared corpus.
+    """
+    settings = RuntimeSettings(summary_processing_allowed=True)
 
-
-@pytest.mark.parametrize("shared", ["**", " * ", "a*"])
-def test_the_shared_tenant_wildcard_is_exactly_one_star(shared: str) -> None:
-    """Only a single ``*`` is the shared-tenant wildcard."""
-    with pytest.raises(ValidationError, match="HARBORRAG_CORPUS_SHARED_TENANT_ID"):
-        RuntimeSettings(corpus_access_mode="tenant_shared", corpus_shared_tenant_id=shared)
+    assert settings.summary_processing_allowed is True
+    assert settings.tenant_id == "DEFAULT"
 
 
 def test_tenant_id_reads_harborrag_tenant_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,9 +72,25 @@ def test_the_old_tenant_variable_stops_startup(monkeypatch: pytest.MonkeyPatch) 
         RuntimeSettings()
 
 
-def test_a_blank_old_tenant_variable_counts_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "exported", ["harborrag_ingestion_tenant_id", "Harborrag_Ingestion_Tenant_Id"]
+)
+def test_the_old_tenant_variable_in_any_case_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, exported: str
+) -> None:
+    """The renamed variable stops startup in any case, as settings read the new one."""
+    monkeypatch.setenv(exported, "acme")
+
+    with pytest.raises(ValidationError, match="HARBORRAG_INGESTION_TENANT_ID was renamed"):
+        RuntimeSettings()
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+def test_a_blank_old_tenant_variable_counts_as_unset(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
     """A blank HARBORRAG_INGESTION_TENANT_ID is ignored."""
-    monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", "")
+    monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", blank)
 
     assert RuntimeSettings().tenant_id == "DEFAULT"
 
@@ -238,7 +240,7 @@ def test_remote_plaintext_redis_requires_development_acknowledgement() -> None:
 
 def test_remote_plaintext_object_store_requires_development_acknowledgement() -> None:
     """A remote plaintext object store needs the dev acknowledgement, which prod ignores."""
-    endpoint = "http://minio.internal:9000"
+    endpoint = "http://rustfs.internal:9000"
 
     with pytest.raises(ValidationError, match="remote object store requires"):
         RuntimeSettings(

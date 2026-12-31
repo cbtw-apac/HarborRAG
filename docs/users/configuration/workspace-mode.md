@@ -60,7 +60,7 @@ fill model request metadata, or override the tenant at an application boundary.
 
 | Surface | Tenant input | Default | Authorization |
 | --- | --- | --- | --- |
-| CLI | `--tenant` | `HARBORRAG_TENANT_ID`, else the profile's `tenant`, else the `HARBORRAG_TENANT_ID` line of the checkout's `env/.env.api`, else `DEFAULT` | Acts as `cli:<os-user>` with the `owner` role in every tenant; checks no bearer-token grant, and asks before a write into a tenant with no data. |
+| CLI | `--tenant` | `HARBORRAG_TENANT_ID`, else the profile's `tenant`, else the `HARBORRAG_TENANT_ID` line of the checkout's `env/.env.api`, else `DEFAULT` | Acts as `cli:<os-user>` with the `owner` role in that tenant and no other; checks no bearer-token grant, and asks before a write into a tenant with no data. |
 | Python SDK ingestion and retrieval | `AccessContext.tenant_id` | None; required | The embedding application must authenticate and authorize the principal before it builds the context. |
 | `/v1` HTTP API | `X-Tenant-Id` header or `?tenant_id=` | The key's own tenant; a key whose grants span every tenant must name one | The API checks the key's role and grants; another tenant is `404 not_found`. |
 | MCP tools | Optional top-level `tenant_id` argument | The key's own tenant; a key whose grants span every tenant must name one | The server checks the key's grants; a tenant outside them answers `not_found: not found`. |
@@ -77,10 +77,11 @@ profile (in `~/.config/harborrag/config.yaml`) is chosen only by `--profile` or
 ### CLI
 
 Pass `--tenant` to every command of a workflow; it is the only tenant scope of a CLI
-command. Connections are stored per tenant and project, so the same name in two tenants is
-two separate connections. Connections imported from `config/sources/connectors.yaml` exist
-only in the import tenant, under project `default`: starting `default/harborrag-workspace`
-with `--tenant tenant-1` answers `422 reference_not_found`.
+command. Connections are stored per tenant and project. Project IDs are unique across
+tenants: one that another tenant uses answers `409 already_exists`, so give each tenant its
+own. Connections imported from `config/sources/connectors.yaml` exist only in the import
+tenant: starting `default/harborrag-workspace` with `--tenant tenant-1` answers
+`422 reference_not_found`.
 
 To ingest for another tenant, create its own project and connection. From a repository
 checkout these writes refuse the local SQLite control database until
@@ -91,9 +92,9 @@ The first write into an empty tenant asks before it creates the tenant; answer `
 [Manage projects and connections](../cli-reference/README.md#manage-projects-and-connections).
 
 ```bash
-harborrag projects create demo --project-name Demo --tenant tenant-1
-harborrag connections create demo/handbook -f handbook.yaml --tenant tenant-1
-harborrag ingestions start demo/handbook --wait --tenant tenant-1
+harborrag projects create tenant-1-demo --project-name Demo --tenant tenant-1
+harborrag connections create tenant-1-demo/handbook -f handbook.yaml --tenant tenant-1
+harborrag ingestions start tenant-1-demo/handbook --wait --tenant tenant-1
 harborrag chat "Summarize the deployment requirements." --tenant tenant-1 -o json
 ```
 
@@ -115,16 +116,25 @@ form as the CLI's connection ref:
 ```python
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext, AccessScope
-from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
+from harborrag_runtime.sdk import (
+    ExecutionMode,
+    HarborRAG,
+    HarborRAGConfig,
+    IngestionRequest,
+    RetrievalRequest,
+)
 
-tenant_id = TenantId("tenant-1")
+tenant = TenantId("tenant-1")
 access = AccessContext(
-    principal_id="user-1", tenant_id=tenant_id, scope=AccessScope.whole_tenant(tenant_id)
+    principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
 )
 
 async def index_and_search() -> None:
-    async with HarborRAG(HarborRAGConfig()) as harbor:
-        await harbor.ingestion.run(IngestionRequest(access=access, connector_name="demo/handbook"))
+    config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
+    async with HarborRAG(config) as harbor:
+        await harbor.ingestion.run(
+            IngestionRequest(access=access, connector_name="tenant-1-demo/handbook")
+        )
         response = await harbor.retrieval.search(
             RetrievalRequest(access=access, query="deployment requirements", top_k=5)
         )
@@ -149,7 +159,9 @@ curl --fail-with-body --header "Authorization: Bearer $KEY" \
 
 Naming a tenant outside the key's grants gets `404 not_found`, whatever its role, the same
 answer as a tenant that does not exist. A key whose grants span every tenant that names
-none gets `400 tenant_required`. A tenant ID is a routing label, not a credential; never
+none gets `400 tenant_required`. A tenant ID that is `*`, is longer than 128 characters or
+holds whitespace or an invisible or control character gets `422 validation_error`, before
+the key is checked. A tenant ID is a routing label, not a credential; never
 authorize a request from its claimed tenant alone.
 
 #### Configure API authentication
@@ -177,7 +189,8 @@ sources the key's grants cover. Chat sessions and `Idempotency-Key`
 replay belong to the caller, not the key, so a person's other keys reach the same
 sessions. A key moved from an earlier release keeps its old owner, such as `user-alex`,
 so it still reaches the sessions it started. Reading a session's messages redacts each
-answer made under other access than the key has in the tenant now.
+answer made under other access than the key has in the tenant now, and each one that cites
+a document the key can no longer read.
 
 Order of failure: a missing, invalid, expired or revoked key returns `401`; an invalid
 tenant shape returns `422`; a target outside the grants returns `404`, hiding whether it
@@ -215,34 +228,25 @@ and [Validation](../detailed-guides/mcp-server/tool-configuration.md#validation)
 
 Being in a tenant does not let a principal read every document in it. Over HTTP,
 `POST /v1/search`, `GET /v1/evidence/{evidence_id}`, chat and the connection picker read
-what the key's grants cover, in
-either corpus access mode, and `harborrag chat` reads the whole tenant as the local
+what the key's grants cover, and `harborrag chat` reads the whole tenant as the local
 operator; see [Configure API authentication](#configure-api-authentication) and
 [Ask from the CLI](../chat/README.md#ask-from-the-cli). An MCP tool call reads what its
-key's grants cover, and the MCP server ignores the corpus mode; see
+key's grants cover; see
 [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key).
-An SDK search reads what `AccessContext.scope` covers, and nothing without a scope.
+For a group to read a whole tenant, give it a reader grant on the tenant; see
+[Administer access](../access-administration.md).
 
-The two corpus access modes, `source_acl` (the code default) and `tenant_shared`, no
-longer widen or narrow any of these reads. The setting still matters in two places:
+The shared-tenant settings `HARBORRAG_CORPUS_ACCESS_MODE` and
+`HARBORRAG_CORPUS_SHARED_TENANT_ID` were removed in 2.1.0. The API, the workers, the CLI
+and the MCP server refuse to start while either one is set in their environment, and name
+it. See
+[Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
-- `harborrag doctor` reports the mode.
-- A process with `HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true` refuses to start unless its
-  own tenant is on `tenant_shared`. Set `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-  name the tenant in `HARBORRAG_CORPUS_SHARED_TENANT_ID`, or `*` for every tenant. Every
-  other tenant stays on `source_acl`.
-
-The shipped `env-example/.env.api.example` and `env-example/.env.mcp.example` set
-`tenant_shared` for every tenant (`*`), and `env-example/.env.temporal.example` sets it
-for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is on
-`source_acl`.
-
-| Reader | Reads the two variables from |
-| --- | --- |
-| API and workers | Their own environment |
-| CLI in a checkout | `env/.env.api`; `harborrag doctor` reports the mode, which `harborrag chat` does not use; see [Check the setup](../cli-reference/README.md#check-the-setup) |
-| MCP server | Ignores both: a call reads what its key's grants cover; see [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
-| SDK | Ignores both: a search reads what `AccessContext.scope` covers |
+SDK callers set `AccessContext.scope` on each request. `AccessScope.whole_tenant(tenant)`
+reads every document of the tenant, a partial scope reads only the projects and sources
+it names, and a context without a scope reads nothing. The SDK trusts the scope it is
+given, so decide it from your own authorization, as a key's grants decide it over HTTP.
+`AccessContext` no longer takes `corpus_mode`, and passing it raises a `ValidationError`.
 
 ## One tenant namespace in every store
 
@@ -267,6 +271,7 @@ There is no tenant lifecycle service or `tenant create` command; these are opera
    settings are shared by the process.
 3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and grant its
    readers a role on the tenant, a project or a source (see
+   [Read access inside a tenant](#read-access-inside-a-tenant) and
    [Administer Access](../access-administration.md)).
 4. Start a tenant-scoped ingestion and keep its run ID; Qdrant collections are created on
    demand.
@@ -317,14 +322,14 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | Symptom | Check |
 | --- | --- |
 | Retrieval returns no results after a successful ingestion | Compare tenant IDs. For `POST /v1/search` and chat, check the key's grants with `GET /v1/me`; content indexed before the upgrade to 2.1.0 is found only after `harborrag labels backfill` labels it. Over MCP, run `whoami` to see the key's grants. See [Read access inside a tenant](#read-access-inside-a-tenant). |
-| A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command, and of a `*` API credential that sends no `X-Tenant-Id`. |
+| A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command. |
 | `harborrag ingestions start --tenant` fails with `422 reference_not_found` | The project or connection is not in that tenant. Create it there with `harborrag connections create --tenant` or the API. |
 | The CLI stops with `has no data yet; pass --yes to create it` | Check `--tenant`, `HARBORRAG_TENANT_ID` and the profile for a typo; pass `--yes` only when you mean to create the tenant. |
 | The CLI refuses a checkout | A directory found by walking up must be owned by you and not world-writable. Fix its ownership or permissions. |
 | API returns `400 tenant_required` | The key's grants span every tenant; send `X-Tenant-Id` or `?tenant_id=`. |
 | API returns `401` | Check that the `Authorization: Bearer <key>` header is present and the key is neither expired nor revoked. `harborrag auth keys list` shows its state. |
 | API returns `403 forbidden` | The key's role is too low for the route; a grant with a higher role is needed. |
-| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, or they were stored before 2.1.0. Ask again to get an answer under the key's current access; see [Redacted answers](../chat/memory.md#redacted-answers). |
+| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, a document they cite was removed, or they were stored before 2.1.0. Ask again to get an answer from what the key may read now; see [Redacted answers](../chat/memory.md#redacted-answers). |
 | API returns `404` for a known item | The item is outside the key's grants, or in another tenant; check the key's tenant and grants with `GET /v1/me`. |
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |
@@ -345,7 +350,10 @@ See also [Connector configuration](connector-config.md), [Chat](../chat/README.m
 `HarborRAG.from_config` loads only the file your application passes; it does not search
 for one. Every key under `runtime:` must be a `RuntimeSettings` field, such as
 `tenant_id`; any other key stops the load with
-`Unknown HarborRAG runtime configuration fields:`. Keep secrets in the environment or a secret manager.
+`Unknown HarborRAG runtime configuration fields:`. A value in the removed
+`corpus_access_mode` or `corpus_shared_tenant_id` stops it with the error that names the
+removed shared-tenant settings instead. Keep secrets in the environment or a secret
+manager.
 
 ```python
 from harborrag_runtime.sdk import HarborRAG

@@ -766,7 +766,8 @@ async def test_only_an_unfiltered_verify_checks_the_whole_tenant() -> None:
     """A one-source VERIFY checks that source only; the unfiltered one checks the tenant.
 
     While recruiting is still unlabelled, verifying employees alone passes and leaves both tenant-wide
-    counts None. The same VERIFY without a source filter fails on them.
+    counts None. The same VERIFY without a source filter runs them. Recruiting's own row
+    already reports its graph records, so the tenant-wide graph count finds no other.
 
     Mutant killed: the tenant-wide checks run for a request limited to named sources, so
     a one-source run fails on the state of every other source.
@@ -787,8 +788,8 @@ async def test_only_an_unfiltered_verify_checks_the_whole_tenant() -> None:
         f"points_mislabelled:{RECRUITING} 6",
         f"graph_mislabelled:{RECRUITING} 7",
         "unlabelled_points:6",
-        "unlabelled_graph_records:7",
     )
+    assert whole_tenant.unlabelled_graph_records == 0
 
 
 @pytest.mark.asyncio

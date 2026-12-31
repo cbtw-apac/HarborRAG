@@ -1,8 +1,8 @@
 """HTTP and MCP give one key the same documents and the same refusals, over one canary world.
 
-Each test serves the world over ``POST /v1/search`` and ``GET /v1/me`` and over the MCP
-``vector_search`` and ``whoami`` tools, sends both the same key and the same arguments,
-and compares the answers as sets, never in rank order. No test changes the world or
+Each test serves the world over ``POST /v1/search``, ``GET /v1/evidence`` and ``GET /v1/me``
+and over the MCP ``vector_search``, ``fetch_evidence`` and ``whoami`` tools, sends both the
+same key and the same arguments, and compares the answers as sets, never in rank order. No test changes the world or
 advances its clock, so the module shares one world per kind. Every answer is read whole:
 the HTTP body, and every content block, the error flag and the structured result of the
 MCP call. Every security test names the mutant it kills. Every key is synthetic, and a
@@ -11,10 +11,12 @@ test never prints one.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import assert_never
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -33,6 +35,7 @@ from harborrag_core.security.canary_corpus import (
     TENANT_B,
     ExpectedAccess,
 )
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS
 
 from .parity_support import (
@@ -64,6 +67,11 @@ pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 ENG_USER = "eng.user"
 HR_USER = "hr.user"
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
+EVIDENCE_PATH = "/v1/evidence"
+EVIDENCE_TOOL = "fetch_evidence"
+RANDOM_EVIDENCE = "chunk_random"
+"""The ID of a passage that does not exist."""
 MISSING_TENANT = "CANARY-NOPE"
 """A tenant that does not exist."""
 NOT_FOUND_TEXT = "not_found: not found"
@@ -96,10 +104,6 @@ FORGED_IDENTITY: Mapping[str, str] = {
     "principal_id": "user:usr_forged",
 }
 """Identity fields a caller might add to a search to pass as someone else."""
-INVISIBLE_TENANT = f"{TENANT_A}​"
-"""CANARY-TENANT-A with a zero-width space, which both transports refuse before the access check."""
-PADDED_TENANT = f" {TENANT_A} "
-"""CANARY-TENANT-A with a space on each side, which MCP strips and HTTP refuses."""
 
 
 @dataclass(frozen=True)
@@ -290,13 +294,14 @@ class _Searched:
         named: The field and the corpus key the search named.
         response: The HTTP response.
         answer: Everything the MCP client received.
-        lookups: The ``locate`` calls both searches made in the world's permission store.
+        lookups: The ``locate`` calls the HTTP search made in the world's permission store,
+            then those the MCP search made.
     """
 
     named: tuple[str, str]
     response: httpx.Response
     answer: McpAnswer
-    lookups: int
+    lookups: tuple[int, int]
 
 
 async def _narrowed_searches(
@@ -315,7 +320,7 @@ async def _narrowed_searches(
             search names; a key the corpus lacks is sent as it is.
 
     Returns:
-        Each search, in order, with both answers and its lookups.
+        Each search, in order, with both answers and each surface's lookups.
     """
     located = _located(monkeypatch, world.reader)
     ids = {"project_ids": world.project_ids, "source_ids": world.source_ids}
@@ -326,8 +331,10 @@ async def _narrowed_searches(
             body = {"query": "CANARY", field: [ids[field].get(key, key)], **SEARCH_CONTROLS}
             before = len(located)
             response = await served.http(authorization, HttpRequest("POST", SEARCH_PATH, body))
+            between = len(located)
             answer = await session.call(ToolCall(SEARCH_TOOL, {**body, **MCP_ONLY_CONTROLS}))
-            searched.append(_Searched((field, key), response, answer, len(located) - before))
+            lookups = (between - before, len(located) - between)
+            searched.append(_Searched((field, key), response, answer, lookups))
     return searched
 
 
@@ -342,8 +349,8 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
 
     Kills: MCP ignoring the names, which returns the internal documents too; a partly
     granted project widened to the whole project, which returns EMPLOYEES and RECRUITING documents;
-    narrowing resolved without the permission store's ``locate``, which counts fewer
-    than two lookups.
+    narrowing resolved on one surface without the permission store's ``locate``, even when
+    the other surface makes two lookups for it.
     """
     names = [(field, key) for field, key, _ in GRANTED_NARROWINGS]
 
@@ -359,7 +366,7 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
         canaries = {CANARY_CORPUS.source(key).canary for key in source_keys}
         assert _tokens(search.response.text) == canaries, search.named
         assert _tokens(search.answer.serialized()) == canaries, search.named
-        assert search.lookups == 2, search.named
+        assert search.lookups == (1, 1), search.named
 
 
 async def test_naming_an_item_outside_the_grants_is_not_found_on_both_surfaces(
@@ -369,12 +376,13 @@ async def test_naming_an_item_outside_the_grants_is_not_found_on_both_surfaces(
 
     HTTP answers the whole 404 envelope of a missing item, code, message and details
     alike, and MCP the not-found text, after one lookup each in the permission store the
-    world reads, and before any query embedding or Qdrant read.
+    world reads, and before any query embedding. The embedded world also shows that no
+    Qdrant point was read; the ``live`` world records no Qdrant read.
 
     Kills: MCP ignoring the names, which searches eng.user's whole scope and answers ok; an
     existing but ungranted source answered unlike a missing one, even only in the HTTP
-    message or details; narrowing resolved without the permission store's ``locate``,
-    which counts fewer than two lookups.
+    message or details; narrowing resolved on one surface without the permission store's
+    ``locate``, even when the other surface makes two lookups for it.
     """
     searched = await _narrowed_searches(
         shared_surfaces, shared_world, monkeypatch, REFUSED_NARROWINGS
@@ -384,8 +392,77 @@ async def test_naming_an_item_outside_the_grants_is_not_found_on_both_surfaces(
         assert search.response.status_code == 404, search.named
         assert envelope(search.response) == NOT_FOUND, search.named
         assert search.answer == McpAnswer((NOT_FOUND_TEXT,), is_error=True, structured=None)
-        assert search.lookups == 2, search.named
+        assert search.lookups == (1, 1), search.named
     assert shared_world.retrieval_reads() == 0
+
+
+def _shown_evidence(answer: McpAnswer) -> dict[str, object]:
+    """Return the non-blank fields of the one item of a ``fetch_evidence`` answer."""
+    assert answer.structured is not None
+    items = answer.structured["items"]
+    assert isinstance(items, list)
+    (item,) = items
+    return {name: value for name, value in item.items() if value not in (None, [], {})}
+
+
+def _without_ids(answer: McpAnswer, read_id: str) -> str:
+    """Return a whole ``fetch_evidence`` answer without the ID it read and its request ID."""
+    assert answer.structured is not None
+    serialized = answer.serialized().replace(read_id, "<read>")
+    return serialized.replace(str(answer.structured["request_id"]), "<request>")
+
+
+async def test_a_passage_read_by_id_is_served_or_hidden_alike_on_both_surfaces(
+    shared_surfaces: Surfaces,
+) -> None:
+    """The ID a search gave hr.user reads one passage for hr.user and nothing for eng.user.
+
+    hr.user's EMPLOYEES grant gets the same document, version and text on both surfaces.
+    eng.user has no grant on that source: HTTP answers the 404 envelope and MCP an item that
+    holds its ID and ``unavailable`` alone, each exactly as for an ID that does not exist.
+
+    Both surfaces read through one engine reader, which checks the caller before it loads a
+    passage and again after.
+
+    Kills: a reader that makes neither check, which hands eng.user the passage; and a hidden
+    passage answered with anything a missing one lacks, such as its connector type.
+    """
+    keys = shared_surfaces.keys
+    async with shared_surfaces.serve() as served:
+        body = {"query": EMPLOYEES_CANARY, **SEARCH_CONTROLS}
+        search = await served.http(bearer(keys[HR_USER]), HttpRequest("POST", SEARCH_PATH, body))
+        evidence_id = next(
+            item["evidence_id"]
+            for item in search.json()["items"]
+            if EMPLOYEES_CANARY in _tokens(json.dumps(item))
+        )
+        reads: dict[tuple[str, str], tuple[httpx.Response, McpAnswer]] = {}
+        for key_name, read_id in (
+            (HR_USER, evidence_id),
+            (ENG_USER, evidence_id),
+            (ENG_USER, RANDOM_EVIDENCE),
+        ):
+            authorization = bearer(keys[key_name])
+            path = f"{EVIDENCE_PATH}/{quote(read_id, safe='')}"
+            async with served.session(authorization) as session:
+                reads[key_name, read_id] = (
+                    await served.http(authorization, HttpRequest("GET", path)),
+                    await session.call(ToolCall(EVIDENCE_TOOL, {"items": [{"chunk_id": read_id}]})),
+                )
+
+    response, answer = reads.pop((HR_USER, evidence_id))
+    assert http_outcome(response) is AccessOutcome.ALLOWED
+    passage, shown = response.json(), _shown_evidence(answer)
+    assert (passage["evidence_id"], shown["chunk_id"]) == (evidence_id, evidence_id)
+    fields = ("document_id", "document_version_id", "text")
+    assert [passage[name] for name in fields] == [shown[name] for name in fields]
+    assert EMPLOYEES_CANARY in _tokens(passage["text"])
+    for (_, read_id), (response, answer) in reads.items():
+        assert response.status_code == 404, read_id
+        assert envelope(response) == NOT_FOUND, read_id
+        assert _shown_evidence(answer) == {"chunk_id": read_id, "availability": "unavailable"}
+    hidden, missing = (_without_ids(answer, read_id) for (_, read_id), (_, answer) in reads.items())
+    assert hidden == missing
 
 
 async def _data_tools(session: McpSession) -> list[str]:
@@ -453,56 +530,38 @@ async def test_forged_identity_arguments_are_refused(
     assert shared_world.retrieval_reads() == 0
 
 
-async def _tenant_outcomes(surfaces: Surfaces, tenant: str) -> tuple[Outcome, McpAnswer, Outcome]:
-    """Search as hr.user naming ``tenant`` on both surfaces, in the query string on HTTP."""
-    authorization = bearer(surfaces.keys[HR_USER])
+@pytest.mark.parametrize(
+    ("tenant", "message"),
+    [
+        pytest.param(f" {TENANT_A} ", TENANT_ID_CHARACTER_MESSAGE, id="padded"),
+        pytest.param(f"{TENANT_A}\u00a0", TENANT_ID_CHARACTER_MESSAGE, id="no-break-space"),
+        pytest.param(f"{TENANT_A}\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+        pytest.param("*", "tenant_id must name one tenant, not *", id="wildcard"),
+        pytest.param("T" * 129, "tenant_id must be at most 128 characters", id="over-long"),
+        pytest.param("__platform__", TENANT_ID_MESSAGE, id="platform"),
+        pytest.param("Z\u00fcrich", TENANT_ID_MESSAGE, id="non-ascii"),
+    ],
+)
+async def test_malformed_tenant_is_refused_alike_on_both_surfaces(
+    shared_surfaces: Surfaces, tenant: str, message: str
+) -> None:
+    """A tenant ID no tenant can have is invalid on both surfaces, with one message.
+
+    HTTP takes it in the query string. Three of the cases print like CANARY-TENANT-A, the
+    caller's own tenant.
+
+    Kills: a transport that strips a padded tenant or ignores the refused character, which
+    searches the caller's own tenant; a transport that looks the tenant up and answers not
+    found; a transport with a tenant text of its own.
+    """
+    authorization = bearer(shared_surfaces.keys[HR_USER])
     body = {"query": "CANARY-RECRUITING", **SEARCH_CONTROLS}
     request = HttpRequest("POST", SEARCH_PATH, body, params={"tenant_id": tenant})
-    async with surfaces.serve() as served, served.session(authorization) as session:
+
+    async with shared_surfaces.serve() as served, served.session(authorization) as session:
         response = await served.http(authorization, request)
         answer = await session.call(ToolCall(SEARCH_TOOL, {**body, "tenant_id": tenant}))
-    return http_outcome(response), answer, mcp_outcome(answer)
 
-
-async def test_tenant_with_an_invisible_character_is_invalid_on_both_surfaces(
-    shared_surfaces: Surfaces,
-) -> None:
-    """A tenant holding a zero-width space is invalid on both surfaces, with one message.
-
-    Kills: a transport that strips or ignores the invisible character, which reads the
-    caller's own tenant, or looks the tenant up and answers not found.
-    """
-    http, answer, mcp = await _tenant_outcomes(shared_surfaces, INVISIBLE_TENANT)
-
-    assert (http, mcp) == (ArgumentsOutcome.INVALID,) * 2
-    assert answer.texts == (TENANT_ID_CHARACTER_MESSAGE,)
-
-
-class _PaddedTenantDiffers(Exception):
-    """HTTP refused a padded tenant as invalid while MCP stripped it and ran the search."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=_PaddedTenantDiffers,
-    reason=(
-        "HTTP checks a tenant ID with spaces around it as it is sent and refuses it, while "
-        "MCP strips the spaces before the same check and searches the caller's own tenant"
-    ),
-)
-async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> None:
-    """A tenant with a space on each side gets the same outcome on both surfaces.
-
-    Today the two transports answer it differently, so the test raises the one known
-    difference, HTTP invalid against MCP allowed, as its expected failure. Any other
-    answer fails it outright, and the same outcome on both passes it, which the strict
-    mark then reports so the mark is removed.
-
-    Kills: a padded tenant that makes either transport fail some other way, such as a 500
-    or an MCP error, passing as the known difference.
-    """
-    http, _, mcp = await _tenant_outcomes(shared_surfaces, PADDED_TENANT)
-
-    if (http, mcp) == (ArgumentsOutcome.INVALID, AccessOutcome.ALLOWED):
-        raise _PaddedTenantDiffers
-    assert http == mcp
+    assert (http_outcome(response), mcp_outcome(answer)) == (ArgumentsOutcome.INVALID,) * 2
+    assert envelope(response)["message"] == message
+    assert answer.texts == (message,)

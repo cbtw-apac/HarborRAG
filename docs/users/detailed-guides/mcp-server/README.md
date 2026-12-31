@@ -21,7 +21,7 @@ A few terms used below:
   tenant: the one its optional `tenant_id` names, or else the key's own tenant.
   A key whose grants reach every tenant must name one. A `tenant_id` is 1 to
   128 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit.
-  Spaces around it are ignored.
+  The server reads it as sent, so one with a space around it is refused.
 - A **chunk** is one indexed passage of a document; its `chunk_id` is what
   you pass to `fetch_evidence` to read and cite it.
 - **Evidence** is source text you may cite.
@@ -34,7 +34,7 @@ Every tool except `whoami` also takes the optional `tenant_id` described above.
 | --- | --- | --- | --- |
 | `vector_search` | `query` | `project_ids` and `source_ids` (1–20 IDs each, [below](#narrow-a-search-to-projects-and-sources)), `top_k` (1–20, default 5), `lane` (`dense`/`sparse`/`hybrid`, default `hybrid`), `filters`, `include_content` (default true), `score_threshold` (0.0–1.0), `mode` (`flat` only); a `facet.*` filter is refused ([below](#graph-options-are-refused)) | Matching chunks the key may read, retrieval diagnostics and cost availability |
 | `fetch_evidence` | `items[].chunk_id` (1–10 items) | Expected document and version IDs per item | Canonical text, a citation locator, and `available`/`unavailable`/`output_limit` per item; a chunk outside the key's grants is `unavailable`, like an unknown one |
-| `get_document_context` | `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered chunks, and a cursor bound to the tenant, principal and version |
+| `get_document_context` | `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered evidence chunks, and a cursor bound to the tenant, principal and version |
 | `list_sources` | None | Source-scope IDs (`source_ids`), connector types, `cursor`, `limit` (1–20) | The sources the key's grants reach that hold labelled published documents, with connector and freshness metadata and their `labels` |
 | `whoami` | None | None | The key's caller, the same body `GET /v1/me` returns: `principal_id`, `caller_kind`, `user_id`, `key_id`, `tenant_id`, `group_ids`, `grants`, `role` and `legacy_owner`, the old owner of a key moved from an earlier release or else `null`. IDs only, never names or emails |
 
@@ -96,6 +96,35 @@ project field, such as a Jira project. The `source_id` that `list_sources`
 returns is the source-scope ID, which the `source_scope_id` filter and the
 `source_ids` argument of `list_sources` itself take.
 
+## Document references
+
+Use the `document` object on each `vector_search` result, available
+`fetch_evidence` item and `get_document_context` chunk to group and cite passages.
+Search includes it even with `include_content: false`. Pass its `document_id`
+and `document_version_id` as `expected_document_id` and
+`expected_document_version_id` when fetching a chunk to pin the citation.
+
+| Fields | Meaning |
+| --- | --- |
+| `document_id`, `document_version_id` | Stable document ID and the indexed version that supplied this passage |
+| `document_kind`, `title`, `updated_at` | Document type, display title and source modification time |
+| `source_type`, `source_key`, `connection_id` | Connector type, native item key and ingestion connection |
+| `project_id` | HarborRAG source scope ID, which can differ from a provider's project ID and from the `labels.project_id` that [narrows a search](#narrow-a-search-to-projects-and-sources) |
+| `url`, `page`, `section_path` | HTTP(S) source link, first page and ordered headings |
+| `parent_document_id` | Attachment parent ID when your key's grants cover the parent; otherwise it and the attachment's `url` are `null`. A retired parent's ID can remain visible while its content is unavailable. |
+
+Each reference includes all fields. Missing values are `null`, and absent
+headings are `[]`. Older indexes may lack details such as the title or kind.
+Search fills missing source identities when possible. Fetch and context read
+the reference from the canonical chunk. The source link and the citation
+locator's `uri` omit fragments and retain only page identifiers in the query
+(`pageId`, `sourcedoc` and `file`). A rejected link leaves `url` null and
+removes `uri` from the locator.
+
+Clients with strict output schemas should accept the new nullable `document`
+field. Search requires the key in each result. Unavailable and over-budget
+fetch items return `document: null`.
+
 ## When a tool call fails
 
 A failed call carries an error code that says whose problem it is. Over MCP the
@@ -145,8 +174,10 @@ key or a changed grant takes effect within that time.
 Each deployment sets tool defaults and limits in
 [`config/mcp/server.yaml`](../../../../config/mcp/server.yaml); see
 [Tool configuration](tool-configuration.md#tool-configuration). The shipped
-file sets `vector_search` `top_k` to 5. To see the values a tenant actually
-gets, read `GET /api/tools?tenant_id=<tenant>` on the server's HTTP transport.
+file sets `vector_search` `top_k` to 5. To see the values this file gives a
+tenant, read `GET /api/tools?tenant_id=<tenant>` on the server's HTTP transport.
+A tenant's `retrieval.top_k` runtime setting replaces the `top_k` default and is
+not shown there.
 
 - For compact discovery, call `vector_search` with `include_content: false`,
   then fetch the chunks you choose with `fetch_evidence`.
@@ -156,8 +187,7 @@ gets, read `GET /api/tools?tenant_id=<tenant>` on the server's HTTP transport.
 - Every metadata and content read checks publication and permissions again
   after reading.
 - Cursors are scoped to the tenant and principal and live in process memory,
-  so a server restart invalidates them. An agent's cursors stay valid for the
-  lifetime of its tool provider, normally one run.
+  so a server restart invalidates them. They expire after 24 hours.
 
 Every tool call needs a HarborRAG key: the bearer token over HTTP, or
 `HARBORRAG_MCP_API_KEY` for a stdio server; see
@@ -221,8 +251,8 @@ Apart from a call to an unknown tool, every call passes these steps in order:
 1. **Caller**: the call's caller comes from its HarborRAG key, never from the
    arguments. A call without a usable key is refused as `unauthenticated`.
 2. **Access check**: a `tenant_id` that is not a tenant ID, such as `*` or one
-   with a space inside, is refused, and so is a malformed `project_ids` or
-   `source_ids`.
+   with a space inside or around it, is refused, and so is a malformed
+   `project_ids` or `source_ids`.
    Then the key's grants decide the tenant, which replaces the `tenant_id`
    argument, and the projects and sources the call may read, narrowed to the
    ones it names.
@@ -235,8 +265,10 @@ Apart from a call to an unknown tool, every call passes these steps in order:
    another tenant.
 6. **Execution**: the tool reads only what the access check allowed.
 7. **Result budgets**: ceilings on the result count and the serialized output.
-8. **Audit**: an owner-only JSONL record of the principal, a *digest* of the
-   arguments, and the outcome. Raw query text and keys are never written.
+8. **Audit**: an owner-only JSONL record of the principal, the tenant, a *digest*
+   of the arguments, and the outcome. A call refused before the tool runs is
+   recorded too, from an MCP client or from the Tool Playground. Raw query text and
+   keys are never written.
 
 Network transports must use an authentication provider. Local stdio opens no
 network listener, and it acts for the key in `HARBORRAG_MCP_API_KEY`: without a

@@ -113,7 +113,9 @@ be turned into a valid client (an unlisted provider, an endpoint outside the
 allowlist, a capability the provider does not support, a `secret_ref` that no
 longer resolves), or if the control plane is unreachable, the turn is answered
 from the shared catalog and the failure is logged at `ERROR` with the tenant
-and the reason. The tenant loses its own models for that turn, not its ability
+and the reason. A failure that may pass, such as a `secret_ref` that does not
+resolve, instead keeps the tenant's previous client while one is cached, and is
+retried after 10 seconds. The tenant loses its own models for that turn, not its ability
 to chat, and its model names are then limited to the shared catalog's.
 
 One malformed row is skipped on its own: the rest of the tenant's catalog is

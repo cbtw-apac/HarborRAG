@@ -15,7 +15,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -34,11 +34,7 @@ from fastapi.testclient import TestClient
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.access import api_routes, authorize_request
-from harborrag_app.api.settings import (
-    REMOVED_AUTH_VARIABLES,
-    ApiSettings,
-    reject_removed_auth_settings,
-)
+from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import (
     OPERATIONS,
     OperationSpec,
@@ -51,7 +47,6 @@ from harborrag_app.operations.principal import Principal, principal_for
 from harborrag_app.operations.schemas.common import RouteQuery
 from harborrag_app.operations.scope import Scope
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import (
@@ -74,7 +69,6 @@ from harborrag_core.security.grants import (
     ResourceRef,
 )
 from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
-from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.application.control_plane.connection_models import ConnectionRuns
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
@@ -366,6 +360,27 @@ def test_admin_key_revoked_in_the_store_stops_at_once_on_access_routes_only(
     assert access.store.row_counts() == rows_before
 
 
+def test_cached_admin_key_saves_a_project_during_a_store_outage_only_until_the_ttl(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """With the permission store down, a cached key still writes until its time to live ends.
+
+    This pins the window the access docs state. Mutant killed: a cached context served
+    past its time to live because the store that would replace it is down.
+    """
+    admin = access.headers("acl.admin")
+    project = {"project_name": "Renamed"}
+    warm = client.get("/v1/admin/projects", headers=admin)
+    access.store.fail = True
+
+    cached = client.put(f"/v1/admin/projects/{PROJECT_A}", json=project, headers=admin)
+    access.monotonic.advance(61)
+    expired = client.put(f"/v1/admin/projects/{PROJECT_A}", json=project, headers=admin)
+
+    assert (warm.status_code, cached.status_code, expired.status_code) == (200, 200, 503)
+    assert envelope(expired)["code"] == "dependency_unavailable"
+
+
 def test_key_name_the_engine_refuses_is_422_without_the_submitted_value(
     client: TestClient, access: AccessFixture
 ) -> None:
@@ -498,7 +513,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {"tenant_id": "T" * 129},
             {},
-            ("tenant_id is longer than 128 characters", "tenant_id"),
+            ("tenant_id must be at most 128 characters", "tenant_id"),
             id="over-long-query",
         ),
         pytest.param(
@@ -528,7 +543,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {},
             {"X-Tenant-Id": "T" * 129},
-            ("X-Tenant-Id is longer than 128 characters", "X-Tenant-Id"),
+            ("tenant_id must be at most 128 characters", "X-Tenant-Id"),
             id="over-long-header",
         ),
         pytest.param(
@@ -550,11 +565,47 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
             id="zero-width-space-in-query",
         ),
         pytest.param(
-            {}, {"X-Tenant-Id": "acme corp"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="space-header"
+            {"tenant_id": f" {TENANT_B} "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="padded-query",
+        ),
+        pytest.param(
+            {"tenant_id": " "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="whitespace-only-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "CANARY TENANT-B"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="inner-space-in-header",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\u00a0"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="no-break-space-in-query",
+        ),
+        pytest.param(
+            {"tenant_id": "*"},
+            {},
+            ("tenant_id must name one tenant, not *", "tenant_id"),
+            id="wildcard-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-header",
         ),
         pytest.param({"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="dash-query"),
         pytest.param(
-            {"tenant_id": "*"}, {"X-Tenant-Id": "*"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="star"
+            {"tenant_id": "*"},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-in-both",
         ),
     ],
 )
@@ -565,16 +616,21 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     headers: dict[str, str],
     expected: tuple[str, str],
 ) -> None:
-    """A tenant ID that breaks the rule answers 422 unread, naming the field that carried it.
+    """A tenant ID that breaks the rule answers 422 unread, with the text MCP gives.
+
+    The error names the field that carried it.
 
     The key reaches every tenant, so a malformed tenant that got through would be looked
     up in the permission store, where PostgreSQL cannot hold a NUL.
 
     Mutants killed: the 128-character limit lost when the query parameter left the
     signature; a control character, NUL included, passed on as a tenant, which gave 404
-    here and an outage on PostgreSQL; format characters and line separators passed on;
-    the header's length checked before its characters, which answers a NUL with the
-    length text; a malformed header reported as the query parameter the caller never sent.
+    here and an outage on PostgreSQL; format characters, line separators and spaces passed
+    on; ``*`` passed on, which fails the access scope and answers 500; the header's length
+    checked before its characters, which answers a NUL with the length text; a
+    whitespace-only tenant read as naming none, which reads the key's own tenant where MCP
+    refuses the call; a malformed header reported as the query parameter the caller never
+    sent; an ID no store can be named after passed on, which answers not found.
     """
     access.store.seed_grant(
         Grant(
@@ -899,40 +955,6 @@ def test_scope_records_a_personal_key_as_a_user_and_a_service_key_as_a_key(
     assert scope.actor == access.caller.principal_id
 
 
-@pytest.mark.parametrize("name", ["HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET"])
-def test_removed_auth_settings_refuse_start(name: str) -> None:
-    """Kills the removed setting silently ignored."""
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({name: "none"})
-
-    assert name in REMOVED_AUTH_VARIABLES
-    assert name in str(raised.value)
-    reject_removed_auth_settings({name: ""})
-
-
-def test_removed_auth_setting_message_never_holds_its_value() -> None:
-    """Kills a refusal that echoes the old signing secret."""
-    secret = "sentinel-signing-secret-0123456789abcdef"
-
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({"HARBORRAG_AUTH_SECRET": secret})
-
-    assert secret not in str(raised.value)
-
-
-def test_mcp_auth_mode_is_not_a_removed_setting() -> None:
-    """Kills a refusal that matches the MCP server's own ``HARBORRAG_MCP_AUTH_MODE``."""
-    reject_removed_auth_settings({"HARBORRAG_MCP_AUTH_MODE": "api_key"})
-
-
-def test_app_factory_refuses_a_removed_auth_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kills the factory not calling ``reject_removed_auth_settings``."""
-    monkeypatch.setenv("HARBORRAG_AUTH_MODE", "none")
-
-    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_MODE"):
-        create_fastapi_app(ApiSettings())
-
-
 def test_raw_key_never_logged(
     client: TestClient, access: AccessFixture, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -949,48 +971,3 @@ def test_raw_key_never_logged(
         raw = access.keys[name]
         assert raw not in caplog.text
         assert raw.partition(".")[2] not in caplog.text
-
-
-@dataclass
-class _RecordingResources:
-    """Access resources that record closing and can refuse to start."""
-
-    service: AccessService
-    refuse: bool = False
-    closed: bool = False
-
-    async def start(self) -> None:
-        if self.refuse:
-            raise HarborConfigurationError("HARBORRAG_ACCESS_DB_URL names a login that can write")
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-def test_lifespan_refuses_to_start_when_the_access_login_is_refused(
-    app: FastAPI, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Kills ``start`` never awaited, which skips the access login's write check."""
-    resources = _RecordingResources(access.service, refuse=True)
-    monkeypatch.setattr(api_app, "select_access_resources", lambda: resources)
-
-    with pytest.raises(HarborConfigurationError), TestClient(app):
-        pass
-
-    assert resources.closed
-
-
-def test_lifespan_serves_with_the_access_service_and_closes_it(
-    app: FastAPI, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Kills the access resources left open at shutdown."""
-    resources = _RecordingResources(access.service)
-    monkeypatch.setattr(api_app, "select_access_resources", lambda: resources)
-
-    with TestClient(app) as test_client:
-        response = test_client.get("/v1/me", headers=access.headers("hr.user"))
-        assert app.state.access_service is access.service
-        assert not resources.closed
-
-    assert response.status_code == 200
-    assert resources.closed

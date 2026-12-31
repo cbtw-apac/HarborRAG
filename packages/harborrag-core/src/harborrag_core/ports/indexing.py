@@ -29,7 +29,7 @@ from harborrag_core.schemas.vector import (
 )
 
 GRAPH_ACCESS_REQUIRED_MESSAGE = "graph read requires the caller's access scope"
-"""Message of the refusal a graph read gives a missing or tenant-shared scope."""
+"""Message of the refusal a graph read gives a missing scope."""
 
 
 def require_graph_access(access_scope: object) -> GraphAccessScope:
@@ -39,17 +39,17 @@ def require_graph_access(access_scope: object) -> GraphAccessScope:
     a scope the store refuses. An empty scope is accepted and reads nothing.
 
     Args:
-        access_scope: The caller's scope. ``None``, a tenant-shared scope and any other
-            value are refused.
+        access_scope: The caller's scope. ``None`` and any value that is not a
+            ``GraphAccessScope`` are refused.
 
     Returns:
         ``access_scope`` unchanged.
 
     Raises:
-        HarborAccessFilterRequiredError: ``access_scope`` is missing or tenant-shared.
+        HarborAccessFilterRequiredError: ``access_scope`` is missing.
     """
     match access_scope:
-        case GraphAccessScope(tenant_shared=False) as granted:
+        case GraphAccessScope() as granted:
             return granted
         case _:
             raise HarborAccessFilterRequiredError(GRAPH_ACCESS_REQUIRED_MESSAGE)
@@ -183,7 +183,7 @@ class KnowledgeGraphRepositoryPort(Protocol):
             The walked nodes and relations, and whether ``max_nodes`` cut them.
 
         Raises:
-            HarborAccessFilterRequiredError: ``access_scope`` is missing or tenant-shared.
+            HarborAccessFilterRequiredError: ``access_scope`` is missing.
         """
         ...
 

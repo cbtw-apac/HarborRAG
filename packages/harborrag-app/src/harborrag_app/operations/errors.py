@@ -29,6 +29,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
     TenantRequiredError,
 )
+from harborrag_core.models.errors import HarborModelError
 
 CATALOG: Mapping[str, int] = {
     "tenant_required": 400,
@@ -37,6 +38,7 @@ CATALOG: Mapping[str, int] = {
     "closed_under_acl": 403,
     "graph_search_closed": 403,
     "not_found": 404,
+    "method_not_allowed": 405,
     "already_exists": 409,
     "already_running": 409,
     "session_busy": 409,
@@ -68,7 +70,7 @@ DEFAULT_CODES: Mapping[int, str] = {
     401: "unauthenticated",
     403: "forbidden",
     404: "not_found",
-    405: "not_found",
+    405: "method_not_allowed",
     409: "invalid_state",
     412: "precondition_failed",
     413: "payload_too_large",
@@ -84,6 +86,7 @@ OPAQUE_ERRORS = (
     HarborConfigurationError,
     HarborSecretDecryptionError,
     HarborAccessFilterRequiredError,
+    HarborModelError,
 )
 INTERNAL_MESSAGE = "the server could not complete the request"
 
@@ -114,7 +117,7 @@ class ErrorBody:
     Attributes:
         status: HTTP status, which the CLI maps onto its exit code.
         code: Stable string from ``CATALOG``.
-        message: Client-safe text; opaque for configuration and secret failures.
+        message: Client-safe text; opaque for configuration, secret and model failures.
         details: ``[{field, issue}]``, ``{"dependency": name}``, other details, or ``None``.
     """
 

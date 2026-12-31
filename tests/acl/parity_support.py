@@ -31,6 +31,9 @@ from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import StreamableHttpTransport
 from mcp.types import TextContent
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    UNAVAILABLE_MESSAGE,
+)
 from harborrag_app.api.auth.tenancy import TENANT_HEADER
 from harborrag_core.contracts.access import AccessOutcome
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, CanaryCorpus
@@ -55,6 +58,10 @@ NARROWED_QUERY = "CANARY"
 """The query of every scenario that names a project, a source or a tenant."""
 RANDOM_PROJECT = "prj_random"
 RANDOM_SOURCE = "src_random"
+ACCESS_CODES: Mapping[int, str] = MappingProxyType(
+    {403: "forbidden", 503: "dependency_unavailable"}
+)
+"""The error code of an access refusal, for each status other refusals share."""
 type ClientOpener = Callable[
     [str | None], AbstractAsyncContextManager[Client[StreamableHttpTransport]]
 ]
@@ -218,7 +225,9 @@ def http_outcome(response: httpx.Response) -> Outcome:
 
     Returns:
         ``ALLOWED`` for 200, the refusal of 401, 403, 404, 503 and a ``tenant_required``
-        400, and ``INVALID`` for any other 400 or 422.
+        400, and ``INVALID`` for any other 400 or 422. A 403 or 503 that no access check
+        made fails the check: its error code is not the one in ``ACCESS_CODES``, or the 503
+        names another dependency than the permission store.
     """
     statuses: Mapping[int, Outcome] = {
         200: AccessOutcome.ALLOWED,
@@ -236,6 +245,11 @@ def http_outcome(response: httpx.Response) -> Outcome:
             else ArgumentsOutcome.INVALID
         )
     assert response.status_code in statuses, response.status_code
+    if response.status_code in ACCESS_CODES:
+        error = response.json()["error"]
+        refusal = f"{error['code']}: {error['message']}"
+        assert error["code"] == ACCESS_CODES[response.status_code], refusal
+        assert response.status_code != 503 or error["message"] == UNAVAILABLE_MESSAGE, refusal
     return statuses[response.status_code]
 
 
@@ -443,8 +457,16 @@ class Surfaces(Protocol):
         """Start both transports for the block."""
         ...
 
-    async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
-        """Let every cached context expire, then tell whether ``settled`` holds."""
+    async def past_ttl(self, settled: Callable[[], Awaitable[bool]], *, what: str) -> None:
+        """Let every cached context expire, then require that ``settled`` holds.
+
+        Args:
+            settled: Tells whether both surfaces show a change of access.
+            what: The change, named in the failure beside the times it was given.
+
+        Raises:
+            AssertionError: The change does not show although every context has expired.
+        """
         ...
 
     async def point_count(self, tenant_id: str) -> int | None:
@@ -461,6 +483,8 @@ ADMIN_KEYS = "/v1/admin/keys"
 ADMIN_PAGE = {"limit": "100"}
 TEST_KEY_DAYS = 1
 """Lifetime of every key a test issues through the admin API, in days."""
+RESET_ADVICE = "reset the test tenants with `harborrag acl canary-reset --yes`"
+"""How to bring back a corpus group or grant that a stack has lost."""
 
 
 @dataclass(frozen=True)
@@ -491,9 +515,11 @@ class TenantAdmin:
         self._authorization = bearer(raw_key)
 
     async def group_id(self, name: str) -> str:
-        """Return the ID of the tenant's group called ``name``."""
+        """Return the ID of the tenant's group called ``name``, failing without one."""
         groups = await self._listed(ADMIN_GROUPS, {})
-        return next(str(group["group_id"]) for group in groups if group["name"] == name)
+        found = [str(group["group_id"]) for group in groups if group["name"] == name]
+        assert found, f"CANARY-TENANT-A has no group {name}; {RESET_ADVICE}"
+        return found[0]
 
     async def grants(self, group_id: str) -> list[Mapping[str, object]]:
         """Return every grant the group holds."""
@@ -580,9 +606,13 @@ async def _hr_employees_grants(admin: TenantAdmin, ids: CorpusIds) -> list[str]:
 
 
 async def revoke_hr_employees(admin: TenantAdmin, ids: CorpusIds) -> None:
-    """Revoke the HR group's reader grant on the EMPLOYEES source."""
-    (grant_id,) = await _hr_employees_grants(admin, ids)
-    await admin.revoke_grant(grant_id)
+    """Revoke the HR group's one reader grant on the EMPLOYEES source, failing without it."""
+    held = await _hr_employees_grants(admin, ids)
+    assert len(held) == 1, (
+        f"the {HR_GROUP} group holds {len(held)} grants on the EMPLOYEES source, not one; "
+        f"{RESET_ADVICE}"
+    )
+    await admin.revoke_grant(held[0])
 
 
 @asynccontextmanager
@@ -594,7 +624,8 @@ async def hr_employees_kept(
     A revocation whose answer was lost may still have been applied, so the grant is looked
     up, never assumed. It is given back before the block too, because an interrupted run may
     have left it missing. Each time, both surfaces must find EMPLOYEES again before anything
-    else reads the world.
+    else reads the world. When the block fails, its own failure is raised even if the grant
+    does not come back; a note on it says so.
 
     Args:
         admin: The tenant admin.
@@ -605,13 +636,21 @@ async def hr_employees_kept(
     async def restore() -> None:
         if not await _hr_employees_grants(admin, surfaces):
             await admin.grant(await admin.group_id(HR_GROUP), employees_target(surfaces))
-        assert await surfaces.past_ttl(found), "HR does not read EMPLOYEES again"
+        await surfaces.past_ttl(found, what="HR reading EMPLOYEES again")
 
     await restore()
     try:
         yield
-    finally:
-        await restore()
+    except BaseException as failure:
+        try:
+            await restore()
+        except Exception as lost:  # noqa: BLE001 - the block's own failure is raised, this is its note
+            failure.add_note(
+                f"HR's grant on EMPLOYEES did not come back either ({type(lost).__name__}: "
+                f"{lost}); {RESET_ADVICE}"
+            )
+        raise
+    await restore()
 
 
 @asynccontextmanager

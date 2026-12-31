@@ -49,6 +49,7 @@ from harborrag_engine.ingestion.source.models import (
 from harborrag_engine.ingestion.source.tasks import source_scan_id
 from harborrag_runtime.ingestion.composition import IngestionRuntime
 from harborrag_runtime.ingestion.connections import SourceLabelResolver
+from harborrag_runtime.ingestion.source.service import ProcessingProfileMismatchError
 from harborrag_runtime.ingestion.source.skips import run_skip_summary
 
 from .activity_observability import ActivityObservability
@@ -288,7 +289,15 @@ class SourceActivitiesMixin:
         """
         with _source_log_context(source), self._observability.boundary("DiscoverSourceItems"):
             try:
+                self._runtime.sources.require_expected_processing(
+                    source.processing, source.run_settings
+                )
                 return await self._discover_source_items(source)
+            except ProcessingProfileMismatchError as error:
+                raise ApplicationError(
+                    str(error),
+                    type="processing_profile_mismatch",
+                ) from error
             except HarborConflictError:
                 if not await self._runtime.sources.is_cancelled(source.task_id):
                     raise
@@ -596,7 +605,11 @@ class SourceActivitiesMixin:
     async def record_source_failure(self, request: SourceFailureInput) -> None:
         """Record the source ingestion failure."""
         with self._observability.boundary("RecordSourceFailure"):
-            await self._runtime.sources.fail(request.task_id, error_code=request.error_code)
+            await self._runtime.sources.fail(
+                request.task_id,
+                error_code=request.error_code,
+                detail=request.detail,
+            )
 
     @activity.defn(name="harborrag.finalize_source_ingestion")
     async def finalize_source_ingestion(

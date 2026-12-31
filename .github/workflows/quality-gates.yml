@@ -5,7 +5,7 @@ on:
   push:
     branches: [ main, dev/**, release/** ]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -15,7 +15,6 @@ on:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
-         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
          github.event.pull_request.number ||
          (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
          github.run_id }}
@@ -29,7 +28,7 @@ permissions:
 # The gates run as parallel jobs so one failure does not hide the others' results.
 jobs:
   lint:
-    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.event_name != 'schedule'
     name: Lint and architecture
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -90,7 +89,7 @@ jobs:
         run: uv run make compile
 
   typecheck:
-    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.event_name != 'schedule'
     name: Type check
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -121,7 +120,7 @@ jobs:
         run: uv run make typecheck
 
   audit:
-    if: github.event.pull_request.draft != true && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.event.pull_request.draft != true
     name: Dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -155,15 +154,6 @@ jobs:
       #   parsers. Reached only through ImageMath with a -1 operand; neither HarborRAG
       #   nor its installed dependencies call ImageMath.
       #   REMOVE when Pillow ships a fixed release and uv.lock picks it up.
-      #
-      # CVE-2026-145808 / GHSA-p9cj-vqc4-6qf6 - transformers `serve` does not enforce
-      #   its model pin in /load_model and /v1/audio/transcriptions. Fixed in 5.25.0,
-      #   which needs huggingface-hub>=2.4, but the litellm pin (<1.106.5) and
-      #   docling-slim 2.134 both require huggingface-hub<2. transformers is
-      #   transitive via the Docling PDF extras only, and HarborRAG never runs
-      #   `transformers serve`.
-      #   REMOVE when litellm and Docling are upgraded so uv.lock reaches
-      #   transformers>=5.25.0.
       - name: Audit locked Python dependencies
         run: |
           uv export --frozen --all-packages --all-extras --no-dev \
@@ -175,20 +165,16 @@ jobs:
             --ignore-vuln CVE-2026-69112 \
             --ignore-vuln GHSA-4j2p-28q2-5m79 \
             --ignore-vuln CVE-2026-137940 \
-            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
-            --ignore-vuln CVE-2026-145808 \
-            --ignore-vuln GHSA-p9cj-vqc4-6qf6
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   # Branch rules require a check named build-test, so this job keeps that name and
   # passes only when every gate above passed.
   build-test:
-    name: >-
-      ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'Quality deferred' ||
-          github.event.pull_request.draft && 'Draft quality' || 'build-test' }}
+    name: ${{ github.event.pull_request.draft && 'Draft quality' || 'build-test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [lint, typecheck, audit]
-    if: always() && github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    if: always() && github.event_name != 'schedule'
     steps:
       - name: Every planned gate passed
         env:

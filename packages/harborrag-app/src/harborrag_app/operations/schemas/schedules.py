@@ -11,7 +11,12 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel, RouteQuery
+from harborrag_app.operations.schemas.common import (
+    ApiModel,
+    RouteQuery,
+    StorableConnectionRef,
+    StorableId,
+)
 from harborrag_app.operations.schemas.connections import ID_PATTERN
 
 ScheduleOperationName = Literal["start_ingestion"]
@@ -24,8 +29,8 @@ class ScheduleInputIn(ApiModel):
     Scheduled ingestions refuse ``item_refs`` and ``updated_after``.
     """
 
-    project_id: str = Field(min_length=1)
-    connection_id: str = Field(min_length=1)
+    project_id: StorableId
+    connection_id: StorableId
     mode: Literal["incremental", "force"] = Field("incremental", description="start_ingestion only")
 
 
@@ -91,8 +96,10 @@ class SchedulePauseRequest(ApiModel):
 class ScheduleListQuery(RouteQuery):
     """Filters and paging for listing schedules."""
 
-    project_id: str | None = None
-    connection_ref: str | None = Field(None, description="Connection ref: project_id/connection_id")
+    project_id: StorableId | None = None
+    connection_ref: StorableConnectionRef | None = Field(
+        None, description="Connection ref: project_id/connection_id"
+    )
     operation: ScheduleOperationName | None = Field(
         None, description="The operation each slot calls"
     )

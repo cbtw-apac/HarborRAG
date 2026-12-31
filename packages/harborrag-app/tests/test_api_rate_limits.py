@@ -21,6 +21,7 @@ from harborrag_app.api.auth.access import AuthorizedRequest, api_routes, authori
 from harborrag_app.api.deadline import enforce_deadline
 from harborrag_app.api.rate_limit import LocalRateLimiter, RedisRateLimiter
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations import LocalOperations
 from harborrag_app.operations.contract import OPERATIONS, OperationSpec, RouteAccess, RouteClass
 from harborrag_core.base import utc_now
 from harborrag_core.domain.project import Project
@@ -211,6 +212,43 @@ def test_a_handler_past_its_deadline_is_504(
 
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "deadline_exceeded"
+
+
+class _ConnectTimeoutError(TimeoutError):
+    """The driver's own timeout for a database that accepts a connection and stays silent."""
+
+    __module__ = "asyncpg.connect_utils"
+
+
+@pytest.mark.parametrize(
+    ("operation", "path"),
+    [("list_projects", "/v1/admin/projects"), ("list_ingestions", "/v1/admin/ingestions")],
+    ids=["plain", "capacity-limited"],
+)
+def test_a_dependencys_own_timeout_is_not_the_deadline(
+    client: TestClient,
+    access: AccessFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    path: str,
+) -> None:
+    """A database that never answers is a 503 that names it, not the server's deadline.
+
+    Mutant killed: every ``TimeoutError`` of a handler reported as the deadline, which
+    sends the operator to the API instead of the database.
+    """
+
+    async def silent(*_: object, **__: object) -> None:
+        raise _ConnectTimeoutError
+
+    monkeypatch.setattr(LocalOperations, operation, silent)
+    quiet = TestClient(client.app, raise_server_exceptions=False)
+
+    response = quiet.get(path, headers=access.headers("DEFAULT.admin"))
+
+    error = response.json()["error"]
+    assert (response.status_code, error["code"]) == (503, "dependency_unavailable")
+    assert error["details"] == {"dependency": "postgres"}
 
 
 def test_every_v1_route_runs_under_the_deadline(client: TestClient) -> None:

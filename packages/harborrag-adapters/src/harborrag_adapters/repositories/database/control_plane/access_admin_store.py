@@ -45,6 +45,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     UnknownReferenceError,
 )
+from harborrag_core.domain.project_removal import is_deleting
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     GrantId,
@@ -81,6 +82,7 @@ from harborrag_core.security.access_admin import (
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 
 from .access_admin_audit import audit_row
+from .mapping import job_to_domain, project_to_domain
 from .permission_reader import (
     _caller_statement,
     _groups_and_grants,
@@ -722,21 +724,22 @@ class _ChangeWriter:
             raise _unknown("source is being removed", "source_id")
 
     async def _check_grant_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
-        """Check that the project exists and no cascade is removing it."""
-        if not await self._exists(
-            sa.select(ProjectRow.id).where(
+        """Check that the project exists and no job is deleting this very row."""
+        project = await self.session.scalar(
+            sa.select(ProjectRow).where(
                 ProjectRow.id == project_id, ProjectRow.tenant_id == tenant_id
             )
-        ):
+        )
+        if project is None:
             raise _unknown("project not found in tenant", "project_id")
-        if await self._exists(
-            sa.select(JobRow.id).where(
+        running = await self.session.scalars(
+            sa.select(JobRow).where(
                 JobRow.project_id == project_id,
                 JobRow.tenant_id == tenant_id,
-                JobRow.job_type == "delete_project",
                 JobRow.status == "running",
             )
-        ):
+        )
+        if any(is_deleting(job_to_domain(job), project_to_domain(project)) for job in running):
             raise _unknown("project is being removed", "project_id")
 
     async def _insert_user(self, change: NewUser) -> None:

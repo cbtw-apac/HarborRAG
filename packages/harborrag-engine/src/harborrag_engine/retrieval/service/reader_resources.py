@@ -11,6 +11,7 @@ from harborrag_core.topology.search import TopologySearchPort
 from harborrag_engine.security import AccessService
 
 from .contracts import DocumentSnapshotReader, KnowledgeGraphReader, SourceCatalogReader
+from .document_refs import DocumentRefResolver
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,7 @@ class ReaderResources:
         graph: Knowledge graph, when configured.
         summaries: Summary views, when configured.
         object_store_hosts: Hosts whose links no citation may show.
+        document_refs: Completes document references; ``None`` leaves legacy gaps null.
     """
 
     vectors: VectorRepositoryPort
@@ -38,3 +40,4 @@ class ReaderResources:
     graph: KnowledgeGraphReader | None
     summaries: SummaryReaderPort | None = None
     object_store_hosts: frozenset[str] = frozenset()
+    document_refs: DocumentRefResolver | None = None

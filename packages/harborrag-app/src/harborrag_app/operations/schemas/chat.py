@@ -13,7 +13,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
+from harborrag_app.operations.schemas.common import (
+    MAX_CONNECTION_REF_CHARACTERS,
+    MAX_ID_CHARACTERS,
+    ApiModel,
+    StorableId,
+    VerbatimText,
+)
+from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN
 
 MAX_TITLE_INPUT = 1_000
 """Input-hygiene cap on a session title, well above the stored length; the domain trims and truncates titles."""
@@ -29,10 +36,8 @@ class ChatSessionCreateRequest(ApiModel):
         max_length=MAX_TITLE_INPUT,
         description="Blank leaves the session untitled until its first answer names it",
     )
-    project_id: str | None = Field(
+    project_id: StorableId | None = Field(
         default=None,
-        min_length=1,
-        max_length=128,
         description="Scope for every turn; fixed. Retrieval reads only this project's connections",
     )
     profile_id: str | None = Field(
@@ -82,6 +87,16 @@ class Citation(ApiModel):
     snippet: VerbatimText = Field(description="The cited passage, up to about 300 characters")
     url: str | None = Field(description="Link to the original item")
     page: int | None = Field(description="Page in an attachment")
+    document_version_id: str | None = Field(
+        default=None, description="Version of the source document this chunk was indexed from"
+    )
+    document_kind: str | None = Field(default=None, description="The source document's kind")
+    section_path: list[str] = Field(
+        default_factory=list, description="Heading trail of the cited passage, root first"
+    )
+    source_item_id: str | None = Field(
+        default=None, description="Identifier of the source item the chunk came from"
+    )
 
 
 class Message(ApiModel):
@@ -99,22 +114,21 @@ class Message(ApiModel):
     redacted: bool = Field(
         default=False,
         description="true for an answer made under other access than the key has in the "
-        "tenant now, or before access control; its content is empty and it has no citations",
+        "tenant now, or before access control, or that cites a document the key can no longer "
+        "read; its content is empty and it has no citations",
     )
 
 
-PROJECT_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
-MAX_PROJECT_REF_LENGTH = 128
 ProjectRef = Annotated[
     str,
-    StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
+    StringConstraints(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=RESOURCE_ID_PATTERN),
 ]
-"""A project ID, as ``projects.id`` holds it."""
+"""A project ID that search and chat narrow to. An imported project may have one it refuses."""
 ConnectionRef = Annotated[
     str,
     StringConstraints(
         min_length=3,
-        max_length=192,
+        max_length=MAX_CONNECTION_REF_CHARACTERS,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*/[a-z0-9][a-z0-9_-]{0,62}$",
     ),
 ]
@@ -239,6 +253,12 @@ class Usage(ApiModel):
     completion_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(ge=0)
     cost_usd: float | None
+    citations_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Markers removed from the answer: invented (naming no retrieved passage) "
+        "or naming a passage outside the turn's allowed source scopes",
+    )
 
 
 class ChatCompletionResponse(ApiModel):

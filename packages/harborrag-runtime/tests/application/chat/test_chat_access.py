@@ -7,6 +7,7 @@ every request it gets. People are synthetic. Each security test names the mutant
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 
 import pytest
@@ -18,7 +19,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest
-from harborrag_core.schemas.ids import SourceId, TenantId
+from harborrag_core.schemas.ids import DocumentId, SourceId, TenantId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     PROJECT_A,
@@ -44,7 +45,7 @@ from harborrag_runtime.memory.access import MemoryAccess
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.retrieval.facades import RetrievalFacade
 from harborrag_runtime.testing.acl_world import canary_connection_catalog
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade, FakeRuntime
 from harborrag_runtime.testing.chat_service_double import (
     ChatServiceFixture,
     FakeConnectionCatalog,
@@ -85,6 +86,12 @@ class _RecordingRetrieval:
         """Record the request and decide it with the access service."""
         self.checks.append(request)
         return await self._access.check_request(caller, request)
+
+    async def readable_documents(
+        self, scope: AccessScope, document_ids: Collection[DocumentId]
+    ) -> frozenset[DocumentId]:
+        """Look the documents up with the access service."""
+        return await self._access.readable_documents(scope, document_ids)
 
     async def search(self, request: RetrievalRequest) -> RetrievalResponse:
         """Record the search and return the scripted response, empty by default."""
@@ -154,7 +161,7 @@ def _world(
         store, AccessServiceOptions(environment=KEY_ENVIRONMENT), monotonic=clock
     )
     retrieval = _RecordingRetrieval(access, response)
-    chat = FakeChatFacade(answer=answer)
+    chat = FakeChatFacade(ChatScript(answer=answer))
     app = _ChatApp(retrieval, chat, catalog)
     return _World(store, dict(keys), clock, access, retrieval, chat, app)
 

@@ -195,6 +195,7 @@ def _reader(
         snapshots=snapshots if snapshots is not None else Snapshots(),
         chunks=chunks if chunks is not None else _default_chunks(),
         object_store_hosts=frozenset(),
+        document_refs=None,
     )
     return DocumentContextReader(resources)  # type: ignore[arg-type]
 
@@ -213,6 +214,7 @@ async def test_a_reader_without_snapshots_is_not_configured() -> None:
             snapshots=None,
             chunks=_default_chunks(),
             object_store_hosts=frozenset(),
+            document_refs=None,
         )  # type: ignore[arg-type]
     )
 

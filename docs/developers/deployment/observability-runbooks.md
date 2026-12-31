@@ -1,10 +1,12 @@
 # Observability runbooks
 
-Respond to each HarborRAG alert: what it means, where to look, how to fix it and how to
-confirm the fix. Every alert carries a `side` label (`online`, `offline` or `shared`), a
-`dashboard` annotation naming the Grafana dashboard to open, and a link to its section here.
-Critical alerts go to the on-call webhook and warnings to the team webhook. Both are set in
-`env/.env.monitoring`; see [Run the monitoring stack](README.md#run-the-monitoring-stack).
+Respond to each HarborRAG alert: what it means, where to look, how to fix it and how to confirm
+the fix. Every alert carries a `side` label (`online`, `offline` or `shared`), a `dashboard`
+annotation naming the Grafana dashboard to open, and a link to its section here. The three
+alerts on declared schedules carry no link; see [Monitor declared
+runs](../../users/scheduled-ingestion.md#monitor-declared-runs). Critical alerts go to the
+on-call webhook and warnings to the team webhook. Both are set in `env/.env.monitoring`; see
+[Run the monitoring stack](README.md#run-the-monitoring-stack).
 
 Every section assumes the monitoring stack is running and the services export telemetry, as
 [Turn telemetry export on](README.md#turn-telemetry-export-on) describes. Thresholds shared by
@@ -66,8 +68,8 @@ failed for a caller or deployment reason do not count: `invalid_request`, `query
 `harborrag:threshold:mcp_p95_seconds` (2 seconds until a baseline exists) for 15 minutes.
 
 1. Open MCP and retrieval. The *p95* column of *Per-tool summary* names the slow tool.
-2. *Mean time per retrieval step* shows whether dense embedding, the vector query, graph
-   expansion or evidence loading grew.
+2. *Mean time per retrieval step* shows whether dense embedding, the vector query or evidence
+   loading grew.
 3. Open Online overview's *Host memory and CPU*. A shaded ingestion run under a CPU peak means
    a sync is starving MCP on the shared host.
 
@@ -78,12 +80,11 @@ than the service, change the recording rule, not the alert.
 
 **Severity:** warning, online. In the last hour, successful retrieval calls returned no result
 at least twice as often as over the last 7 days, and more than 10% of the time. Retrieval calls
-are `vector_search` and the graph tools; a subgraph with no relations counts as empty.
+are `vector_search` calls, because the MCP server serves no graph tool in this release.
 
 1. Open MCP and retrieval. *Empty-result rate by tool* shows which tool returns nothing.
 2. Check Ingestion and schedules for a failed or partial run: a source that lost its index
-   returns nothing for its queries. If the empty tool is a graph tool, MCP and retrieval's
-   *Stale or unpublished candidates dropped* shows whether the graph projection lags behind.
+   returns nothing for its queries.
 3. A spike after a deploy points at the deploy; the dashboards mark each deploy.
 
 **Verify:** *Empty-result rate, 1 h* returns to its usual level.
@@ -170,8 +171,8 @@ The caller never saw these candidates. As with drift, a single drop fires the al
 monitoring can fire it again for older drops, and reads by ID never count.
 
 1. Open MCP and retrieval, which the alert names. *Final-check drops by reason*, in its
-   *Access* row at the bottom, counts the MCP server's drops; the same panel on Online
-   overview counts every service.
+   *Access* row at the bottom, counts the drops of the MCP server and the MCP Explorer; the
+   same panel on Online overview counts every service.
 2. Find the requests in Loki as in step 2 of
    [Access drift out of grant](#access-drift-out-of-grant), with the alert's reason in place
    of `out_of_scope`.
@@ -201,7 +202,9 @@ for the API and the MCP server.
 
 Each protected HTTP request that reaches its key check writes one decision record, and so
 does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
-that runs several searches still writes one record, whose counts add up all of them. A
+that runs several searches still writes one record, whose counts add up all of them. An
+HTTP request refused with `429` for its key's rate limit writes one record too, with the
+decision `allowed`: the limit is charged after the key check passed. A
 request with a valid key whose `X-Tenant-Id` header and `tenant_id` query parameter name
 different tenants is recorded with its key and no tenant. A key's request for the MCP
 server's tool catalog, `GET /api/tools`, writes one record named `list_tools`. An MCP
@@ -219,7 +222,7 @@ tool that is not served counts as `unknown` and is audited. It writes a record, 
   its `tenant_id`.
 - A request cancelled before its key was checked, because it says nothing about access or
   about the permission store. One cancelled later, during its access check, is recorded as
-  `unavailable`.
+  `unavailable`, and so is one whose access check fails with an unexpected error.
 
 The `reason` label of `harborrag_mcp_auth_failures_total` tells its refusals apart:
 
@@ -241,7 +244,7 @@ A record's Loki line has these fields:
 | `key_id` | The public ID of the verified key, never the key; absent when no key was verified |
 | `caller_kind`, `caller_id` | Whether the key acts for a person or a service group, and which one |
 | `tenant_id` | The tenant the access check let the request reach, else absent |
-| `project_id` | The one project the request named, if any |
+| `project_id` | The one project the request named, if the access check let it through, else absent |
 | `transport_kind`, `operation` | `http` or `mcp`, and the route or tool name |
 | `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required`, `unavailable` or `invalid_request` |
 | `grants_count` | The number of grants the caller holds |
@@ -408,15 +411,16 @@ schedule whose runs fell due while Temporal itself was down catches up only with
 **Severity:** warning, offline. On one task queue, the p95 time activities waited for a free
 worker slot stayed above `harborrag:threshold:temporal_pickup_p95_seconds` (120 seconds) for 30
 minutes. The worker records this wait, so a stopped worker never triggers the alert; [Ingestion
-worker down](#ingestion-worker-down) catches that case.
+worker down](#ingestion-worker-down) catches that case. To check the workers, run
+`docker ps --filter name=temporal-worker`.
 
 1. Open Ingestion and schedules. *Temporal pickup delay per task queue* names the queue.
 2. *Activity slots in use per task queue* shows whether its slots stay at the dashed line,
    `worker.max_concurrent_activities` in `config/temporal.yaml`.
 3. If the slots are full and Online overview's *Host memory and CPU* shows free CPU, give the
    worker more capacity: raise `HARBORRAG_TEMPORAL_WORKER_REPLICAS` in `env/.env.temporal`, or
-   raise `worker.max_concurrent_activities` and rebuild the worker, which bakes that file in,
-   with `scripts/deployment/dev.sh worker --build`. If the CPU is busy too, the host is the
-   limit: spread the schedules out instead.
+   raise `worker.max_concurrent_activities` and restart the worker as in
+   [Edit the configuration](../../../deploy/temporal/README.md#edit-the-configuration). If the CPU is
+   busy too, the host is the limit: spread the schedules out instead.
 
 **Verify:** the pickup delay falls back to seconds and the alert resolves.

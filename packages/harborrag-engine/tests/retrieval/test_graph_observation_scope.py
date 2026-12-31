@@ -18,9 +18,7 @@ CANDIDATE = VectorSearchResult(
     id="point-1", score=0.9, raw_score=0.9, payload={"chunk_id": "chunk-1"}
 )
 CONTEXT = StorageOperationContext.for_access(reader_access())
-TENANT_SHARED_CONTEXT = StorageOperationContext.for_access(
-    reader_access().model_copy(update={"corpus_mode": "tenant_shared"})
-)
+"""A reader whose grants cover the whole tenant."""
 
 
 class _Authorizer:
@@ -82,16 +80,38 @@ async def test_observation_walks_under_the_resolved_scope() -> None:
     )
 
 
+class _NothingReadable(_Authorizer):
+    """Reader permissions without a single readable snapshot."""
+
+    async def allowed_document_ids(
+        self, tenant_id: str, *, access: AccessContext, limit: int = 10000
+    ) -> tuple[str, ...]:
+        """Return no document."""
+        del tenant_id, access, limit
+        return ()
+
+    async def allowed_source_scope_ids(
+        self, tenant_id: str, *, access: AccessContext, limit: int = 10000
+    ) -> tuple[str, ...]:
+        """Return no source scope."""
+        del tenant_id, access, limit
+        return ()
+
+
 @pytest.mark.asyncio
-async def test_observation_under_a_tenant_shared_scope_is_refused_by_the_graph() -> None:
-    """Kills the engine fake accepting any scope, so a walk FalkorDB refuses passes here."""
+async def test_a_whole_tenant_reader_without_a_readable_snapshot_walks_an_empty_scope() -> None:
+    """A whole-tenant scope alone opens nothing in the graph: the walk reads nothing.
+
+    Kills the old tenant-wide branch kept in ``graph_access_scope`` under a scope predicate,
+    such as ``access.scope.coverage is ScopeCoverage.TENANT``, which would hand the walk
+    the whole tenant instead of the reader's allowlists.
+    """
     graph = FakeGraphRepository()
 
-    with pytest.raises(HarborAccessFilterRequiredError):
-        await GraphObserver(graph, _Authorizer()).observe(
-            (CANDIDATE,), context=TENANT_SHARED_CONTEXT, request_id="request-1"
-        )
+    await GraphObserver(graph, _NothingReadable()).observe(
+        (CANDIDATE,), context=CONTEXT, request_id="request-1"
+    )
 
-    assert [options["access_scope"] for _, options in graph.queries] == [
-        GraphAccessScope(tenant_shared=True)
-    ]
+    [(_, options)] = graph.queries
+    assert options["access_scope"] == GraphAccessScope()
+    assert options["access_scope"].tenant_visible is False

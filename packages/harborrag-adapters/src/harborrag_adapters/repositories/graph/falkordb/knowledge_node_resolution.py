@@ -94,7 +94,7 @@ async def resolve_knowledge_node(
     selectors; their logical_id is (a shared entity's stored title is its logical_id).
     A title shared by more than ``MAX_SELECTOR_CANDIDATES`` visible nodes resolves to
     nothing rather than to an arbitrary one of them. ``access_scope`` is required, and a
-    missing or tenant-shared one is refused before the first tier is read.
+    missing one is refused before the first tier is read.
     """
     parameters: dict[str, Any] = {
         "tenant_id": str(context.tenant_id),

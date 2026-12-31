@@ -78,9 +78,6 @@ class _TerminalStream(Protocol):
 logger = logging.getLogger("harborrag.mcp.server.preflight")
 
 _PACKAGED_CONFIG_PATH = Path(__file__).parent / "defaults" / "mcp.yaml"
-_KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
-_READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
-_KEY_STORE = "postgres"
 
 
 def _default_config_path() -> str:
@@ -138,25 +135,39 @@ def _reject_interactive_stdio(parser: argparse.ArgumentParser, stdin: _TerminalS
 
 
 def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
-    """Refuse to start while a setting of the removed key file or tenant binding is set.
+    """Refuse to start while a setting of a removed feature is set.
 
-    Both would otherwise be ignored without a word, while an operator believes they apply.
-    ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
+    The key file, the owner token's tenant binding and the shared-tenant corpus access were
+    removed, and an operator may believe their settings still apply. The refusal runs first,
+    so ``--check``, which builds no settings, and ``--preflight`` refuse too. A name matches
+    in any case. ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
 
     Args:
         parser: Reports the refusal and exits with status 2.
     """
-    store = os.environ.get(_KEY_STORE_VARIABLE, "").strip()
-    if store and store != _KEY_STORE:
+    from harborrag_runtime.config.settings import (
+        MCP_KEY_STORE,
+        MCP_KEY_STORE_VARIABLE,
+        MCP_READER_TENANT_VARIABLE,
+        reject_removed_access_variables,
+        removed_mcp_variables,
+    )
+
+    removed = removed_mcp_variables(os.environ)
+    if MCP_KEY_STORE_VARIABLE in removed:
         parser.error(
-            f"{_KEY_STORE_VARIABLE} accepts only {_KEY_STORE}: the key file was removed, and "
+            f"{MCP_KEY_STORE_VARIABLE} accepts only {MCP_KEY_STORE}: the key file was removed, and "
             "every caller presents a HarborRAG key; remove the setting"
         )
-    if os.environ.get(_READER_TENANT_VARIABLE, "").strip():
+    if MCP_READER_TENANT_VARIABLE in removed:
         parser.error(
-            f"{_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
+            f"{MCP_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
             "HarborRAG key's grants decide which tenants it reads; remove the setting"
         )
+    try:
+        reject_removed_access_variables(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def _stdio_caller(

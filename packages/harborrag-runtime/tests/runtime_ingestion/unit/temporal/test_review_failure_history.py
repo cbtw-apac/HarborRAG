@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import grpc
 import httpx
 import pytest
+from grpc.aio import AioRpcError, Metadata
 from qdrant_client.http.exceptions import UnexpectedResponse
 from temporalio.api.failure.v1 import Failure
 from temporalio.converter import DefaultFailureConverter, DefaultPayloadConverter
@@ -122,6 +124,31 @@ def test_a_storage_outage_is_still_retried() -> None:
     )
 
     assert ingestion_failure_classifier().classify("WriteVectorProjection", error).retryable
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        UnexpectedResponse(429, "busy", b"private response", httpx.Headers()),
+        AioRpcError(grpc.StatusCode.RESOURCE_EXHAUSTED, Metadata(), Metadata()),
+        AioRpcError(grpc.StatusCode.INTERNAL, Metadata(), Metadata()),
+        AioRpcError(grpc.StatusCode.UNKNOWN, Metadata(), Metadata()),
+    ],
+    ids=["http-429", "grpc-exhausted", "grpc-internal", "grpc-unknown"],
+)
+def test_a_busy_or_failing_qdrant_is_transient(refusal: Exception) -> None:
+    """A rate limit or a gRPC server error of Qdrant is retried, like its HTTP outage.
+
+    Mutant killed: a class or code that the classifier takes for a permanent failure, which
+    ends a run that a later attempt would finish.
+    """
+    error = qdrant_storage_error(refusal, _storage_context(StorageFamily.VECTOR))
+    assert error is not None
+
+    failure = ingestion_failure_classifier().classify("WriteVectorProjection", error)
+
+    assert failure.category is FailureCategory.TRANSIENT
+    assert failure.retryable
 
 
 @pytest.mark.parametrize("status_code", [400, 403, 409, 422])

@@ -52,7 +52,7 @@ from harborrag_runtime.testing.acl_live_world import (
     live_canary_world,
 )
 from harborrag_runtime.testing.acl_postgres import database_from_template, enable_search_login
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade
 
 IN_PROCESS_CACHE_TTL = timedelta(seconds=2)
 """How long the in-process key check reuses a resolved context."""
@@ -63,8 +63,11 @@ METRICS_SCRAPE_TOKEN = secrets.token_urlsafe(32)
 """The in-process app's scrape token, made at import and never printed."""
 UNLIMITED_RATE = 10_000
 """A rate no in-process run reaches, per second or per minute; one test lowers it."""
-CHAT_ANSWER = "[1] [2] [3]"
-"""What the chat model double answers, citing the first three passages."""
+CHAT_ANSWER = "Three notes [1] [2] [3]"
+"""What the chat model double answers, citing the first three passages.
+
+Without passages the invented markers are dropped and the words are left.
+"""
 REMOVED_VARIABLES = (
     "OPENAI_API_KEY",
     "HARBORRAG_CHAT_API_KEY",
@@ -110,8 +113,7 @@ class InProcessStores:
         chat: The chat model double every chat turn calls.
         postgres: The proxy in front of the search login.
         qdrant: The proxy in front of Qdrant.
-        environment: Each variable a test of the target sets, or ``None`` to unset it;
-            ``/readyz`` reads them on its first use.
+        environment: Each variable a test of the target sets, or ``None`` to unset it.
     """
 
     app: FastAPI
@@ -190,7 +192,7 @@ def _environment(
     """Return the variables that point every endpoint at the world's services or a closed port.
 
     ``None`` unsets a variable a developer's shell may export. The control database is the
-    world's own, so ``/readyz`` probes it whatever a developer's shell names.
+    world's own, so the app is composed over it whatever a developer's shell names.
     """
     closed_url = f"http://127.0.0.1:{closed}"
     values: dict[str, str | None] = dict.fromkeys(REMOVED_VARIABLES)
@@ -269,7 +271,7 @@ async def _app_service(owner_url: str, world: LiveCanaryWorld, chat: FakeChatFac
     return AppService(
         composition,
         settings,
-        factories=AppServiceFactories(retrieval_runtime=lambda _settings: runtime),
+        factories=AppServiceFactories(retrieval_runtime=lambda _settings, _access: runtime),
     )
 
 
@@ -310,7 +312,7 @@ async def in_process_target(services: LiveServices, folder: Path) -> AsyncIterat
                 options=LiveWorldOptions(cache_ttl=IN_PROCESS_CACHE_TTL),
             )
         )
-        chat = FakeChatFacade(answer=CHAT_ANSWER)
+        chat = FakeChatFacade(ChatScript(answer=CHAT_ANSWER))
         with pytest.MonkeyPatch.context() as patch:
             apply_environment(patch, environment)
             app = _serve(patch, await _app_service(owner_url, world, chat), world)

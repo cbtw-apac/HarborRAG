@@ -19,6 +19,7 @@ from harborrag_adapters.connectors.sharepoint.delegated import (
     DEVICE_CODE_GRANT,
     DelegatedTokenCache,
     DeviceCodeLogin,
+    default_token_cache_path,
 )
 from harborrag_adapters.connectors.sharepoint.permissions import reject_broad_delegated_scopes
 
@@ -160,6 +161,38 @@ def test_client_without_sign_in_explains_how_to_log_in(tmp_path):
     with pytest.raises(AuthenticationError, match="No SharePoint sign-in found.*login") as error:
         client._access_token()
     assert str(error.value).count("sharepoint.login") == 1
+
+
+def test_client_without_sign_in_names_the_harborrag_tenant(tmp_path, monkeypatch):
+    # A connection in a new tenant reads its tenant's own folder; the error must say which
+    # tenant to sign in for, because the sign-in commands default to DEFAULT.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    client = _delegated_client(tmp_path, token_cache_path=None, harborrag_tenant_id="acme")
+    with pytest.raises(AuthenticationError) as error:
+        client._access_token()
+    message = str(error.value)
+    assert "No SharePoint sign-in found for HarborRAG tenant acme" in message
+    assert "--harborrag-tenant acme" in message
+    assert "dev.sh sharepoint-login --tenant acme" in message
+
+
+def test_client_with_custom_cache_path_keeps_the_generic_hint(tmp_path):
+    client = _delegated_client(tmp_path, harborrag_tenant_id="acme")
+    with pytest.raises(AuthenticationError) as error:
+        client._access_token()
+    assert "acme" not in str(error.value)
+
+
+def test_sign_in_for_one_tenant_is_not_used_by_another(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    DelegatedTokenCache(
+        path=default_token_cache_path("DEFAULT", "tid", "cid"), tenant_id="tid", client_id="cid"
+    ).save("refresh-1")
+    client = _delegated_client(tmp_path, token_cache_path=None, harborrag_tenant_id="acme")
+    with pytest.raises(AuthenticationError, match="tenant acme"):
+        client._access_token()
 
 
 def test_client_rejects_broad_delegated_scopes(tmp_path):

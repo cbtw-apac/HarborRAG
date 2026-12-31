@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from graph_lane_skips import GRAPH_LANES_CLOSED
 
+from harborrag_core.domain.validation import MAX_TENANT_ID_LENGTH
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
@@ -17,6 +20,7 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeVectorRepository,
     MixedVectorRepository,
     SupersedingAccessStore,
+    fake_access_store,
     fake_document,
     reader_access,
 )
@@ -109,6 +113,23 @@ async def test_sparse_retrieval_does_not_call_dense_encoder() -> None:
     assert not vectors.hybrid_queries
     assert len(vectors.sparse_queries) == 1
     assert all(query.filters is None for query, _ in vectors.sparse_queries)
+
+
+@pytest.mark.asyncio
+async def test_the_longest_allowed_tenant_id_can_search() -> None:
+    """Search has no tenant length rule of its own beside the one tenant ID rule."""
+    tenant = "t" * MAX_TENANT_ID_LENGTH
+    document = fake_document("document-1", "version-1")
+    store = fake_access_store()
+    store.put_document(replace(document, labels=replace(document.labels, tenant_id=tenant)))
+    service = RuntimeRetrievalService(
+        resources=_resources(access=AccessService(store, AccessServiceOptions(environment="dev"))),
+        policy=_policy(),
+    )
+
+    report = await service.retrieve("release", tenant_id=tenant, access=reader_access(tenant))
+
+    assert [result.id for result in report.results] == ["chunk-1"]
 
 
 @pytest.mark.asyncio

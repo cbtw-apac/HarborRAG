@@ -97,7 +97,7 @@ def access_parameters(scope: GraphAccessScope | None) -> dict[str, Any]:
         The allowlists as Cypher parameters, never inlined into a statement.
 
     Raises:
-        HarborAccessFilterRequiredError: ``scope`` is missing or tenant-shared.
+        HarborAccessFilterRequiredError: ``scope`` is missing.
     """
     granted = require_graph_access(scope)
     return {

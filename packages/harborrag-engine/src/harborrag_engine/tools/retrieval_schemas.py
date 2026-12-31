@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 
 from harborrag_core.chunking import PROJECTED_RELATION_TYPES
+from harborrag_core.domain.validation import MAX_TENANT_ID_LENGTH
 from harborrag_core.retrieval import GraphDirection
 from harborrag_core.topology.search import RetrievalMode
 from harborrag_engine.retrieval import RetrievalLane
@@ -17,7 +18,7 @@ from harborrag_engine.retrieval.evidence_filters import evidence_filters_schema
 from .access_arguments import NARROWING_PROPERTIES
 from .base import MAX_TOOL_RESULTS
 
-_TENANT = {"type": "string", "minLength": 1, "maxLength": 128}
+_TENANT = {"type": "string", "minLength": 1, "maxLength": MAX_TENANT_ID_LENGTH}
 _RELATIONS = [item.value for item in PROJECTED_RELATION_TYPES]
 """Only the predicates the projection emits; a reserved one could never match."""
 _DIRECTIONS = [item.value for item in GraphDirection]

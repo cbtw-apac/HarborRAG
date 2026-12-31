@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import Any
+from weakref import WeakValueDictionary
 
 from harborrag_adapters.connectors.file_filters import normalize_extension
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
@@ -28,7 +29,7 @@ from harborrag_core.contracts.errors import (
     MappingGap,
     SourceMappingError,
 )
-from harborrag_core.domain.connection import Connection, ConnectionStatus
+from harborrag_core.domain.connection import REMOVED_STATUSES, Connection
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.ingestion.errors import SourceAuthenticationError, SourceAuthorizationError
 from harborrag_core.ingestion.label_rules import source_labels_for
@@ -47,13 +48,12 @@ from harborrag_runtime.config.connectors.models import (
 )
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
-from harborrag_runtime.connections import SecretResolver
+from harborrag_runtime.connections.secrets import EnvSecretUnavailableError, SecretResolver
 
 logger = logging.getLogger("harborrag.runtime.ingestion.connections")
 
 DEFAULT_POOL_CAPACITY = 32
 _BYTES_PER_MB = 1024 * 1024
-_RETIRED_STATUSES: frozenset[ConnectionStatus] = frozenset({"deleting", "deleted"})
 
 
 class ConnectionNotFoundError(HarborValidationError):
@@ -63,9 +63,27 @@ class ConnectionNotFoundError(HarborValidationError):
 
 
 class ConnectionUnavailableError(HarborConflictError):
-    """The connection exists but cannot start a run in its current state."""
+    """The connection or its project is in a state that does not allow the request."""
 
     error_code = "invalid_state"
+
+
+def being_deleted(connection: Connection) -> ConnectionUnavailableError:
+    """Return the refusal of a request that the connection's removal rules out."""
+    return ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+
+
+def refuse_if_deleting(connection: Connection) -> None:
+    """Refuse a request for a connection that is being deleted.
+
+    Args:
+        connection: The stored connection the request names.
+
+    Raises:
+        ConnectionUnavailableError: The connection is being deleted.
+    """
+    if connection.status == "deleting":
+        raise being_deleted(connection)
 
 
 class SourceLabelResolver:
@@ -98,7 +116,7 @@ class SourceLabelResolver:
             SourceMappingError: The connection is being deleted or deleted, or its
                 project is missing, not its own or in another tenant.
         """
-        if connection.status in _RETIRED_STATUSES:
+        if connection.status in REMOVED_STATUSES:
             raise SourceMappingError(MappingGap.SOURCE_MISSING)
         project = await self._projects.get(connection.project_id, tenant_ids=None)
         return source_labels_for(connection, project)
@@ -188,6 +206,7 @@ class ConnectionResolver:
         labels: SourceLabelResolver,
         run_settings: RunSettingsResolver | None = None,
     ) -> None:
+        """Use the supplied repositories to capture each run's configuration."""
         self._connections = connections
         self._revisions = revisions
         self._labels = labels
@@ -235,8 +254,7 @@ class ConnectionResolver:
                 tenant.
             ConnectionValidationError: Its stored values fail its source type schema.
         """
-        if connection.status == "deleting":
-            raise ConnectionUnavailableError(f"connection {connection.ref!r} is being deleted")
+        refuse_if_deleting(connection)
         labels = await self._labels.labels_for(connection)
         spec = source_types.get(connection.source_type)
         validated = spec.validate(connection.credentials, connection.config, connection.tuning)
@@ -426,7 +444,8 @@ class ConnectorPool:
 
     Entries are keyed by ``(tenant_id, fingerprint, task_id)``: every activity of
     one run shares a connector, while a later run, or the same run after an
-    edit, builds its own from the snapshot it started with.
+    edit, builds its own from the snapshot it started with. A build's lock lives only
+    while a caller holds or awaits it, so a refused run leaves nothing behind.
 
     Args:
         revisions: Stored snapshots the run connectors are built from.
@@ -448,6 +467,7 @@ class ConnectorPool:
         rate_limiter: ConnectorRateLimiter | None = None,
         capacity: int = DEFAULT_POOL_CAPACITY,
     ) -> None:
+        """Start with an empty cache and the worker's connector dependencies."""
         self._revisions = revisions
         self._secrets = secrets
         self._parser = parser
@@ -455,7 +475,7 @@ class ConnectorPool:
         self._destination_policy = destination_policy
         self._capacity = capacity
         self._entries: OrderedDict[tuple[str, str, str], HarborConnector] = OrderedDict()
-        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
 
     async def connector(
         self,
@@ -494,7 +514,6 @@ class ConnectorPool:
                 connector = await self._build(tenant_id, configuration_fingerprint, run_settings)
                 self._entries[key] = connector
                 await self._evict()
-        self._locks.pop(key, None)
         return connector
 
     async def snapshot(
@@ -534,9 +553,21 @@ class ConnectorPool:
     ) -> HarborConnector:
         """Load the snapshot, resolve its secrets and construct the connector."""
         snapshot = await self.snapshot(tenant_id=tenant_id, configuration_fingerprint=fingerprint)
-        secret_values = await self._secrets.resolve_credentials(
-            snapshot.credentials, tenant_id=tenant_id
-        )
+        try:
+            secret_values = await self._secrets.resolve_credentials(
+                snapshot.credentials, tenant_id=tenant_id
+            )
+        except EnvSecretUnavailableError as error:
+            # The API can legitimately lack a variable that the worker has.
+            log_event(
+                logger,
+                "connections.env_secret_unavailable",
+                level=logging.WARNING,
+                hint="Check the env reference, set the variable and recreate the worker",
+                env_var=error.safe_name,
+                reason=error.reason,
+            )
+            raise
         connector = await asyncio.to_thread(
             build_connector,
             snapshot,
@@ -597,6 +628,7 @@ class ConnectionHealth:
     """
 
     def __init__(self, connections: ConnectionRepositoryPort | None) -> None:
+        """Disable health updates when the worker has no connection repository."""
         self._connections = connections
 
     async def record_failure(

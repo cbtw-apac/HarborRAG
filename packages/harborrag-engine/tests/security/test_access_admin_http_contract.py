@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -15,7 +15,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.access import LoadedKey
 from harborrag_core.schemas.ids import ApiKeyId, GroupId, TenantId, new_grant_id, new_group_id
-from harborrag_core.security.access_admin import AdminPage
+from harborrag_core.security.access_admin import AccessChange, AdminPage, AuditActor
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, TENANT_B
 from harborrag_core.security.grants import CallerAccess, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
@@ -96,6 +96,54 @@ async def test_admin_call_refused_once_the_actors_key_is_revoked_elsewhere(metho
     _assert_bad_key(raised.value)
     assert store_state(world.store) == before
     assert world.store.calls["apply"] == applies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", [name for name in ADMIN_CHANGES if name != "explain"])
+async def test_a_change_refused_by_the_store_for_its_actors_key_gets_the_same_401(
+    method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key is revoked after the service read it, so only the store's own check sees that.
+
+    Mutant killed: the store's error passed on, which answers this one 401 with another
+    message than every other call that a refused key makes.
+    """
+    world = corpus_world()
+    calls = await _admin_calls(world)
+    actor = await world.actor("acl.admin")
+    apply = world.store.apply
+
+    async def revoked_meanwhile(change: AccessChange, *, actor: AuditActor, at: datetime) -> bool:
+        world.store.revoke_key("acl.admin", at)
+        return await apply(change, actor=actor, at=at)
+
+    monkeypatch.setattr(world.store, "apply", revoked_meanwhile)
+
+    with pytest.raises(HarborAuthError) as raised:
+        await calls[method](world, actor)
+
+    _assert_bad_key(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_a_change_refused_by_the_store_for_its_actors_role_stays_forbidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutant killed: every refusal of the store's own check answered as a refused key."""
+    world = corpus_world()
+    actor = await world.actor("acl.admin")
+    apply = world.store.apply
+
+    async def removed_meanwhile(change: AccessChange, *, actor: AuditActor, at: datetime) -> bool:
+        world.store.remove_member("acl.admin", "ACL-Admins")
+        return await apply(change, actor=actor, at=at)
+
+    monkeypatch.setattr(world.store, "apply", removed_meanwhile)
+
+    with pytest.raises(HarborAuthError) as raised:
+        await world.admin.create_group(actor, name="Contractors")
+
+    assert raised.value.forbidden is True
 
 
 @pytest.mark.asyncio

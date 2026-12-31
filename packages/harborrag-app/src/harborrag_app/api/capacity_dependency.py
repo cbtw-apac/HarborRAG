@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Annotated
@@ -11,10 +10,11 @@ from fastapi import Depends, Request
 
 from harborrag_app.api.auth.access import AuthorizedDependency
 from harborrag_app.operations.principal import Principal
-from harborrag_core.contracts.errors import HarborConnectionError, HarborDeadlineExceeded
+from harborrag_core.contracts.errors import HarborConnectionError
 
 from .capacity import ApiCapacityLimiter
-from .capacity_scope import SHARED_TENANT_KEY, CapacityScope
+from .capacity_scope import MULTI_TENANT_CAPACITY_KEY, CapacityScope
+from .deadline import server_deadline
 from .settings import ApiSettings
 
 logger = logging.getLogger("harborrag.app.api.capacity")
@@ -24,12 +24,18 @@ def capacity_scope_for(principal: Principal) -> CapacityScope:
     """Charge a request to its user, its credential, and its tenant.
 
     The key check gives every HTTP principal exactly one tenant, the one the request
-    acts in, and that tenant is the key. A principal that holds several tenants falls
-    back to one shared pool. A key per combination of tenants would give its holder a
-    private aggregate ceiling.
+    acts in, and that tenant is the key. A principal that holds any other number of
+    tenants falls back to one shared pool. A key per combination of tenants would give its
+    holder a private aggregate ceiling.
+
+    Args:
+        principal: The caller the key check verified.
+
+    Returns:
+        The user, credential and tenant buckets the request is charged to.
     """
     tenant_ids = principal.tenant_ids
-    tenant_id = next(iter(tenant_ids)) if len(tenant_ids) == 1 else SHARED_TENANT_KEY
+    tenant_id = next(iter(tenant_ids)) if len(tenant_ids) == 1 else MULTI_TENANT_CAPACITY_KEY
     return CapacityScope(
         tenant_id=tenant_id,
         principal_id=principal.subject,
@@ -79,13 +85,20 @@ async def require_api_capacity(
     request scope it would stay armed across a ``StreamingResponse`` body and
     cancel SSE streams mid-flight with no terminal ``error`` frame; streams
     carry their own deadline instead (``ApiSettings.api_stream_timeout_seconds``).
+
+    Args:
+        request: The request being served.
+        _lease: The capacity slot, held until the response ends.
+
+    Yields:
+        None: Control to the handler.
+
+    Raises:
+        HarborDeadlineExceeded: The handler ran past the deadline.
     """
     settings: ApiSettings = request.app.state.settings
-    try:
-        async with asyncio.timeout(settings.api_request_timeout_seconds):
-            yield
-    except TimeoutError as exc:
-        raise HarborDeadlineExceeded("API request exceeded its server deadline") from exc
+    async with server_deadline(settings.api_request_timeout_seconds):
+        yield
 
 
 ApiCapacityDependency = Annotated[None, Depends(require_api_capacity, scope="function")]

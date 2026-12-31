@@ -32,7 +32,19 @@ COMPLETION_FIELDS = {
     "citations",
     "usage",
 }
-CITATION_FIELDS = {"n", "chunk_id", "document_id", "title", "snippet", "url", "page"}
+CITATION_FIELDS = {
+    "n",
+    "chunk_id",
+    "document_id",
+    "title",
+    "snippet",
+    "url",
+    "page",
+    "document_version_id",
+    "document_kind",
+    "section_path",
+    "source_item_id",
+}
 USAGE_FIELDS = {
     "mode",
     "reasoning",
@@ -41,6 +53,7 @@ USAGE_FIELDS = {
     "completion_tokens",
     "reasoning_tokens",
     "cost_usd",
+    "citations_dropped",
 }
 QUESTION = "Which runbook covers rolling back the billing service?"
 KEY = "5f0c2b1e-8d4a-4c3e-9f7b-1a2b3c4d5e6f"
@@ -162,7 +175,7 @@ def test_usage_adds_up_every_model_call_of_the_turn(
     assert instant["usage"]["cost_usd"] == pytest.approx(0.001)  # type: ignore[index]
 
 
-def test_every_citation_has_a_marker_and_an_unknown_number_stays_as_written(
+def test_every_citation_has_a_marker_and_an_invented_number_is_dropped(
     client: TestClient,
     access: AccessFixture,
 ) -> None:
@@ -176,11 +189,12 @@ def test_every_citation_has_a_marker_and_an_unknown_number_stays_as_written(
     assert isinstance(citations, list)
     markers = {int(number) for number in MARKER.findall(answer)}
     assert {citation["n"] for citation in citations} == {1, 2}
-    assert markers == {1, 2, 9}
+    assert markers == {1, 2}
     assert (
         answer
-        == "Two runbooks match: DEMO-2 [1] and DEMO-1 [2]; see also [9]. DEMO-2 [1] covers rollback."
+        == "Two runbooks match: DEMO-2 [1] and DEMO-1 [2]; see also . DEMO-2 [1] covers rollback."
     )
+    assert body["usage"]["citations_dropped"] == 1
     first, second = citations
     assert (first["n"], first["chunk_id"], first["document_id"]) == (1, "chk_2", "doc_2")
     assert first["title"] == "DEMO-2 Rollback runbook"
@@ -353,7 +367,7 @@ def test_a_filter_narrows_retrieval_and_an_unsupported_one_is_refused(
         {"field": "document_kind", "op": "gte", "value": 3},
         {"field": "document_kind", "op": "contains", "value": "jira"},
         {"field": "no_such_key", "op": "eq", "value": "x"},
-        {"field": "fields.years", "op": "eq", "value": 2.5},
+        {"field": "page_id", "op": "eq", "value": 123456},
         {"field": "fields.years", "op": "eq", "value": 2**63},
         {"field": "fields.years", "op": "gte", "value": 10**400},
     ],
@@ -363,7 +377,7 @@ def test_a_filter_narrows_retrieval_and_an_unsupported_one_is_refused(
         "range-on-keyword",
         "contains",
         "unindexed",
-        "decimal-eq",
+        "number-on-keyword",
         "eq-beyond-64-bits",
         "range-beyond-64-bits",
     ],
@@ -384,6 +398,24 @@ def test_a_filter_retrieval_cannot_apply_is_refused_on_filters(
     assert _code(body) == "validation_error"
     assert _field(body) == "filters"
     assert service.retrieval.request is None
+
+
+@pytest.mark.parametrize("years", [5, 2.5])
+def test_a_number_field_takes_one_number(
+    client: TestClient, service: MockAppService, years: float, access: AccessFixture
+) -> None:
+    """A whole number and a decimal both reach retrieval as the value to equal."""
+    session_id = _session(client, access)
+    condition = {"field": "fields.years", "op": "eq", "value": years}
+
+    status, body = _ask(
+        client,
+        access,
+        {"session_id": session_id, "message": QUESTION, "filters": {"and": [condition]}},
+    )
+
+    assert status == 200, body
+    assert service.retrieval.request.filters["fields.years"] == years  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(

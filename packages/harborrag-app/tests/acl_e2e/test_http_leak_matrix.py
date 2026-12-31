@@ -22,7 +22,13 @@ import httpx
 import pytest
 from app_test_access import envelope
 from e2e_checks import assert_sources, document_markers
-from e2e_expected import CONTENT_ROUTES, EXPECTED_STATUS, expected_code, expected_status
+from e2e_expected import (
+    CONTENT_ROUTES,
+    EXPECTED_STATUS,
+    expected_code,
+    expected_sources,
+    expected_status,
+)
 from e2e_in_process import METRICS_SCRAPE_TOKEN, OPS_PORT, closed_port, in_process_stores
 from e2e_target import (
     COLUMNS,
@@ -35,6 +41,7 @@ from e2e_target import (
     MatrixRequest,
     content_tokens,
     list_items,
+    text_sources,
     wait_for,
 )
 from fastapi import FastAPI
@@ -67,6 +74,12 @@ CLOSED_CELLS = [
     pytest.param(operation, column, id=f"{operation}-{column}")
     for operation, variant in EXPECTED_STATUS
     if variant == "graph"
+    for column in COLUMNS
+]
+CHAT_ROUTE = "create_chat_completion"
+CHAT_CELLS = [
+    pytest.param(variant, column, id=f"{variant}-{column}")
+    for variant in MATRIX_REQUESTS[CHAT_ROUTE]
     for column in COLUMNS
 ]
 V1_CELLS = [
@@ -211,7 +224,7 @@ async def test_leak_matrix(target: E2eTarget, operation: str, variant: str, colu
 
 @pytest.mark.parametrize("column", COLUMNS)
 async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: Column) -> None:
-    """Detect foreign text in an SSE delta even when the final citations are correct."""
+    """Detect foreign text or sources in any SSE event even when the final citations are correct."""
     cell = ("create_chat_completion", "in_scope")
     request = MATRIX_REQUESTS[cell[0]][cell[1]]
     assert isinstance(request.body, Mapping)
@@ -231,11 +244,60 @@ async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: C
         for line in response.iter_lines()
         if line.startswith("data: ")
     ]
-    assert events == ["response.started", "response.output_text.delta", "response.completed"]
-    started, delta, completed = data
+    started, preview, *_, completed = data
+    assert list(dict.fromkeys(events)) == [
+        "run.started",
+        "retrieval.results",
+        "message.delta",
+        *(["citation"] if completed["citations"] else []),
+        "usage",
+        "run.completed",
+    ]
     assert not document_markers(json.dumps(started))
-    assert delta == {"content": completed["answer"]}
+    deltas = [
+        payload["content"]
+        for name, payload in zip(events, data, strict=True)
+        if name == "message.delta"
+    ]
+    assert "".join(deltas) == completed["answer"]
+    assert_sources(cell, column, preview)
     assert_sources(cell, column, completed)
+
+
+@pytest.mark.parametrize(("variant", "column"), CHAT_CELLS)
+async def test_chat_model_is_sent_only_text_the_caller_may_read(
+    target: E2eTarget, variant: str, column: Column
+) -> None:
+    """The messages of a chat turn's model calls hold passages of the requested scope only.
+
+    The model double answers the same text whatever it is sent, so no response shows what
+    the prompt held. Each cell is sent as JSON and as a stream. An answered turn calls the
+    model for its scope check and for its answer, with a passage of every source in scope,
+    and a refused one never calls it. In process only: on a stack the model is a real one.
+
+    Mutant killed: a passage outside the caller's access, or outside the project the
+    request names, added to the prompt.
+    """
+    chat = in_process_stores(target).chat
+    cell = (CHAT_ROUTE, variant)
+    request = MATRIX_REQUESTS[CHAT_ROUTE][variant]
+    assert isinstance(request.body, Mapping)
+    answered = expected_status(*cell, column, target.mode) == httpx.codes.OK
+    rule = expected_sources(*cell, column)
+    in_scope = rule.allowed if answered and rule is not None else frozenset()
+
+    for stream in (False, True):
+        where = f"{CHAT_ROUTE} ({variant}, stream={stream}) as {column}"
+        answers, checks = len(chat.requests), len(chat.gate_requests)
+        await target.send(column, replace(request, body={**request.body, "stream": stream}))
+        calls = [chat.requests[answers:], chat.gate_requests[checks:]]
+
+        assert [bool(sent) for sent in calls] == [answered, answered], where
+        messages = [message for sent in calls for call in sent for message in call.messages]
+        text = "\n".join(str(message.content) for message in messages)
+        leaked = document_markers(text, column=column)
+        assert not leaked, f"{where} sent the model {sorted(leaked)}"
+        assert text_sources(text) == in_scope, where
 
 
 @pytest.mark.parametrize(("operation", "column"), CLOSED_CELLS)
@@ -442,17 +504,18 @@ async def test_refusals_are_never_rate_limited(target: E2eTarget) -> None:
     }
 
 
-async def test_readyz_reads_fresh_settings_not_the_composition(
+async def test_readyz_checks_the_stores_the_app_was_composed_with(
     target: E2eTarget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``/readyz`` builds its checks from the environment on first use, not from the app.
+    """``/readyz`` checks the database the app reads, not the one the environment names now.
 
     In process the app's control database is the live PostgreSQL, and the environment then
-    names a closed port: the probe reports PostgreSQL failed while the admin routes keep
-    reading the database. On a stack every check answers ok.
+    names a closed port: the probe still reports PostgreSQL ok, as the admin routes do by
+    reading it. The probe answers 503 there because Temporal is a closed port. On a stack
+    every check answers ok.
 
-    Mutant killed: the readiness checks built from the composition's settings, which
-    would report the composition's PostgreSQL as ok.
+    Mutant killed: the readiness checks built from a fresh read of the environment, which
+    would report the closed port's failure.
     """
     admin = target.client("acl.admin")
     if target.mode is E2eMode.STACK:
@@ -471,7 +534,8 @@ async def test_readyz_reads_fresh_settings_not_the_composition(
             _forget_readiness(app)
 
     assert ready.status_code == httpx.codes.SERVICE_UNAVAILABLE
-    assert ready.json()["checks"]["postgres"] == "fail"
+    assert ready.json()["checks"]["postgres"] == "ok"
+    assert ready.json()["checks"]["temporal"] == "fail"
     assert projects.status_code == httpx.codes.OK
 
 

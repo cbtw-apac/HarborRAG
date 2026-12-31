@@ -12,7 +12,6 @@ from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel
 
 from harborrag_app.operations.readiness import ReadinessChecks, build_readiness_checks
-from harborrag_runtime.config.settings import RuntimeSettings
 
 router = APIRouter(tags=["Probes"])
 
@@ -31,7 +30,7 @@ class Readiness(BaseModel):
 
 
 def _readiness(request: Request) -> ReadinessChecks:
-    """The app's readiness checks, built from the environment on first use."""
+    """The app's readiness checks, built on first use from the app service's own settings."""
     app = request.app
     readiness: ReadinessChecks | None = getattr(app.state, "readiness", None)
     if readiness is None:
@@ -42,7 +41,7 @@ def _readiness(request: Request) -> ReadinessChecks:
 
         readiness = ReadinessChecks(
             build_readiness_checks(
-                RuntimeSettings(),
+                app.state.app_service.runtime_settings,
                 capacity_redis_url=app.state.settings.api_capacity_redis_url,
                 temporal=temporal,
             )

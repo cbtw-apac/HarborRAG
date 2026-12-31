@@ -537,7 +537,11 @@ async def test_sink_removal_gives_up_naming_the_job_when_the_row_stays_deleting(
 ) -> None:
     """A never-ending removal raises at the deadline naming its job, after one delete.
 
-    Mutant killed: no deadline on the removal, or a delete sent again on every read.
+    The API retries it, and a reset refuses the connection until then, so the message says
+    what to wait for. The files are gone by then, since the connection takes no more runs
+    and no later reset removes them. Mutant killed: no deadline on the removal, a delete
+    sent again on every read, the message promising that another reset retries it, or the
+    folder deleted only after the wait, which leaves it behind for good.
     """
     sink = _short_sink(stack, host_root)
     source = await _ready_source(sink)
@@ -548,9 +552,10 @@ async def test_sink_removal_gives_up_naming_the_job_when_the_row_stays_deleting(
     with pytest.raises(HarborDeadlineExceeded) as raised:
         await _bounded(sink.remove_source(source, tenant_id=TENANT))
 
-    _assert_names_only(str(raised.value), "employees", "job_7")
+    gone = f"`harborrag connections get {PROJECT.key}/employees --tenant {TENANT_A}` finds nothing"
+    _assert_names_only(str(raised.value), "employees", "job_7", f"wait until {gone}")
     assert stack.operation_ids().count("delete_connection") == 1
-    assert (host_root / SOURCE_FOLDER).is_dir()
+    assert not (host_root / SOURCE_FOLDER).exists()
 
 
 @pytest.mark.asyncio
@@ -645,19 +650,27 @@ async def test_sink_raises_when_the_runs_index_fewer_files_than_it_changed(
     _assert_names_only(str(raised.value), "employees", "indexed 0 of the 3 files")
 
 
+@pytest.mark.parametrize(
+    "revised",
+    [
+        pytest.param("Revised note.", id="other-text"),
+        pytest.param(DOCUMENTS[1].text.rsplit(" ", 1)[0], id="part-of-the-old-text"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_sink_raises_when_the_index_keeps_a_document_s_old_text(
-    sink: OperationsSourceSink, stack: Stack
+    sink: OperationsSourceSink, stack: Stack, revised: str
 ) -> None:
     """A document whose new text never reached the index fails its own search.
 
     Its old text still shares words with every query, so a count of the documents the
-    searches return passes. Mutant killed: the union of every search's documents counted.
+    searches return passes. Mutants killed: the union of every search's documents counted,
+    and a passage that only contains the new text accepted.
     """
     source = await _ready_source(sink)
     await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
     stack.stale_index = {DOCUMENTS[1].name}
-    changed = (DOCUMENTS[0], replace(DOCUMENTS[1], text="Revised note."), DOCUMENTS[2])
+    changed = (DOCUMENTS[0], replace(DOCUMENTS[1], text=revised), DOCUMENTS[2])
 
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, changed, tenant_id=TENANT)

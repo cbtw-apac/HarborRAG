@@ -36,6 +36,7 @@ class GatedClient(FakeTenantChatClient):
         super().__init__(label)
         self.gate = asyncio.Event()
         self.started = asyncio.Event()
+        self.stream_closed = False
 
     async def achat(self, messages=None, *, request=None, model=None, **kwargs):  # type: ignore[no-untyped-def]
         self.started.set()
@@ -44,10 +45,13 @@ class GatedClient(FakeTenantChatClient):
 
     async def astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[str]:
         del args, kwargs
-        yield "first"
-        self.started.set()
-        await self.gate.wait()
-        yield "second"
+        try:
+            yield "first"
+            self.started.set()
+            await self.gate.wait()
+            yield "second"
+        finally:
+            self.stream_closed = True
 
 
 class SlowCatalog(FakeCatalog):
@@ -142,6 +146,23 @@ async def test_a_rotated_client_stays_open_until_its_stream_finishes() -> None:
     built[0].gate.set()
     assert [chunk async for chunk in stream] == ["second"]
     assert built[0].closes == 1
+
+
+@pytest.mark.asyncio
+async def test_closing_a_stream_early_closes_the_wrapped_stream_too() -> None:
+    """A caller that stops reading must not leave the provider stream open until GC."""
+    catalog = FakeCatalog({"acme": tenant_catalog("acme")}, fingerprints={"acme": "fp-1"})
+    clients, built = _clients(catalog)
+
+    client = (await clients.resolve("acme")).client
+    assert client is not None
+    stream = client.astream()
+    assert await anext(stream) == "first"
+    assert not built[0].stream_closed
+
+    await stream.aclose()
+
+    assert built[0].stream_closed
 
 
 @pytest.mark.asyncio

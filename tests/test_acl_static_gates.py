@@ -1,12 +1,15 @@
 """Static gates over shipped source.
 
-No testing imports, read-path system contexts, presigns, permission-snapshot reads or
-keys built outside the admin service.
+No testing imports, pytest in ``testing`` modules, read-path system contexts, presigns,
+permission-snapshot reads, keys built outside the admin service, admin keys issued without
+an actor by an unlisted caller, caller-less tenant-wide reads or names of the removed
+shared-tenant settings.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,7 +66,7 @@ SERVING_BUILD_READS = frozenset(
     {"active_mentions", "active_assertions", "eligible_build_ids", "eligible_artifact_ids"}
 )
 """Topology store methods that keep only builds whose permission snapshot the caller may read."""
-SNAPSHOT_READS = DOCUMENT_SNAPSHOT_READS | SERVING_BUILD_READS | {"published_document_page"}
+SNAPSHOT_READS = DOCUMENT_SNAPSHOT_READS | SERVING_BUILD_READS
 """Topology store methods that read the permission snapshots.
 
 ``list_readable_sources`` is left out, because the retrieval service and the knowledge
@@ -75,6 +78,61 @@ TOPOLOGY_LANE_REASON = "the topology lane, closed under ACL; the graph-filter ep
 KEY_ISSUE = "KeyIssue"
 KEY_ISSUER = "packages/harborrag-engine/src/harborrag_engine/security/access_admin_service.py"
 """The only shipped source outside ``testing`` that may build a ``KeyIssue``."""
+ADMIN_KEY_ISSUES = frozenset({"bootstrap_admin", "reissue_admin_key"})
+"""The admin service's methods that issue a tenant admin's key and check no caller."""
+ADMIN_KEY_ISSUERS = (
+    "packages/harborrag-app/src/harborrag_app/cli/commands/auth_bootstrap.py",
+    "packages/harborrag-engine/src/harborrag_engine/security/canary_reset.py",
+    "packages/harborrag-runtime/src/harborrag_runtime/security/access_operations.py",
+)
+"""The only shipped sources that may use them: the CLI, its runtime side and the canary reset."""
+PYTEST_PACKAGE = re.compile(r"_?pytest|pytest_\w+")
+"""Pytest, its internals and its plugins, matched whole."""
+MIN_SCANNED_TESTING_FILES = 20
+"""Fewer ``testing`` modules than this means the scan lost its glob."""
+TENANT_WIDE_READS = frozenset({"published_source_scope_ids"})
+"""Topology store reads that take no caller and list a whole tenant's published scopes.
+
+They stay off the topology port on purpose, so the snapshot gate's port check cannot hold them.
+"""
+TENANT_WIDE_READ_ADAPTER = (
+    "packages/harborrag-adapters/src/harborrag_adapters/repositories/database/"
+    "ingestion_control/topology/permissions.py"
+)
+"""The adapter that defines every tenant-wide read."""
+TENANT_WIDE_READERS = {
+    "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py": (
+        "shared summary processing, which an operator approves for the worker's own tenant"
+    ),
+}
+"""The only shipped source outside the adapters that may make a tenant-wide read, and why."""
+REMOVED_SHARED_TENANT_NAMES = frozenset(
+    {
+        "corpus_mode",
+        "tenant_shared",
+        "ALL_TENANTS",
+        "CorpusMode",
+        "corpus_mode_for_tenant",
+        "corpus_mode_for",
+        "corpus_access_mode",
+        "corpus_shared_tenant_id",
+        "CORPUS_MODE_KEYS",
+        "checkout_corpus_mode",
+        "SHARED_TENANT_KEY",
+    }
+)
+"""Names of the removed shared-tenant settings and of everything that read them."""
+REMOVED_SETTING_VARIABLES = frozenset(
+    {"HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID"}
+)
+"""Environment variables of the removed shared-tenant settings."""
+REMOVED_SETTING_GUARD = "packages/harborrag-runtime/src/harborrag_runtime/config/settings.py"
+"""The only shipped source that may name a removed setting's variable: the start-up guard."""
+SHARED_TENANT_READER = (
+    "packages/harborrag-adapters/src/harborrag_adapters/repositories/database/"
+    "ingestion_control/summary_reads.py"
+)
+"""An adapter that once read the shared-tenant mode; the scan must hold it."""
 
 
 @dataclass(frozen=True)
@@ -109,13 +167,7 @@ SNAPSHOT_READ_ALLOWANCES = {
     "packages/harborrag-runtime/src/harborrag_runtime/topology/operations.py": (
         _SnapshotReadAllowance(
             frozenset({"active_mentions", "eligible_build_ids"}),
-            "topology operations with no production caller, removed with the tenant settings",
-        )
-    ),
-    "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py": (
-        _SnapshotReadAllowance(
-            frozenset({"allowed_source_scope_ids"}),
-            "the tenant_shared summary configuration, removed with the tenant settings",
+            "no production caller; closed until the graph filter",
         )
     ),
     "packages/harborrag-engine/src/harborrag_engine/testing": _SnapshotReadAllowance(
@@ -352,17 +404,22 @@ def test_the_checker_flags_presign_references_and_only_those(source: str, *, fla
     assert bool(list(_presign_references(source))) is flagged
 
 
-def _snapshot_reads(source: str) -> Iterator[tuple[int, str]]:
-    """Yield the line and name of each snapshot read in ``source``.
+def _method_reads(source: str, names: frozenset[str]) -> Iterator[tuple[int, str]]:
+    """Yield the line and name of each read in ``source`` of a method in ``names``.
 
     A read is the method's attribute, called or only referenced, or a string naming it, which
     catches ``getattr`` and ``operator.methodcaller``.
     """
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Attribute) and node.attr in SNAPSHOT_READS:
+        if isinstance(node, ast.Attribute) and node.attr in names:
             yield node.lineno, node.attr
-        elif isinstance(node, ast.Constant) and node.value in SNAPSHOT_READS:
+        elif isinstance(node, ast.Constant) and node.value in names:
             yield node.lineno, str(node.value)
+
+
+def _snapshot_reads(source: str) -> Iterator[tuple[int, str]]:
+    """Yield the line and name of each snapshot read in ``source``."""
+    return _method_reads(source, SNAPSHOT_READS)
 
 
 def _allowed_snapshot_reads(path: Path) -> frozenset[str]:
@@ -383,6 +440,16 @@ def _declares(source: str, names: frozenset[str]) -> bool:
     return names <= defined
 
 
+def _shipped_sources_but_adapters() -> list[Path]:
+    """Return every package's source file outside the adapters, ``testing`` modules included."""
+    adapters = ROOT / ADAPTERS_SOURCE
+    return [
+        path
+        for path in sorted(ROOT.glob("packages/*/src/**/*.py"))
+        if not path.is_relative_to(adapters)
+    ]
+
+
 def test_no_reachable_code_reads_permission_snapshots() -> None:
     """Shipped source outside the adapters reads no permission snapshot but as allowed.
 
@@ -395,12 +462,7 @@ def test_no_reachable_code_reads_permission_snapshots() -> None:
     ``await self._topology.authorized_document_ids(...)`` restored in
     ``document_context.py``, which would stop the snapshot tables from being dropped.
     """
-    adapters = ROOT / ADAPTERS_SOURCE
-    sources = [
-        path
-        for path in sorted(ROOT.glob("packages/*/src/**/*.py"))
-        if not path.is_relative_to(adapters)
-    ]
+    sources = _shipped_sources_but_adapters()
     offences = [
         f"{path.relative_to(ROOT)}:{line} {name}"
         for path in sources
@@ -420,7 +482,7 @@ def test_no_reachable_code_reads_permission_snapshots() -> None:
         ("await topology.authorized_document_ids(tenant, ids, access=access)\n", True),
         ("await self._repository.allowed_document_ids(tenant, access=access)\n", True),
         ("read = repository.allowed_source_scope_ids\n", True),
-        ("await getattr(store, 'published_document_page')(tenant)\n", True),
+        ("await getattr(store, 'allowed_document_ids')(tenant)\n", True),
         ("read = operator.methodcaller('authorized_source_scope_ids', tenant)\n", True),
         ("await self._repository.active_mentions(tenant, terms, access=access)\n", True),
         ("await repository.eligible_build_ids(tenant, builds, access=access)\n", True),
@@ -444,23 +506,23 @@ def test_the_checker_flags_snapshot_reads_and_only_those(source: str, *, flagged
     ("relative", "name", "allowed"),
     [
         (
-            "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py",
-            "allowed_source_scope_ids",
+            "packages/harborrag-runtime/src/harborrag_runtime/topology/operations.py",
+            "active_mentions",
             True,
         ),
         (
-            "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py",
+            "packages/harborrag-runtime/src/harborrag_runtime/topology/operations.py",
             "authorized_document_ids",
             False,
         ),
         (
             "packages/harborrag-engine/src/harborrag_engine/retrieval/graph_visibility.py",
-            "published_document_page",
+            "eligible_artifact_ids",
             False,
         ),
         (
             "packages/harborrag-engine/src/harborrag_engine/testing/retrieval_fakes.py",
-            "published_document_page",
+            "eligible_artifact_ids",
             True,
         ),
         (
@@ -491,21 +553,38 @@ def test_each_allowance_covers_only_its_own_reads(
     """An allowed path may make only the snapshot reads its allowance names.
 
     Mutants killed: allowances matched by path alone, so an allowed file such as
-    ``summary_factory.py`` could start any other snapshot read unseen; the graph
+    ``topology/operations.py`` could start any other snapshot read unseen; the graph
     visibility allowance written as every snapshot read but one, which widens it to the
     serving-build reads.
     """
     assert (name in _allowed_snapshot_reads(ROOT / relative)) is allowed
 
 
+def _imported_as(tree: ast.Module, name: str) -> frozenset[str]:
+    """Return every name that a ``from`` import in ``tree`` gives ``name``."""
+    return frozenset(
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name == name
+    )
+
+
 def _key_issue_calls(source: str) -> Iterator[int]:
-    """Yield the line of each ``KeyIssue(`` call, by name or through a module."""
-    for node in ast.walk(ast.parse(source)):
+    """Yield the line of each ``KeyIssue(`` call, by name, by alias or through a module.
+
+    A build through ``functools.partial`` or ``dataclasses.replace`` is not seen.
+    """
+    tree = ast.parse(source)
+    names = {KEY_ISSUE, *_imported_as(tree, KEY_ISSUE)}
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-        if name == KEY_ISSUE:
+        if isinstance(func, ast.Name) and func.id in names:
+            yield node.lineno
+        elif isinstance(func, ast.Attribute) and func.attr == KEY_ISSUE:
             yield node.lineno
 
 
@@ -538,15 +617,328 @@ def test_only_the_admin_service_builds_key_issues() -> None:
     [
         ("issue = KeyIssue(key_id=key_id, owner=owner, name=name)\n", True),
         ("issue = access_admin.KeyIssue(key_id, owner, name)\n", True),
+        ("from ports.access import KeyIssue as Issue\nissue = Issue(key_id, owner)\n", True),
+        ("def build():\n    from ports import KeyIssue as K\n    return K(key_id)\n", True),
+        ("from ports.access import KeyIssue as Issue\nassert isinstance(c, Issue)\n", False),
+        ("from ports.access import IssuedKey as Issue\nissued = Issue(key_id)\n", False),
         ("match change:\n    case KeyIssue():\n        pass\n", False),
         ("if isinstance(change, KeyIssue):\n    pass\n", False),
         ("issued = IssuedKey(key_id, owner, name, expires_at, raw_key)\n", False),
     ],
 )
 def test_the_checker_flags_key_issue_calls_and_only_those(source: str, *, flagged: bool) -> None:
-    """The checker flags a ``KeyIssue`` built by name or through its module, only.
+    """The checker flags a ``KeyIssue`` built by name, by alias or through its module, only.
 
     Mutants killed: only bare ``KeyIssue(`` names checked, so one built through its module
-    goes unseen; a ``case KeyIssue():`` pattern or an ``isinstance`` check taken for a build.
+    or under an import alias goes unseen; a ``case KeyIssue():`` pattern or an
+    ``isinstance`` check taken for a build.
     """
     assert bool(list(_key_issue_calls(source))) is flagged
+
+
+def _admin_key_uses(source: str) -> Iterator[tuple[int, str]]:
+    """Yield the line and name of each use in ``source`` of a name in ``ADMIN_KEY_ISSUES``.
+
+    A use is an attribute, a string equal to the name, or a ``from`` import of it, which any
+    call by the bare name needs.
+    """
+    yield from _method_reads(source, ADMIN_KEY_ISSUES)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in ADMIN_KEY_ISSUES:
+                    yield node.lineno, alias.name
+
+
+def test_only_listed_callers_issue_admin_keys_without_an_actor() -> None:
+    """Shipped source issues an admin's key without a caller to check only where listed.
+
+    ``bootstrap_admin`` and ``reissue_admin_key`` check no caller, because the first admin of
+    a tenant has nobody to authorize it. The CLI's operator holds the management DSN, and the
+    canary reset runs on test tenants. The admin service must still define both methods and
+    every listed caller must still use one, so a rename or a move cannot leave the gate
+    scanning for nothing.
+
+    Mutant killed: a request path that issues an admin key, such as a
+    ``service.bootstrap_admin(...)`` call added to the ``/v1/admin/keys`` route.
+    """
+    sources = list(_src_modules())
+    uses = {
+        path.relative_to(ROOT).as_posix(): list(_admin_key_uses(path.read_text(encoding="utf-8")))
+        for path in sources
+    }
+    offences = [
+        f"{relative}:{line} {name}"
+        for relative, found in uses.items()
+        if relative not in ADMIN_KEY_ISSUERS
+        for line, name in found
+    ]
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert _declares((ROOT / KEY_ISSUER).read_text(encoding="utf-8"), ADMIN_KEY_ISSUES)
+    assert [relative for relative in ADMIN_KEY_ISSUERS if not uses.get(relative)] == []
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("await admin.bootstrap_admin(request, deliver=deliver)\n", True),
+        ("issue = resources.service.reissue_admin_key\n", True),
+        ("await getattr(admin, 'bootstrap_admin')(request)\n", True),
+        ("from security.access_operations import bootstrap_admin\n", True),
+        ("from security.access_operations import reissue_admin_key as again\n", True),
+        ("async def bootstrap_admin(self, request):\n    pass\n", False),
+        ("await admin.issue_key(actor, request)\n", False),
+        ("hint = 'run harborrag auth bootstrap-admin'\n", False),
+        ('"""``bootstrap_admin`` hands the key over once."""\n', False),
+    ],
+)
+def test_the_checker_flags_admin_key_issues_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags either method called, referenced, named or imported, and no prose.
+
+    Mutants killed: only calls checked, so a bound method handed to a caller goes unseen;
+    imports left out, so the runtime's functions of the same names, called bare, go unseen;
+    a definition or a docstring mistaken for a use.
+    """
+    assert bool(list(_admin_key_uses(source))) is flagged
+
+
+def _pytest_imports(source: str) -> Iterator[int]:
+    """Yield the line of each import in ``source`` of pytest, its internals or a plugin."""
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Import(names=aliases):
+                modules = [alias.name for alias in aliases]
+            case ast.ImportFrom(module=str() as module, level=0):
+                modules = [module]
+            case _:
+                continue
+        if any(PYTEST_PACKAGE.fullmatch(module.split(".")[0]) for module in modules):
+            yield node.lineno
+
+
+def test_no_testing_module_imports_pytest() -> None:
+    """The fakes and corpora that wheels ship import without pytest installed.
+
+    A wheel installs no test extra, so a ``testing`` module that imports pytest breaks for
+    everyone who uses it outside this repository.
+
+    Mutant killed: ``import pytest`` in a ``testing`` module, such as for a fixture kept
+    beside the fake it returns.
+    """
+    modules = [
+        path
+        for path in sorted(ROOT.glob("packages/*/src/**/*.py"))
+        if TESTING_COMPONENT in path.relative_to(ROOT).with_suffix("").parts
+    ]
+    offences = [
+        f"{path.relative_to(ROOT)}:{line}"
+        for path in modules
+        for line in _pytest_imports(path.read_text(encoding="utf-8"))
+    ]
+
+    assert len(modules) > MIN_SCANNED_TESTING_FILES
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("import pytest\n", True),
+        ("import json, pytest as pt\n", True),
+        ("from pytest import MonkeyPatch\n", True),
+        ("from _pytest.fixtures import SubRequest\n", True),
+        ("import pytest_asyncio\n", True),
+        ("def fake():\n    import pytest\n", True),
+        ("if TYPE_CHECKING:\n    from pytest import FixtureRequest\n", True),
+        ("from .pytest import helper\n", False),
+        ("import pytesting\n", False),
+        ("note = 'import pytest'\n", False),
+    ],
+)
+def test_the_checker_flags_pytest_imports_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags every form of a pytest import, wherever the statement stands.
+
+    Mutants killed: only top-level statements checked, so an import inside a function goes
+    unseen; ``from`` imports or plugins left out; a prefix match that flags ``pytesting``.
+    """
+    assert bool(list(_pytest_imports(source))) is flagged
+
+
+def test_only_summary_processing_makes_a_tenant_wide_read() -> None:
+    """No shipped source outside the adapters makes a caller-less tenant-wide read, bar one.
+
+    Shared summary processing may list every published scope of the worker's own tenant.
+    Any other caller would hand every one of its callers that whole list, whatever their
+    grants. The adapter must still define every read and the one reader must still make it,
+    so a rename or a move cannot leave the gate scanning for nothing.
+
+    Mutant killed: a read path that calls ``published_source_scope_ids`` as a scope
+    allowlist, such as a call added to ``harborrag_runtime/retrieval/composition.py``.
+    """
+    sources = _shipped_sources_but_adapters()
+    offences = [
+        f"{path.relative_to(ROOT)}:{line} {name}"
+        for path in sources
+        for line, name in _method_reads(path.read_text(encoding="utf-8"), TENANT_WIDE_READS)
+        if path.relative_to(ROOT).as_posix() not in TENANT_WIDE_READERS
+    ]
+    readers_still_reading = [
+        relative
+        for relative in TENANT_WIDE_READERS
+        if list(_method_reads((ROOT / relative).read_text(encoding="utf-8"), TENANT_WIDE_READS))
+    ]
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert _declares(
+        (ROOT / TENANT_WIDE_READ_ADAPTER).read_text(encoding="utf-8"), TENANT_WIDE_READS
+    )
+    assert readers_still_reading == list(TENANT_WIDE_READERS)
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        (
+            "async def _all_scopes(control, settings):\n"
+            "    return await control.topology.published_source_scope_ids(settings.tenant_id)\n",
+            True,
+        ),
+        ("read = topology.published_source_scope_ids\n", True),
+        ("await getattr(topology, 'published_source_scope_ids')(tenant)\n", True),
+        ("async def published_source_scope_ids(self, tenant_id):\n    pass\n", False),
+        ("await topology.allowed_source_scope_ids(tenant, access=access)\n", False),
+    ],
+)
+def test_the_checker_flags_tenant_wide_reads_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags a tenant-wide read called, referenced or named, and nothing else.
+
+    Mutants killed: only calls checked, so a bound method handed to a caller goes unseen;
+    ``getattr`` on the name unseen; a method definition mistaken for a read.
+    """
+    assert bool(list(_method_reads(source, TENANT_WIDE_READS))) is flagged
+
+
+def _identifiers(node: ast.AST) -> Iterator[str]:
+    """Yield every name and string value that ``node`` itself carries."""
+    match node:
+        case ast.Name(id=name) | ast.Attribute(attr=name) | ast.arg(arg=name):
+            yield name
+        case ast.keyword(arg=str() as name) | ast.MatchAs(name=str() as name):
+            yield name
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+            yield name
+        case ast.alias(name=name, asname=asname):
+            yield from name.split(".")
+            if asname is not None:
+                yield asname
+        case ast.MatchClass(kwd_attrs=attributes):
+            yield from attributes
+        case ast.Constant(value=str() as value):
+            yield value
+
+
+def _removed_names(source: str, names: frozenset[str]) -> Iterator[tuple[int, str]]:
+    """Yield the line and name of each use in ``source`` of a name in ``names``.
+
+    A use is a name, attribute, keyword, parameter, definition, import, match pattern or
+    string equal to one of ``names``. Prose that only mentions one in a longer string is not.
+    """
+    for node in ast.walk(ast.parse(source)):
+        for identifier in _identifiers(node):
+            if identifier in names:
+                yield getattr(node, "lineno", 0), identifier
+
+
+def _names_barred_in(path: Path) -> frozenset[str]:
+    """Return the removed names ``path`` may not use: every one, bar the guard's variables."""
+    if path == ROOT / REMOVED_SETTING_GUARD:
+        return REMOVED_SHARED_TENANT_NAMES
+    return REMOVED_SHARED_TENANT_NAMES | REMOVED_SETTING_VARIABLES
+
+
+def test_no_code_reads_the_removed_shared_tenant_names() -> None:
+    """No shipped source names a removed shared-tenant setting or anything that read one.
+
+    The scan covers every package's source, the adapters and ``testing`` modules included.
+    The settings' variables appear only in the start-up guard that refuses them, which must
+    still name them, so a move cannot leave the allowance covering nothing.
+
+    Mutants killed: a reader left behind, such as ``access.corpus_mode == "tenant_shared"``
+    kept in ``summary_reads.py``; ``GraphAccessScope.tenant_shared`` kept; the CLI's
+    ``ALL_TENANTS`` kept; a variable read outside the guard, such as
+    ``os.environ.get("HARBORRAG_CORPUS_ACCESS_MODE")``.
+    """
+    sources = sorted(ROOT.glob("packages/*/src/**/*.py"))
+    offences = [
+        f"{path.relative_to(ROOT)}:{line} {name}"
+        for path in sources
+        for line, name in _removed_names(path.read_text(encoding="utf-8"), _names_barred_in(path))
+    ]
+    guard = (ROOT / REMOVED_SETTING_GUARD).read_text(encoding="utf-8")
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert ROOT / SHARED_TENANT_READER in sources
+    assert {name for _, name in _removed_names(guard, REMOVED_SETTING_VARIABLES)} == (
+        REMOVED_SETTING_VARIABLES
+    )
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ('if access.corpus_mode == "tenant_shared":\n    pass\n', True),
+        ("from harborrag_core.security.context import ALL_TENANTS\n", True),
+        ("from harborrag_app.api import capacity_scope as SHARED_TENANT_KEY\n", True),
+        ("def corpus_mode_for_tenant(mode):\n    return mode\n", True),
+        ("class CorpusMode:\n    pass\n", True),
+        ("def read(tenant_shared):\n    return 1\n", True),
+        ("AccessContext(principal_id='p', tenant_id=t, corpus_mode='source_acl')\n", True),
+        ("match scope:\n    case GraphAccessScope(tenant_shared=False):\n        pass\n", True),
+        ("key = getattr(capacity_scope, 'SHARED_TENANT_KEY')\n", True),
+        ("mode = os.environ.get('HARBORRAG_CORPUS_ACCESS_MODE')\n", True),
+        ('"""The tenant-shared corpus mode and ALL_TENANTS are gone."""\n', False),
+        ("scope = AccessScope.whole_tenant(tenant)\n", False),
+        ("MULTI_TENANT_CAPACITY_KEY = '@multi-tenant'\n", False),
+        ("summary_shared = tenant_shared_processing\n", False),
+    ],
+)
+def test_the_checker_flags_removed_shared_tenant_names_and_only_those(
+    source: str, *, flagged: bool
+) -> None:
+    """The checker flags each form a removed name can take in code, and no prose.
+
+    Mutants killed: imports, definitions, parameters, keywords or match patterns left out
+    of the walk, so ``from … import ALL_TENANTS``, ``def corpus_mode_for_tenant`` or
+    ``case GraphAccessScope(tenant_shared=False)`` goes unseen; strings left out, so
+    ``getattr`` or an environment read goes unseen; a substring match, which flags a
+    docstring or a longer name.
+    """
+    names = REMOVED_SHARED_TENANT_NAMES | REMOVED_SETTING_VARIABLES
+
+    assert bool(list(_removed_names(source, names))) is flagged
+
+
+@pytest.mark.parametrize(
+    ("relative", "variables_barred"),
+    [
+        (REMOVED_SETTING_GUARD, False),
+        ("packages/harborrag-runtime/src/harborrag_runtime/config/checkout.py", True),
+        ("packages/harborrag-mcp-server/src/harborrag_mcp_server/__main__.py", True),
+    ],
+)
+def test_only_the_start_up_guard_may_name_the_removed_variables(
+    relative: str, *, variables_barred: bool
+) -> None:
+    """The settings' variables are allowed in the guard alone, and the code names nowhere.
+
+    Mutants killed: the allowance matched by folder, so the checkout or the MCP entry
+    module could read a removed variable unseen; the code names allowed in the guard too.
+    """
+    barred = _names_barred_in(ROOT / relative)
+
+    assert REMOVED_SHARED_TENANT_NAMES <= barred
+    assert REMOVED_SETTING_VARIABLES.isdisjoint(barred) is not variables_barred

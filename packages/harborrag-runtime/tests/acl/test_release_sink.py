@@ -42,7 +42,7 @@ from harborrag_core.domain.connection import Connection, default_source_key
 from harborrag_core.ingestion import ProjectionManifest
 from harborrag_core.ingestion.labels import LABEL_PROJECT_KEY, LABEL_SOURCE_KEY, LABEL_TENANT_KEY
 from harborrag_core.ports.canary import SinkSource
-from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
+from harborrag_core.schemas.ids import DocumentId, ProjectId, SourceId, TenantId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     PROJECT_A,
@@ -53,6 +53,7 @@ from harborrag_core.security.canary_corpus import (
     CanarySource,
     canary_source_scope_id,
 )
+from harborrag_core.security.context import AccessScope
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion import VectorProjectionStore
 from harborrag_engine.ingestion.maintenance.cleanup import (
@@ -128,6 +129,13 @@ async def _point_counts(world: LiveCanaryWorld) -> dict[str, int]:
         tenant.tenant_id: await world.point_count(tenant.tenant_id)
         for tenant in CANARY_CORPUS.tenants
     }
+
+
+async def _document_ids(world: LiveCanaryWorld) -> frozenset[DocumentId]:
+    """Return the documents that TENANT-A's points belong to."""
+    return frozenset(
+        DocumentId(str(point.payload["document_id"])) for point in await world.points(TENANT_A)
+    )
 
 
 def _fail_vector_cleanup_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,6 +344,35 @@ async def test_sink_remove_source_purges_its_points_and_rows(live_world: LiveCan
     assert "extra" not in {
         source.source_key for source in await live_world.sink.sources(TENANT_A_ID)
     }
+
+
+async def test_removed_documents_are_no_longer_readable_by_a_tenant_wide_reader(
+    live_world: LiveCanaryWorld,
+) -> None:
+    """A purged source's documents, and one its source dropped, stop being readable.
+
+    A stored answer that cites one of them is kept back by this lookup. The stray document
+    leaves the TECH source and keeps a row without an ACTIVE version, and the extra source is
+    purged with its rows. Every other document stays readable.
+
+    Mutant killed: a removal that leaves its documents an ACTIVE version, which shows every
+    old answer about them to a reader of the whole tenant.
+    """
+    scope = AccessScope.whole_tenant(TENANT_A_ID)
+    tech = await _held(live_world, TENANT_A_ID, "tech")
+    documents = _documents(CANARY_CORPUS.source("tech"))
+    kept = await _document_ids(live_world)
+    await live_world.add_extra_source("extra")
+    await live_world.sink.ingest(tech, [*documents, STRAY], tenant_id=TENANT_A_ID)
+    every = await _document_ids(live_world)
+    assert await live_world.access.readable_documents(scope, every) == every > kept
+
+    await live_world.sink.ingest(tech, documents, tenant_id=TENANT_A_ID)
+    await live_world.sink.remove_source(
+        await _held(live_world, TENANT_A_ID, "extra"), tenant_id=TENANT_A_ID
+    )
+
+    assert await live_world.access.readable_documents(scope, every) == kept
 
 
 async def test_sink_retried_removal_runs_the_failed_cleanup_and_leaves_no_point(

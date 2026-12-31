@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 
 import pytest
@@ -14,6 +15,7 @@ from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborAuthorizationUnavailableError,
     HarborNotFoundError,
+    HarborUnavailableError,
 )
 
 pytestmark = pytest.mark.unit
@@ -49,6 +51,76 @@ async def test_terminal_frame_does_not_gain_a_timeout_error_during_slow_delivery
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
     assert closed
+
+
+@pytest.mark.asyncio
+async def test_a_numbered_terminal_frame_does_not_gain_a_timeout_error_either(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``id:``-prefixed frames (chat) name their event after that line, not at byte 0."""
+    closed = False
+
+    async def source() -> AsyncGenerator[bytes, None]:
+        nonlocal closed
+        try:
+            yield sse_frame("run.completed", {"id": "answer-1"}, event_id=7)
+            pytest.fail("a terminal frame must close its source without requesting another frame")
+        finally:
+            closed = True
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    stream = bounded_sse_frames(
+        source(),
+        timeout_seconds=1,
+        error_message="deadline exceeded",
+        terminal_events=("run.completed",),
+    )
+    assert await anext(stream) == sse_frame("run.completed", {"id": "answer-1"}, event_id=7)
+    now += 2
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    assert closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_id", "number_timeout_event", "timeout_id"),
+    [(42, False, None), (1, True, 2)],
+    ids=["durable-replay-cursor", "chat-delivery-order"],
+)
+async def test_timeout_id_respects_the_streams_numbering_policy(
+    first_id: int,
+    number_timeout_event: bool,
+    timeout_id: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Advance a chat sequence without inventing a stored event on reconnect."""
+    first = sse_frame("progress", {}, event_id=first_id)
+
+    async def source() -> AsyncGenerator[bytes, None]:
+        yield first
+        pytest.fail("the deadline expired during delivery")
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    stream = bounded_sse_frames(
+        source(),
+        timeout_seconds=1,
+        error_message="deadline exceeded",
+        number_timeout_event=number_timeout_event,
+    )
+    assert await anext(stream) == first
+    now += 2
+    assert [frame async for frame in stream] == [
+        sse_frame(
+            "error",
+            {"code": "deadline_exceeded", "message": "deadline exceeded"},
+            event_id=timeout_id,
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -204,3 +276,66 @@ async def test_a_check_due_before_the_first_frame_runs_before_it_is_sent() -> No
 
     assert [frame.split(b"\n", 1)[0] for frame in frames] == [b"event: error"]
     assert closed == [True]
+
+
+async def _failing_after_one_frame(failure: BaseException) -> AsyncGenerator[bytes, None]:
+    yield sse_frame("run.status", {"n": 1})
+    raise failure
+
+
+def _never_due() -> StreamRecheck:
+    """A key check that is not due while the test runs."""
+    check = _KeyCheck(HarborAuthError("missing or invalid credentials"))
+    return StreamRecheck(check, due_at=asyncio.get_running_loop().time() + 600)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "code", "message", "has_traceback"),
+    [
+        (
+            HarborUnavailableError("postgres is unavailable"),
+            "dependency_unavailable",
+            "postgres is unavailable",
+            False,
+        ),
+        (RuntimeError("row of run-1"), "internal_error", "Internal server error", True),
+        (TimeoutError("row of run-1"), "internal_error", "Internal server error", True),
+    ],
+    ids=["store_down", "unexpected", "timeout"],
+)
+async def test_a_stream_whose_source_fails_ends_with_one_error_frame(
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    code: str,
+    message: str,
+    has_traceback: bool,
+) -> None:
+    """The client reads why the stream ended, and the log names the failure once.
+
+    Mutant killed: the failure left to leave the generator, which cuts the response body
+    off without a code or a message.
+    """
+    source = _failing_after_one_frame(failure)
+    with caplog.at_level(logging.WARNING, logger="harborrag.app.api.sse"):
+        frames = await _collect(rechecked_frames(source, recheck=_never_due()))
+
+    assert frames[0] == sse_frame("run.status", {"n": 1})
+    assert frames[1:] == [sse_frame("error", {"code": code, "message": message})]
+    [record] = [entry for entry in caplog.records if entry.name == "harborrag.app.api.sse"]
+    assert getattr(record, "event", None) == "api.stream_failed"
+    assert record.levelno == logging.ERROR
+    assert bool(record.exc_info) == has_traceback
+    assert "row of run-1" not in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_source_stays_cancelled() -> None:
+    """Cancellation passes through the stream, so a server that shuts down is not held up.
+
+    Mutant killed: a cancelled source reported as a failure, which swallows the cancellation.
+    """
+    source = _failing_after_one_frame(asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _collect(rechecked_frames(source, recheck=_never_due()))

@@ -22,15 +22,16 @@ For all arguments and flags, see the [CLI command reference](commands.md) or run
 
 The CLI is a second way to call the operations behind the HTTP API. A command takes the
 same input as its route, runs the same validation, tenant and role checks, prints the
-same JSON and fails with the same error codes. In 2.0.0 the CLI runs in **local mode**:
+same JSON and fails with the same error codes. In 2.0.1 the CLI runs in **local mode**:
 it calls the operations in its own process, against the control database, Temporal and
 the stores the checkout's environment names, so it needs no running API.
 
 In local mode the CLI acts as the principal `cli:<os-user>`, with the role `owner` in
-every tenant (`*`). The projects and connections it writes, and the runs it starts
-through Temporal, record that principal in `created_by`, `updated_by` and
-`triggered_by`. `harborrag me` shows it, with the tenant the other commands act in,
-resolved as [Global options](#global-options) describes:
+the tenant the command acts in and in no other. The projects and connections it
+writes, and the runs it starts through Temporal, record that principal in
+`created_by`, `updated_by` and `triggered_by`. `harborrag me` shows it, with the
+tenant the other commands act in, resolved as [Global options](#global-options)
+describes:
 
 ```bash
 uv run harborrag me -o yaml
@@ -78,10 +79,10 @@ CLI's process without Temporal, for development.
   A `CONNECTION_ID` that breaks the ID rules, such as `Bad_ID!`, is
   `422 validation_error` on `connection_id`, exit 2, before any lookup, as over HTTP.
 
-- `create` sends `If-None-Match: *`, so it fails with `412` when the resource exists.
-  `update` reads the current `ETag` and sends it as `If-Match`, so it fails with `412`
-  when someone changed the resource in between; `--if-match ETAG` pins one you read
-  earlier.
+- `create` sends `If-None-Match: *`, so it fails with `412` when the project or
+  connection exists, and with `409 already_exists` when the schedule does. `update` reads
+  the current `ETag` and sends it as `If-Match`, so it fails with `412` when someone
+  changed the resource in between; `--if-match ETAG` pins one you read earlier.
 - `projects update` and `connections update` replace the body, as the `PUT` does. A
   project field you leave out is cleared, so pass `--project-name` on every update.
 - Lists take `--limit` (1 to 100, default 20) and `--cursor` like HTTP. `--all` follows
@@ -89,8 +90,9 @@ CLI's process without Temporal, for development.
 
 ## Global options
 
-Every command takes these options. They carry what an HTTP call
-carries in its headers. Give them after the command, as in
+Every command takes these options, except that `doctor` and `acl canary-reset` have no
+`--tenant`: they do not act in one tenant. The options carry what an HTTP call carries in
+its headers. Give them after the command, as in
 `uv run harborrag connections list -o json`: before the command they are an unknown
 option.
 
@@ -109,9 +111,9 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
 anything, and a profile's `tenant` still outranks it. Commands that use the resolved
-tenant exit with code 2 if its ID contains whitespace, a control character or an
-invisible character such as a zero-width space. `auth keys revoke --key-id` and
-`acl canary-reset` ignore the default tenant.
+tenant exit with code 2 before they run if its ID is `*`, is longer than 128 characters or
+holds whitespace, a control character or an invisible character such as a zero-width space.
+`auth keys revoke --key-id` and `acl canary-reset` ignore the default tenant.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -123,7 +125,7 @@ uv run harborrag --version
 ```
 
 ```text
-harborrag 2.0.0
+harborrag 2.0.1
 ```
 
 `--version` reads no project, environment file or database, so it works from any
@@ -168,8 +170,8 @@ Without a terminal on stdin the command stops instead, with exit 2:
 script that means to create the tenant. Answering no exits 1. This check runs only in
 the CLI; the HTTP contract does not change.
 
-`projects delete` and `connections delete` ask too, before they remove anything, and
-need `--yes` without a terminal; without it the command stops with exit 2.
+`projects delete`, `connections delete` and `schedules delete` ask too, before they remove
+anything, and need `--yes` without a terminal; without it the command stops with exit 2.
 
 ## Read the output
 
@@ -294,24 +296,28 @@ such as in a pipe, it prints the error envelope instead:
 ```
 
 In a checkout, the CLI reads `env/.env.connector`, `env/.env.parser` and
-`env/.env.models`. From `env/.env.database` it reads only the MinIO credentials, an
+`env/.env.models` whole. From `env/.env.database` it reads only the RustFS credentials, an
 uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. From
-`env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
-`HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, the last as the default
-tenant described under [Global options](#global-options). It does not read
-`env/.env.temporal`. An exported variable always wins over a file.
+`env/.env.api` it reads only `HARBORRAG_TENANT_ID`, as the default tenant described under
+[Global options](#global-options). It does not read `env/.env.temporal`. An exported
+variable always wins over a file. The CLI refuses to start while the removed
+`HARBORRAG_CORPUS_ACCESS_MODE` or `HARBORRAG_CORPUS_SHARED_TENANT_ID` is set, whether your
+shell exports it or one of the three files it reads whole sets it. It ignores both lines
+in `env/.env.api`. See
+[Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
-A command that writes refuses the checkout's local SQLite control database (the
-database that stores projects, connections and runs), exits 1 and names the fix. That
-covers `projects create`, `update` and `delete`; `connections create`, `update` and
-`delete`; every `ingestions` command that starts or changes a run; `failures retry`;
-`settings set` without `--dry-run`; and `settings import --apply`. `settings export`
-only reads the database, so it runs there too, with or without `--file`.
-To point the CLI at the stack's Postgres, uncomment the `HARBORRAG_CONTROL_DB_URL` line
-in `env/.env.database` (the template is `env-example/.env.database.example`), or export
-the variable. The CLI then also takes `HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file,
-and every command migrates that database, so rebuild the images after each pull before
-you run a command:
+A command that writes refuses the checkout's local SQLite control database (the database
+that stores projects, connections and runs), exits 1 and names the fix. That covers
+`projects create`, `update` and `delete`; `connections create`, `update` and `delete`;
+every `ingestions` command that starts or changes a run; `failures retry`; every
+`schedules` command except `list` and `get`; `settings set` without `--dry-run`; and
+`settings import --apply`. `settings export` only reads the database, so it runs there
+too, with or without `--file`. To point the CLI at the stack's Postgres, uncomment the
+`HARBORRAG_CONTROL_DB_URL` line in `env/.env.database` (the template is
+`env-example/.env.database.example`). The CLI then also takes
+`HARBORRAG_SECRETS_ENCRYPTION_KEY` from that file. If you export the URL instead, export
+that key too. Every command migrates that database, so rebuild the images after each pull
+before you run a command:
 
 ```bash
 scripts/deployment/dev.sh up --build
@@ -320,14 +326,14 @@ scripts/deployment/dev.sh up --build
 ### Choose the project directory
 
 A project directory holds a `harborrag.yaml` file from an earlier HarborRAG release. The
-CLI still runs such a directory, before it looks for a checkout. Name it with the global
-`--project DIR` (or `HARBORRAG_PROJECT`); without either, the CLI walks up from the
-current directory to the nearest `harborrag.yaml` and runs from there. When that is not
-the current directory and stderr is a terminal, it prints
-`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when
-you own it and it is not world-writable (the same rule as git's `safe.directory`), so a
-marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your
-run; `--project` is the explicit opt-in.
+CLI still runs such a directory. Name it with the global `--project DIR` (or
+`HARBORRAG_PROJECT`); without either, the CLI walks up from the current directory to the
+nearest `harborrag.yaml` or checkout, whichever is closer. When that is a project
+directory other than the current directory and stderr is a terminal, it prints
+`harborrag: using project DIR` on stderr. A walked-to directory is only accepted when you
+own it and it is not world-writable (the same rule as git's `safe.directory`), so a
+marker planted in `/tmp` or another shared ancestor cannot silently reconfigure your run;
+`--project` is the explicit opt-in.
 
 In a project directory, settings are read in this order of precedence: shell
 environment, then the project `.env`, then `runtime:` in `harborrag.yaml`, then
@@ -442,7 +448,7 @@ uv run harborrag ingestions start default/harborrag-workspace --wait
 `start` submits the run to Temporal and prints it, as `POST /v1/admin/ingestions`
 answers. `--mode force` re-reads and re-processes everything, and `--updated-after` takes
 a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`. `--item-refs` answers
-`501 not_supported` in 2.0.0. A second start while a run is going fails with
+`501 not_supported` in 2.0.1. A second start while a run is going fails with
 `409 already_running`, exit 4.
 
 An unknown project or connection is `422 reference_not_found`, exit 2, as over HTTP.
@@ -482,9 +488,9 @@ A run that does not exist is `404 not_found`, exit 3, as without `--watch`.
 
 `ingestions pause`, `resume` and `cancel` apply the same rules as the HTTP API and print
 the run. An action the run's status does not allow is `409 invalid_state`, exit 4, and
-changes nothing. `resume` works on a paused run, and on a running run that holds a
-pause it has not applied yet, such as one sent during discovery; it takes that pause
-back. `ingestions retry-failures` starts a new run of a finished run's failed items;
+changes nothing. `resume` works on a paused run, including one paused in the Temporal UI,
+and on a queued or running run that holds a pause it has not applied yet, such as one sent
+during discovery; it takes that pause back. `ingestions retry-failures` starts a new run of a finished run's failed items;
 `failures list` and `failures retry` work across runs. The rules are in
 [Start and control ingestions](../connections.md#start-and-control-ingestions).
 
@@ -500,7 +506,7 @@ exits 0 when `status` is `COMPLETED` or `PARTIAL`, else 8.
 `--inline` reads the files on this machine, so a `local_file` connection's `source_path`
 must be an existing file or directory here; if it is not, `--inline` refuses the
 connection, as shown below. It must also lie inside `HARBORRAG_LOCAL_SOURCE_ROOT` when
-the CLI has one; the template of `env/.env.database` sets `/data/sources`. The stack's
+the CLI has one, which it needs only to limit the folders it reads. The stack's
 connections name the folder as the containers see it: `default/harborrag-workspace`
 reads `/data/sources`. On a machine without that directory, `--inline` refuses such a
 connection with `422 validation_error` on `config.source_path`, exits 2 and runs
@@ -516,7 +522,7 @@ error 422 validation_error: connection default/harborrag-workspace cannot run in
 the answer with its numbered citations; `-o json` prints the completion body.
 
 The CLI takes no key. It reads as the local operator, a reader of the whole tenant the
-command acts in, whatever the corpus access mode. It reads the access database for the
+command acts in. It reads the access database for the
 final access check on every passage and to look up the projects you name: with
 `HARBORRAG_ENV=dev`, the default, through the control database login, and with
 `staging` or `prod` through `HARBORRAG_ACCESS_DB_URL`, which must then be set. Content
@@ -552,8 +558,10 @@ uv run harborrag doctor
 - the connector, parser and model catalogs and the chunking policy;
 - `HARBORRAG_LOCAL_SOURCE_ROOT`, the folder `local_file` connections must stay inside,
   and the URL and credential variables of enabled remote connectors;
-- the control plane, Postgres, Temporal, Qdrant, the graph database and the object
-  store, with the same checks as `/readyz`.
+- Postgres, Temporal, Qdrant and the graph database, with the same checks as `/readyz`.
+  `access` is a line of its own when `HARBORRAG_ACCESS_DB_URL` names another host or port
+  than the control database;
+- the control plane and the object store, which `/readyz` does not check.
 
 It ends with the tenants that hold data. Trimmed, in a terminal:
 
@@ -569,7 +577,7 @@ It ends with the tenants that hold data. Trimmed, in a terminal:
 Tenants with data: DEFAULT
 ```
 
-A failed check prints the hint that fixes it. `doctor` exits 0 when every required
+A failed check or a warning prints the hint that fixes it. `doctor` exits 0 when every required
 check passes, 6 when only service checks failed, and 1 when a configuration check
 failed. A warning never changes the exit code. `-o json` prints
 `{"checks", "ready", "summary", "tenants", "diagnostics"}`.
@@ -581,14 +589,10 @@ What to expect from a checkout:
 - The `source path` line reads `HARBORRAG_LOCAL_SOURCE_ROOT` the way `local_file`
   connections do. While it is unset the line warns: the CLI and `connectors.yaml` accept
   any path, but the API refuses every `local_file` connection until the variable is set.
-  The hint names where to set it, in the API and worker environment and, for the CLI, on
-  its line in `env/.env.database`. When it names a directory that does not exist on this
-  machine, for example `/data/sources`, which only the containers have, the line also
-  warns, because the API and workers resolve it in their own filesystem.
-- The `corpus mode` line names the corpus access mode that `HARBORRAG_CORPUS_ACCESS_MODE`
-  and `HARBORRAG_CORPUS_SHARED_TENANT_ID` give the tenant the command acts in. It is `ok`
-  for `tenant_shared` and warns for `source_acl`. `harborrag chat` does not use the mode;
-  see [Ask a grounded question](#ask-a-grounded-question).
+  That is fine on the host of the Compose stack, which sets the variable for the API and
+  the workers. When it names a directory that does not exist on this machine, for example
+  `/data/sources`, which only the containers have, the line also warns, and the CLI
+  refuses connections to folders on this machine. Unset it for the CLI.
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.
@@ -598,6 +602,26 @@ What to expect from a checkout:
   checkout warns until you fill in `env/.env.connector` or set `enabled: false` on the
   connectors you do not use in `config/sources/connectors.yaml`. It does not fail
   `doctor`.
+- A `removed settings` line appears, as a warning, while `env/.env.api`, `env/.env.mcp`
+  or `env/.env.temporal` still gives a value to a shared-tenant setting that 2.1.0
+  removed, `env/.env.api` to `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET`, or
+  `env/.env.mcp` to `HARBORRAG_MCP_READER_TENANT_ID` or to a `HARBORRAG_MCP_KEY_STORE`
+  other than `postgres`. It names the file and the setting, never the value, and it also
+  names a file it could not read. Delete the lines before you start the stack, because the
+  service that reads them can refuse to start; see
+  [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
+- A `wildcard tenant` line appears, as a warning, while the control database holds a
+  project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
+  gives to no tenant. It counts the rows in each table; see
+  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
+- An `unreadable rows` line appears, as a warning, while a project or a connection of any
+  other tenant fails validation. Listings leave such a row out, so its own tenant does not
+  see it. The line counts the rows in each table. `doctor` also logs a warning with
+  `fails validation` and the row's ID for each of them, on standard error.
+- A `hidden rows` line appears instead of these two, as a warning, when the rows could not
+  be counted.
+- `doctor` opens the control database as the API does, so it applies any pending
+  migration. Do not point it at the database of an older release before you upgrade.
 
 ## Read and change runtime settings
 

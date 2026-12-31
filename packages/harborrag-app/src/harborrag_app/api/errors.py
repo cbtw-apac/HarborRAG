@@ -23,6 +23,7 @@ from harborrag_core.contracts.errors import (
     HarborError,
     HarborRateLimitError,
     HarborValidationError,
+    KeyChecksBusyError,
 )
 from harborrag_engine.security.decision import note_invalid_request, note_refusal
 
@@ -83,8 +84,13 @@ def _respond(
 
 
 def _named_parts(location: tuple[object, ...]) -> list[str]:
-    """Return the parts of a location that name fields, without where the value came from."""
-    return [str(part) for part in location if part not in _VALUE_SOURCES]
+    """Return the parts of a location that name fields, without where the value came from.
+
+    Only the first part says that. A field further on may have the same name, such as the
+    ``query`` of a search.
+    """
+    named = location[1:] if location and location[0] in _VALUE_SOURCES else location
+    return [str(part) for part in named]
 
 
 def _field_of(location: tuple[object, ...], kind: str) -> str:
@@ -117,6 +123,15 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, str]]:
     return details
 
 
+def _retry_headers(exc: HarborError) -> dict[str, str]:
+    """Return ``Retry-After`` for an error that knows when to try again, else no header."""
+    if isinstance(exc, KeyChecksBusyError):
+        return {"Retry-After": str(exc.retry_after_seconds)}
+    if isinstance(exc, HarborRateLimitError):
+        return {"Retry-After": str(exc.details["retry_after_seconds"])}
+    return {}
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Attach the handlers that turn every failure into the error envelope."""
 
@@ -126,18 +141,19 @@ def register_error_handlers(app: FastAPI) -> None:
 
         An access error is first noted as the request's refusal, and a validation error as
         an invalid request. The handler reads the error itself, so a backend outage that
-        also answers 503 is not taken for a refusal.
+        also answers 503 is not taken for a refusal. A key check that was shed under load is
+        logged as one warning, because anyone can cause many with invented keys.
         """
         note_refusal(exc)
         if isinstance(exc, HarborValidationError):
             note_invalid_request()
         body = error_body(exc)
-        if body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        if isinstance(exc, KeyChecksBusyError):
+            logger.warning("HTTP request refused: too many key checks are waiting")
+        elif body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             logger.exception("%s returned as %s", type(exc).__name__, body.status)
-        headers: dict[str, str] = {}
-        if isinstance(exc, HarborRateLimitError):
-            headers["Retry-After"] = str(exc.details["retry_after_seconds"])
-        return _respond(request, body.status, _Body(body.code, body.message, body.details), headers)
+        answer = _Body(body.code, body.message, body.details)
+        return _respond(request, body.status, answer, _retry_headers(exc))
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

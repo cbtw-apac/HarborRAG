@@ -595,8 +595,7 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
 
     The ``vector_search`` call is rejected for its missing query; the point is
     that the attempt is recorded against the tenant it aimed at. ``whoami`` takes no
-    tenant, and ``vector_search`` records the canonical stripped value that drove
-    policy and validation.
+    tenant, and ``vector_search`` records the tenant that drove policy and validation.
     """
     from harborrag_mcp_server.audit import McpAuditLog
 
@@ -607,11 +606,35 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
 
     await server.call_tool("whoami", {}, caller=caller)
     with contextlib.suppress(Exception):
-        await server.call_tool("vector_search", {"tenant_id": "  ACME  "}, caller=caller)
+        await server.call_tool("vector_search", {"tenant_id": "ACME"}, caller=caller)
 
     tenants = [entry["tenant_id"] for entry in log.entries]
     assert tenants[0] is None
     assert "ACME" in tenants
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_refused_cross_tenant_call_is_audited_under_the_tenant_it_asked_for() -> None:
+    """Both audit lines of a refused call name the tenant that was asked for.
+
+    Mutant killed: a refusal audited without a tenant, so the trail does not show which
+    tenant a key probed.
+    """
+    from fastmcp.exceptions import ToolError
+
+    from harborrag_mcp_server.audit import McpAuditLog
+    from harborrag_mcp_server.server import _tool_handler
+
+    access = canary_access()
+    server = McpServer(audit=McpAuditLog(), access=access.service)
+    handler = _tool_handler(server, "vector_search", _key_callers(access, "hr.user"))
+
+    with pytest.raises(ToolError, match="not_found: not found"):
+        await handler(tenant_id=TENANT_B, query="harbor")
+
+    assert [entry["tenant_id"] for entry in server.audit.entries] == [TENANT_B, TENANT_B]
+    assert server.audit.entries[-1]["error_type"] == "HarborNotFoundError"
 
 
 def test_a_relative_audit_path_does_not_follow_the_launch_directory(tmp_path, monkeypatch) -> None:

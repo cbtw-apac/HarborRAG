@@ -5,9 +5,9 @@ read; the owner login of the control plane and the access admin service stays up
 stack the outage stops PostgreSQL itself. Either way, once every cached context has
 expired, the key check reads the cut store and every protected and admin route answers 503
 ``dependency_unavailable``. Within the cache TTL, routes that read nothing after the key
-check, the admin and chat-session routes, keep answering from the cached context, which is
-a documented decision. Each test waits for the store to answer again before it ends. Each
-security test names the mutant it kills.
+check, such as the admin routes and the list of chat sessions, keep answering from the
+cached context, which is a documented decision. Each test waits for the store to answer
+again before it ends. Each security test names the mutant it kills.
 """
 
 from __future__ import annotations
@@ -107,12 +107,15 @@ async def test_stack_owner_reconnects_on_first_read(target: E2eTarget) -> None:
 
 async def _check_outage_round(target: E2eTarget, *, allow_cached: bool) -> None:
     """Check one response at a time so a long outage never retains a window of bodies."""
+    when = f"{'within' if allow_cached else 'past'} the {target.cache_ttl} a context is cached"
     for key_name in KEY_NAMES:
         client = target.client(key_name)
         me = await client.get("/v1/me")
-        assert_outage_response(me, where=f"me as {key_name}", allow_cached=allow_cached)
+        assert_outage_response(me, where=f"me as {key_name} {when}", allow_cached=allow_cached)
         search = await client.post("/v1/search", json=SEARCH_BODY)
-        assert_outage_response(search, where=f"search as {key_name}", allow_cached=allow_cached)
+        assert_outage_response(
+            search, where=f"search as {key_name} {when}", allow_cached=allow_cached
+        )
         if search.status_code == httpx.codes.OK:
             assert search.json()["items"] == []
 
@@ -288,7 +291,7 @@ async def _fresh_key(
 async def test_cached_context_keeps_admin_and_chat_session_routes_answering_for_one_ttl(
     target: E2eTarget,
 ) -> None:
-    """Within one TTL of a permission-store outage, admin and chat-session routes still answer.
+    """Within one TTL of a permission-store outage, admin and session-list routes still answer.
 
     They read nothing from the permission store after the key check, so a cached context
     serves them. Fresh keys are loaded once just before the cut, so their contexts are as

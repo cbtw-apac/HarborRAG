@@ -213,8 +213,9 @@ class Released:
         }
 
 
-def _request(corpus_mode: str = "tenant_shared", limit: int = 5) -> EntityFindRequest:
-    access = AccessContext(tenant_id="DEFAULT", principal_id="p", corpus_mode=corpus_mode)
+def _request(limit: int = 5) -> EntityFindRequest:
+    """Return a request for ``java`` entities, at most ``limit`` of them."""
+    access = AccessContext(tenant_id="DEFAULT", principal_id="p")
     return EntityFindRequest(access=access, query="java", limit=limit)
 
 
@@ -241,8 +242,13 @@ async def test_an_existing_index_with_no_match_is_a_complete_empty_answer() -> N
 
 
 @pytest.mark.asyncio
-async def test_hits_with_no_released_summary_are_counted_on_a_shared_corpus() -> None:
-    """On a shared corpus, hits without a released summary are withheld and counted."""
+async def test_unreleased_hits_stay_silent() -> None:
+    """Hits without a released summary are left out and never counted.
+
+    A count would say how many entities the caller may not read match the query. Kills
+    the mutants: a withheld count reported again, or the
+    ``entities_without_released_evidence`` reason restored for some callers.
+    """
     vectors = Vectors(
         records={PROFILE.entity_index_name: {}},
         hits=(entity_hit("node-a"), entity_hit("node-b"), entity_hit("node-c")),
@@ -255,33 +261,14 @@ async def test_hits_with_no_released_summary_are_counted_on_a_shared_corpus() ->
     assert response.matches[0].rank == 1
     assert response.matches[0].evidence_chunk_ids == ("chunk-node-b",)
     assert response.matches[0].attributes[0]["values"] == ["BE-Java"]
-    assert response.reasons == (ENTITIES_WITHOUT_RELEASED_EVIDENCE,)
-    assert response.withheld_count == 2
+    assert response.reasons == () and response.withheld_count == 0
 
     tool = FindEntitiesTool(retrieval=_Fixed(response), references=KnowledgeReferenceStore())
     result = await tool.call({"tenant_id": "DEFAULT", "query": "java"}, principal_id="p")
-    assert result["withheld_entity_count"] == 2
+    assert result["withheld_entity_count"] == 0
     jsonschema = pytest.importorskip("jsonschema")
     jsonschema.validate(result, tool.spec.output_schema)
-    assert result["completion"] == {
-        "complete": False,
-        "reasons": [ENTITIES_WITHOUT_RELEASED_EVIDENCE],
-    }
-
-
-@pytest.mark.asyncio
-async def test_unreleased_hits_stay_silent_under_source_acls() -> None:
-    """Under source ACLs a count would say how many private entities match."""
-    vectors = Vectors(
-        records={PROFILE.entity_index_name: {}},
-        hits=(entity_hit("node-a"), entity_hit("node-b")),
-    )
-    search = EntitySummarySearch(Released({"node-b"}), vectors, PROFILE)
-    response = await search.find(
-        _request("source_acl"), "entities-x", (1.0, 0.0), StorageOperationContext.system("DEFAULT")
-    )
-    assert [match.node_key for match in response.matches] == ["node-b"]
-    assert response.reasons == () and response.withheld_count == 0
+    assert ENTITIES_WITHOUT_RELEASED_EVIDENCE not in result["completion"]["reasons"]
 
 
 @pytest.mark.asyncio
@@ -300,6 +287,7 @@ async def test_more_released_entities_than_the_limit_is_truncation() -> None:
 
 
 def _ranked(*node_keys: str) -> Vectors:
+    """Return an entity index whose search ranks ``node_keys`` in order."""
     return Vectors(
         records={PROFILE.entity_index_name: {}},
         hits=tuple(entity_hit(key) for key in node_keys),
@@ -307,15 +295,15 @@ def _ranked(*node_keys: str) -> Vectors:
 
 
 @pytest.mark.asyncio
-async def test_find_under_source_acls_with_every_hit_withheld_reports_no_truncation() -> None:
+async def test_find_with_every_hit_withheld_reports_no_truncation() -> None:
     """Hidden entities filling the window must not read as ``candidate_limit``.
 
-    That reason would tell a source-ACL reader that more than ``limit`` hidden
-    entities match their facets.
+    That reason would tell a reader that more than ``limit`` hidden entities match their
+    facets.
     """
     search = EntitySummarySearch(Released(set()), _ranked("node-a", "node-b", "node-c"), PROFILE)
     response = await search.find(
-        _request("source_acl", limit=2),
+        _request(limit=2),
         "entities-x",
         (1.0, 0.0),
         StorageOperationContext.system("DEFAULT"),
@@ -330,15 +318,15 @@ async def test_find_under_source_acls_with_every_hit_withheld_reports_no_truncat
 
 
 @pytest.mark.asyncio
-async def test_find_under_source_acls_with_more_visible_hits_than_the_limit_is_truncated() -> None:
-    """Under source ACLs, more visible entities than the limit truncate the answer."""
+async def test_find_with_more_visible_hits_than_the_limit_is_truncated() -> None:
+    """More visible entities than the limit truncate the answer."""
     search = EntitySummarySearch(
         Released({"node-a", "node-b", "node-c"}),
         _ranked("node-a", "node-b", "node-c"),
         PROFILE,
     )
     response = await search.find(
-        _request("source_acl", limit=2),
+        _request(limit=2),
         "entities-x",
         (1.0, 0.0),
         StorageOperationContext.system("DEFAULT"),
@@ -348,13 +336,13 @@ async def test_find_under_source_acls_with_more_visible_hits_than_the_limit_is_t
 
 
 @pytest.mark.asyncio
-async def test_find_under_source_acls_with_one_hit_withheld_returns_limit_untruncated() -> None:
+async def test_find_with_one_hit_withheld_returns_limit_untruncated() -> None:
     """Only ``limit`` visible entities matched, so the answer is not cut short."""
     search = EntitySummarySearch(
         Released({"node-a", "node-c"}), _ranked("node-a", "node-b", "node-c"), PROFILE
     )
     response = await search.find(
-        _request("source_acl", limit=2),
+        _request(limit=2),
         "entities-x",
         (1.0, 0.0),
         StorageOperationContext.system("DEFAULT"),
@@ -365,21 +353,13 @@ async def test_find_under_source_acls_with_one_hit_withheld_returns_limit_untrun
     assert response.reasons == () and response.withheld_count == 0
 
 
-@pytest.mark.asyncio
-async def test_find_on_a_shared_corpus_ignores_withheld_hits_past_the_limit() -> None:
-    """A withheld hit past a full limit is not counted and does not hide truncation."""
-    search = EntitySummarySearch(
-        Released({"node-a", "node-b"}), _ranked("node-a", "node-b", "node-c"), PROFILE
-    )
-    response = await search.find(
-        _request(limit=2), "entities-x", (1.0, 0.0), StorageOperationContext.system("DEFAULT")
-    )
-    assert [match.node_key for match in response.matches] == ["node-a", "node-b"]
-    assert response.truncated
-    assert response.reasons == () and response.withheld_count == 0
-
-
 class _Fixed(Retrieval):
+    """Retrieval reader that answers every entity request with one fixed response.
+
+    Args:
+        response: The response every request gets.
+    """
+
     def __init__(self, response: EntityFindResponse) -> None:
         super().__init__()
         self.response = response

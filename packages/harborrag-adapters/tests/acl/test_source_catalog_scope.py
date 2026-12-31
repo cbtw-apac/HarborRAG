@@ -287,9 +287,9 @@ async def _move_documents(owner: AsyncEngine, source_key: str, source_scope_id: 
 async def test_each_key_lists_exactly_its_sources(catalog: CatalogWorld, key_name: str) -> None:
     """Each canary key lists exactly the sources whose canary it must find, once each.
 
-    Kills: the permission-snapshot path kept, which lists nothing without snapshots, or the
-    ``tenant_shared`` path kept, which lists every source of the tenant; and a catalog that
-    ignores the scope.
+    Kills: the permission-snapshot path kept, which lists nothing without snapshots, or a
+    tenant-wide path, which lists every source of the tenant; and a catalog that ignores
+    the scope.
     """
     access = await _access_of(key_name)
 

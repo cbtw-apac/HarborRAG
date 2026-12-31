@@ -33,7 +33,7 @@ Chat prompts are covered in [Chat](../chat/README.md).
 | `config/ingestion/` | `parsers.yaml`, `chunking.yaml` | [Parser Configuration](parser-config.md), [Chunking Configuration](chunking-config.md) |
 | `config/graph/` | `build.yaml`, `ontologies/example.yaml` | [Graph Build Configuration](graph-build-config.md) |
 | `config/models/` | `models.yaml`, `models.production.example.yaml` | [Model Configuration](model-config.md) |
-| `config/mcp/` | `server.yaml` | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
+| `config/mcp/` | `server.yaml` | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
 
 - Compose mounts `config/` read-only into the API, worker and MCP server. Each process
   reads its files at start: restart it after an edit (no image rebuild).
@@ -48,13 +48,13 @@ Chat prompts are covered in [Chat](../chat/README.md).
 
 | To change | Edit | Then |
 | --- | --- | --- |
-| Model endpoint URL, key or model names | `env/.env.models` | Recreate API and worker containers ¹ |
-| Models per family, or their provider | `config/models/models.yaml` | Restart API and worker |
+| Model endpoint URL, key or model names | `env/.env.models` | Recreate the API, worker and MCP server containers ¹ |
+| Models per family, or their provider | `config/models/models.yaml` | Restart the API, worker and MCP server |
 | Connector token or password | `env/.env.connector` | Recreate the worker container; its next run reads the new value |
 | Which sources are ingested; a source's URL or folder | First start: `config/sources/connectors.yaml` + `env/.env.connector`. Later: `harborrag connections create`/`update`, or the API | See [Connections](../connections.md) ² |
-| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker ³ |
+| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker for the YAML ³; recreate the worker container for the variable |
 | Chunk sizes and profiles | `config/ingestion/chunking.yaml` | Restart API and worker ³ |
-| Per tenant, project or connection: retrieval size, reranking, capture limits, PDF engine, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
+| Per tenant, project or connection: retrieval size, reranking, capture limits, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
 
 1. A new embedding model needs a re-index
    ([Model Configuration](model-config.md#the-shipped-catalog)).
@@ -72,9 +72,8 @@ commands are in [Checkout quick start](../../developers/checkout-quick-start.md)
 From a checkout, the CLI loads `env/.env.connector`, `env/.env.parser`,
 `env/.env.models`, and some variables from two more files. Exported variables win.
 
-- `env/.env.database`: MinIO credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
+- `env/.env.database`: RustFS credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
   `HARBORRAG_CONTROL_DB_URL` and its matching `HARBORRAG_SECRETS_ENCRYPTION_KEY`.
-- `env/.env.api`: `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID`,
-  `HARBORRAG_TENANT_ID` (the CLI's last default tenant).
+- `env/.env.api`: `HARBORRAG_TENANT_ID` only, the CLI's last default tenant.
 
 [Deployment](../../developers/deployment/README.md) lists the files each service reads.

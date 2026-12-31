@@ -56,7 +56,7 @@ The role is `reader`, `ingestor` or `admin`. With no `project_id` and no `source
 
 A source is a connection, and its `source_id` field holds the ID to grant on. `harborrag connections get <project_id>/<connection_id>` prints it, and so does `GET /v1/admin/projects/{project_id}/connections/{connection_id}`.
 
-Grants only add access. A group that already holds a grant on the same target gets `409 already_exists`, whatever the role. To change a role, revoke the grant (step 7) and grant again. A group, project or source that is not in your tenant is `422 reference_not_found`, and `details.field` names which one.
+Grants only add access. A group that already holds a grant on the same target gets `409 already_exists`, whatever the role. To change a role, revoke the grant (step 7) and grant again. A group, project or source that is not in your tenant is `422 reference_not_found`, and `details.field` names which one. A project or source that is being deleted gets the same answer.
 
 ## 5. Issue a key
 
@@ -102,6 +102,7 @@ curl -X DELETE https://harborrag.example.com/v1/admin/groups/<group_id> -H "Auth
 - Removing a member or revoking a grant that would leave the tenant with no admin is `409 in_use`. The details name the admin groups and users.
 - Revoking a key is always allowed. The key records the reason "revoked through the admin API"; the audit log records who revoked it and when.
 - A revoked admin key stops working at once on the access routes: `/v1/admin/users`, `/groups`, `/grants`, `/keys` and `/access/explain`. Every other route, the other `/v1/admin` routes included, stops it only within the cache window of `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, 60 seconds at most, and a replica that has cached the key keeps accepting it for that long ([Engine Configuration](configuration/config-file-reference.md)).
+- The same window applies when permission lookups fail, for example because the login in `HARBORRAG_ACCESS_DB_URL` cannot connect. Search answers `503` at once, because it reads permissions again before it returns results. The `/v1/admin` and chat session routes need no second lookup through that login, so they keep accepting a cached key until the window ends, then answer `503` too. The exception is a page of a session's messages with an answer that cites documents: it checks those documents through that login and answers `503` at once. When the whole control database is down, every route that reads it answers `503` at once.
 
 If every admin key of the tenant has expired or been revoked, issue a new one from the CLI. `--key-name` gives the key file a new name, so the command does not meet the file of the first bootstrap:
 

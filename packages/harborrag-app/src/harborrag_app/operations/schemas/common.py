@@ -1,9 +1,10 @@
-"""Base models shared by every request and response schema.
+"""Base models and string types shared by every request and response schema.
 
 ``ApiModel`` trims surrounding whitespace from every string. A field whose
 value must come back exactly as stored, such as answer text or a source item
 ID that is a file path starting or ending with a space, uses ``VerbatimText``.
-A route whose query parameters form one model uses ``RouteQuery``.
+A route whose query parameters form one model uses ``RouteQuery``. An ID a
+request names uses ``StorableId``, and a name it stores ``StorableText``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,29 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 VerbatimText = Annotated[str, StringConstraints(strip_whitespace=False)]
+MAX_ID_CHARACTERS = 128
+MAX_CONNECTION_REF_CHARACTERS = 192
+"""The longest project ID, a slash and the longest connection ID, of 63 characters."""
+STORABLE_ID_PATTERN = r"^[^\x00-\x1f\x7f]+$"
+"""No control character: PostgreSQL cannot store a NUL, so sent on it reads as an outage."""
+StorableId = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=STORABLE_ID_PATTERN),
+]
+"""An ID a request names, in its path, query or body.
+
+Wider than the rule for new IDs on purpose: a project imported from a connector file may
+have an ID that rule refuses, and must stay reachable.
+"""
+StorableConnectionRef = Annotated[
+    str,
+    StringConstraints(
+        min_length=1, max_length=MAX_CONNECTION_REF_CHARACTERS, pattern=STORABLE_ID_PATTERN
+    ),
+]
+"""A ``project_id/connection_id`` a request names."""
+StorableText = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
+"""A name or description to store. It may hold line breaks, but no NUL."""
 TENANT_QUERY_PARAMETER = "tenant_id"
 """Query parameter naming the tenant a ``/v1`` request acts in; the key check reads it."""
 

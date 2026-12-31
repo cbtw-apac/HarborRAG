@@ -2335,7 +2335,7 @@
     {
       "type": "timeseries",
       "title": "Access context p95 by cache",
-      "description": "p95 time the MCP server took to build a caller's access context, from the cache (hit) or from PostgreSQL (miss). A rising miss line points at PostgreSQL: check it in Stores and host. The tenant filter does not apply: these series carry no tenant label.",
+      "description": "p95 time the MCP server and the MCP Explorer took to build a caller's access context, from the cache (hit) or from PostgreSQL (miss). A rising miss line points at PostgreSQL: check it in Stores and host. The tenant filter does not apply: these series carry no tenant label.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -2398,7 +2398,7 @@
     {
       "type": "timeseries",
       "title": "Final-check drops by reason",
-      "description": "Search candidates the final access check removed in the MCP server per interval, by reason. out_of_scope means the labels in Qdrant and PostgreSQL disagree, and it pages on-call; not_active, unknown_document and malformed mean the vector index is out of step with PostgreSQL. Reads by ID are not counted. A series' first drop shows in Prometheus but not here. The tenant filter does not apply: these series carry no tenant label.",
+      "description": "Search candidates the final access check removed in the MCP server and the MCP Explorer per interval, by reason. out_of_scope means the labels in Qdrant and PostgreSQL disagree, and it pages on-call; not_active, unknown_document and malformed mean the vector index is out of step with PostgreSQL. Reads by ID are not counted. A series' first drop shows in Prometheus but not here. The tenant filter does not apply: these series carry no tenant label.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"

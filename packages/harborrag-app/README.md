@@ -19,9 +19,9 @@ From the checkout, list the commands:
 uv run harborrag --help
 ```
 
-You should see the commands grouped by purpose: `me` and `doctor` under
-Setup and diagnostics; `auth` under Access; `chat` under Chat; and `projects`,
-`source-types`, `connections`, `ingestions`, `failures` and `settings` under Resources.
+You should see the commands grouped by purpose: `me` and `doctor` under Setup and diagnostics;
+`auth` under Access; `chat` under Chat; and `projects`, `source-types`, `connections`,
+`ingestions`, `schedules`, `failures` and `settings` under Resources.
 `uv run harborrag COMMAND --help` lists each command's options.
 
 ## What it provides
@@ -72,13 +72,14 @@ uv run harborrag ingestions cancel INGESTION_ID
 ```
 
 The argument of `start` is the connection's ref, `PROJECT_ID/CONNECTION_ID`;
-`uv run harborrag connections list` lists them. `--inline` runs the ingestion in the
-current process, without Temporal or a worker; it reads files on this machine, so it
-refuses a `local_file` connection whose `source_path` is not a directory here, such as
-the stack's `/data/sources`. See
-[Run an ingestion in this process](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/README.md#run-an-ingestion-in-this-process).
-From a checkout, commands that write need the stack's control database first; see
-[Run from a repository checkout](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/README.md#run-from-a-repository-checkout).
+`uv run harborrag connections list` lists them. `--inline` runs the ingestion in the current
+process, without Temporal or a worker; it reads files on this machine, so it refuses a
+`local_file` connection whose `source_path` is not a file or directory here, such as the
+stack's `/data/sources`. See [Run an ingestion in this
+process](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/README.md#run-an-ingestion-in-this-process).
+From a checkout, commands that write need the stack's control database first; see [Run from a
+repository
+checkout](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `-o json` prints the HTTP response body, and an error goes to stderr as the HTTP error
 envelope, with an exit code for each class of status, and `8` after the body when a
@@ -90,10 +91,10 @@ The durable workflows behind `ingestions start` are described in
 ## Schedule ingestions
 
 `/v1/admin/schedules` runs a connection's ingestion on an interval or a cron timetable.
-Create, change, pause, resume, trigger and delete schedules over HTTP; the CLI has no
-schedule command. Schedules can also be declared in `config/sources/schedules.yaml`,
-which the API applies each time it starts. See
-[Scheduled ingestion](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/scheduled-ingestion.md)
+Create, change, pause, resume, trigger and delete schedules over HTTP or with
+`harborrag schedules`. Schedules can also be declared in `config/sources/schedules.yaml`,
+which the API applies each time it starts. See [Scheduled
+ingestion](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/scheduled-ingestion.md)
 for both kinds, their fields, and monitoring.
 
 ## Ask a grounded question
@@ -101,9 +102,12 @@ for both kinds, their fields, and monitoring.
 `harborrag chat` calls `POST /v1/chat/completions`: it retrieves the passages that match a
 question and answers with numbered citations.
 
-The CLI acts as the local operator and reads the whole tenant. HTTP chat reads only what
-the caller's key may read. Neither depends on the corpus access mode
-(`HARBORRAG_CORPUS_ACCESS_MODE`), which `harborrag doctor` reports.
+The CLI takes no key and reads as the local operator, a reader of the whole tenant the
+command acts in. HTTP chat answers only from what the caller's key may read. The
+shared-tenant corpus settings were removed in 2.1.0, and every process refuses to start
+while one is set. The
+[2.1.0 upgrade guide](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/upgrading/2.1.0.md#9-remove-the-shared-tenant-settings)
+says what to remove.
 
 Ask:
 

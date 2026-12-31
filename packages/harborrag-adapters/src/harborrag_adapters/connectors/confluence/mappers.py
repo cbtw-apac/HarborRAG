@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 from typing import Any
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import urljoin
 
 from harborrag_adapters.connectors.exceptions import DocumentProcessingError
 from harborrag_core.domain.source import SourceRecord
@@ -111,20 +111,18 @@ def display_url(
     deployment_type: ConfluenceDeploymentType,
     space_key: str,
     content_id: str,
-    title: str,
 ) -> str:
     """Build the user-facing Confluence URL for Cloud or Data Center.
 
-    Cloud URLs use the content ID. Data Center URLs carry the title as one path
-    segment, with spaces as ``+`` and everything else percent-encoded, so the
-    segment decodes back to the exact title.
+    Both name the page by its content ID, so the link survives a rename and does
+    not depend on the title. Data Center also has ``/display/`` links with the
+    title, but makes none for a title with a slash or another special character.
 
     Args:
         base_url: Configured Confluence base URL.
         deployment_type: Cloud or Data Center.
-        space_key: Key of the content's space.
+        space_key: Key of the content's space, used only by Cloud.
         content_id: Confluence content ID.
-        title: Content title, used only by Data Center.
 
     Returns:
         The absolute URL of the content.
@@ -132,7 +130,7 @@ def display_url(
     base = base_url if base_url.endswith("/") else f"{base_url}/"
     if deployment_type == ConfluenceDeploymentType.CLOUD:
         return urljoin(base, f"spaces/{space_key}/pages/{content_id}")
-    return urljoin(base, f"display/{space_key}/{quote_plus(title)}")
+    return urljoin(base, f"pages/viewpage.action?pageId={content_id}")
 
 
 def body_html_from_content(content: dict[str, Any]) -> str:
@@ -190,7 +188,7 @@ def build_source_record(
     space_key = str(content.get("space", {}).get("key") or default_space_key)
     labels = labels_from_content(content)
     updated_at = parse_timestamp(content.get("version", {}).get("when"))
-    url = display_url(base_url, deployment_type, space_key, content_id, title)
+    url = display_url(base_url, deployment_type, space_key, content_id)
 
     return SourceRecord(
         id=f"confluence://{space_key}/{content_id}",

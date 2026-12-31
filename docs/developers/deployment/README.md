@@ -36,14 +36,14 @@ it to copying templates by hand. Each service reads these files:
 - **API:** Compose also reads `.env.database`, `.env.temporal`, and `.env.connector` to
   set values it passes to the container. The API and worker must use the same control
   database and secrets encryption key.
-- **MCP:** The launcher takes the database name and its own read-only Postgres and MinIO
+- **MCP:** The launcher takes the database name and its own read-only Postgres and RustFS
   passwords from `.env.database`. It uses `HARBORRAG_ENV` from `.env.api` so it accepts
   HarborRAG keys issued in the same environment. A stdio server takes its key,
   `HARBORRAG_MCP_API_KEY`, from the environment of the client that runs the launcher,
   and no other MCP container receives it.
-- **CLI:** From `.env.database` it takes MinIO credentials, the local source root, and an
-  uncommented control database URL with its encryption key. From `.env.api` it takes the
-  two corpus-access settings and the default tenant. See
+- **CLI:** From `.env.database` it takes RustFS credentials, the local source root, and an
+  uncommented control database URL with its encryption key. From `.env.api` it takes only
+  the default tenant. See
   [CLI checkout configuration](../../users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` in `env/.env.database` encrypts stored connector credentials
@@ -66,14 +66,14 @@ or re-entering them.
 
 When upgrading an existing checkout:
 
-- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` to the
-  existing protected `env/.env.database` before the next start.
+- Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `RUSTFS_ROOT_USER` and
+  `RUSTFS_ROOT_PASSWORD` to the existing protected `env/.env.database` before the next start.
 - `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by setting the passwords of the
   read-only accounts the MCP server connects with, once the API has migrated the database and
   so created the `harborrag_mcp` and `harborrag_search` roles and their grants. It writes
-  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `MINIO_MCP_PASSWORD` to
+  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `RUSTFS_MCP_PASSWORD` to
   `env/.env.database` when they are blank, sets both roles' passwords, and creates or
-  refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
+  refreshes the `harborrag-mcp` RustFS user. `scripts/deployment/dev.sh mcp-access`
   runs the same step on its own, for a stack you started another way; see
   [Read-only database and object-store accounts](../../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 - Monitoring uses a separate `env/.env.monitoring`. Create it with
@@ -98,7 +98,7 @@ Compose refuses to start an affected service when one of these required values i
 - FalkorDB on ports `6379` and `3000`
 - Redis on host port `6380` by default (container port `6379`)
 - PostgreSQL on port `5432`
-- MinIO on ports `9000` (S3 API) and `9001` (console)
+- RustFS on ports `9000` (S3 API) and `9001` (console)
 
 Host port `6379` is FalkorDB, not Redis: Redis is published on `6380` to avoid the collision.
 `HARBORRAG_REDIS_URL=redis://redis:6379/0` is still correct, because that URL is resolved
@@ -150,17 +150,18 @@ and `api` starts the API with `--no-deps`. `dev.sh up --no-worker` omits the wor
 
 `up` and `worker` take `--device cpu|gpu` to choose the CPU or the GPU worker image, and
 `down --volumes` passes `--volumes` to Compose, which removes the stack's named volumes.
-`dev.sh sharepoint-login [--logout] [--device cpu|gpu]` signs the worker in for a SharePoint
-connection with `auth_mode: device_code` and keeps the token in the
+`dev.sh sharepoint-login [--tenant TENANT_ID] [--logout] [--device cpu|gpu]` signs the worker
+in for a SharePoint connection with `auth_mode: device_code` in that HarborRAG tenant (default:
+the worker's `HARBORRAG_TENANT_ID`) and keeps the token in the
 `harborrag-sharepoint-tokens` volume; see
 [Delegated sign-in](../../users/configuration/connector-config.md#delegated-sign-in).
 
 The API and worker commands reuse Compose's existing local `harborrag-api-api` and
 `harborrag-temporal-temporal-worker` images by default. A missing image is built on the first
-start. Use `api --build`, `worker --build` or `up --build` after changing application source,
-dependency metadata or worker configuration. Docker then reuses the dependency-install layer
-while `uv.lock` and the package metadata are unchanged, so source-only rebuilds do not
-reinstall libraries.
+start. Use `api --build`, `worker --build` or `up --build` after changing application source or
+dependency metadata. A change under `config/` needs only a restart. Docker then reuses the
+dependency-install layer while `uv.lock` and the package metadata are unchanged, so source-only
+rebuilds do not reinstall libraries.
 
 The API binds to `127.0.0.1:8000` by default. Override `HARBORRAG_API_BIND_ADDRESS` or
 `HARBORRAG_API_PORT` when you need another local binding. The container listens on a
@@ -283,9 +284,10 @@ scripts/deployment/mcp.sh --http
 ```
 
 Export uses OTLP over HTTP only. A process run from the checkout sends to
-`http://127.0.0.1:4318` instead. The worker receives the value through its Compose
-environment, so an `OTEL_EXPORTER_OTLP_ENDPOINT` exported in your shell overrides the one in
-`env/.env.temporal`. To stop exporting, remove the line and restart the services.
+`http://127.0.0.1:4318` instead. The worker receives the value through its Compose environment,
+so an `OTEL_EXPORTER_OTLP_ENDPOINT` exported in your shell overrides the one in
+`env/.env.temporal`. To stop exporting, remove the line and start the services again with the
+same commands; `docker compose restart` keeps the old values.
 
 ### Dashboards and alerts
 
@@ -307,8 +309,8 @@ in place and telemetry export turned on for the worker.
 
 [`deploy/prometheus/harborrag_alerts.yml`](../../../deploy/prometheus/harborrag_alerts.yml)
 holds the alert rules and the thresholds they share with the dashboards. Each alert has a
-`severity`, a `side` label and a link to its section in
-[Observability runbooks](observability-runbooks.md). To deliver alerts, set the webhook URLs in
+`severity` and a `side` label, and all but the three on declared schedules link to their section
+in [Observability runbooks](observability-runbooks.md). To deliver alerts, set the webhook URLs in
 `env/.env.monitoring`, then restart the stack:
 
 ```bash
@@ -404,8 +406,7 @@ message `no project found. …`; with `-t` or `-o table` it prints
 A command that calls an operation also needs the service settings: `HARBORRAG_CONTROL_DB_URL`,
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` and the store endpoints the container can reach, here in
 an environment file of your own, `cli.env`, and `env/.env.models` for chat. `chat` reads as
-the local operator, a reader of the whole tenant it acts in, whatever the corpus access mode.
-It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
+the local operator, a reader of the whole tenant it acts in. It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
 `HARBORRAG_ENV` is `dev`, the image's default, and through `HARBORRAG_ACCESS_DB_URL`, which
 `cli.env` must then set, with `staging` or `prod`:
 
@@ -430,8 +431,9 @@ port on `127.0.0.1` only. The container starts only while `HARBORRAG_ENV` is `de
 Compose default, because its listener beyond loopback and its plaintext links to the data
 services are development-only acknowledgements. The wrapper runs
 `harborrag-mcp --http --preflight` before it starts the server, so a missing setting is one
-line and not a restart loop. Remote MCP needs TLS and a production JWT/JWKS verifier, and
-the local container command intentionally does not provide it.
+line and not a restart loop. Remote MCP needs TLS at a reverse proxy and
+`HARBORRAG_MCP_AUTH_MODE=api_key`, and the local container command intentionally does not
+provide TLS.
 
 The MCP image records the commit it was built from in its
 `org.opencontainers.image.revision` label. The wrapper passes it when it builds, compares it
@@ -468,3 +470,21 @@ deployment-specific authorization policy, TLS and network policy, secret deliver
 restore, resource limits, alert thresholds, and end-to-end tests against their chosen source
 systems. Review the [runtime reliability boundary](../architecture/runtime-reliability.md)
 before choosing worker, retry, timeout, retention and recovery policy.
+
+### Limit refused requests at the reverse proxy
+
+HarborRAG limits the requests of each caller, but some refused requests never count towards
+a limit, so no HarborRAG limit slows down a client that keeps sending them:
+
+- **HTTP API.** A `/v1` request counts once its key, tenant and role checks pass. A missing
+  or bad key (`401`), a role that is too low (`403`) and a tenant the key does not reach
+  (`404`) never count. After the checks every request counts, even one that then fails, such
+  as a `404` for an unknown passage. See
+  [Request rates and concurrency](../../users/chat/limits.md#request-rates-and-concurrency).
+- **MCP server.** A request to `/mcp` or `/api/tools` counts once its credential is verified,
+  so a refused tool call counts too. A missing or bad key (`401`) never counts, and neither
+  does any request to `/api/config`, `/healthz` or the status page. See
+  [Request limits](../../users/detailed-guides/mcp-server/server-operations.md#request-limits).
+
+Limit requests per client address at the reverse proxy in front of both services. Callers
+behind one shared address share that limit, so set it above what they need together.

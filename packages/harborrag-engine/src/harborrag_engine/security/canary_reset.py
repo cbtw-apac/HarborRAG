@@ -70,6 +70,8 @@ REVOCATION_REASON = "canary reset"
 """Reason stored with every key the reset revokes."""
 FAILED_RUN_REVOCATION_REASON = "canary reset failed"
 """Reason stored with each key a failed reset revokes because it issued that key."""
+UNREVOKED_KEYS_NOTE = "keys this canary reset issued could not be revoked"
+"""Fixed part of the note on a failed reset's error that counts the keys still live."""
 RESET_ENVIRONMENT = "dev"
 """The only environment the reset runs in."""
 _KEY_LIFETIME = MAX_LIFETIME[RESET_ENVIRONMENT]
@@ -530,10 +532,7 @@ async def _revoke_run_keys(
             except _KeyNotRevokedError:
                 left += 1
     if left:
-        failure.add_note(
-            f"{left} keys this canary reset issued could not be revoked;"
-            " the next reset revokes them"
-        )
+        failure.add_note(f"{left} {UNREVOKED_KEYS_NOTE}; the next reset revokes them")
 
 
 async def _revoke_failed_run_key(tools: CanaryResetTools, run: _RunKeys, key_id: ApiKeyId) -> None:

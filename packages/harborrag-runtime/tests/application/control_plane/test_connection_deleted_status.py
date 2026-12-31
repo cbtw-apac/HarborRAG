@@ -115,6 +115,30 @@ async def test_reviving_as_another_source_type_is_refused_before_any_write(
     assert world.secrets.counter == secrets_stored
 
 
+async def test_the_refusal_of_another_source_type_names_steps_that_work(
+    world: ConnectionWorld,
+) -> None:
+    """A deleted connection cannot be deleted again, so it must come back first.
+
+    Kills the mutant that gives the advice for a live connection, to delete it with purge:
+    that delete does not find the hidden row.
+    """
+    await world.service.put(KEY, JIRA_WRITE, actor="u")
+    await world.service.delete(KEY, actor="u")
+    await world.service.aclose()
+
+    with pytest.raises(HarborImmutableFieldError, match="again with its old source_type"):
+        await world.service.put(KEY, CONFLUENCE_WRITE, actor="u")
+    with pytest.raises(HarborNotFoundError):
+        await world.service.delete(KEY, actor="u", purge=True)
+    await world.service.put(KEY, JIRA_WRITE, actor="u")
+    await world.service.delete(KEY, actor="u", purge=True)
+    await world.service.aclose()
+    result = await world.service.put(KEY, CONFLUENCE_WRITE, actor="u")
+
+    assert result.created is True
+
+
 async def test_a_refused_revival_with_a_secret_stores_no_secret(world: ConnectionWorld) -> None:
     """A refused revival that carries a secret leaves the secret store as it was.
 

@@ -22,6 +22,7 @@ from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
+    HarborUnavailableError,
     HarborValidationError,
 )
 from harborrag_core.domain.member import Role
@@ -213,3 +214,13 @@ async def test_tenants_with_data_lists_each_tenant_once_in_code_point_order() ->
     )
 
     assert await tenants_with_data(world.control_plane) == ["DEFAULT", "acme"]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_hidden_rows_that_cannot_be_counted_are_an_error() -> None:
+    """A control plane that cannot count raises, as no rows would read as a clean database."""
+    from harborrag_runtime.application.control_plane.tenants import hidden_rows
+
+    with pytest.raises(HarborUnavailableError):
+        await hidden_rows(connection_world([]).control_plane)

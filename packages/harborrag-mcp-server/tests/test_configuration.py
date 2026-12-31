@@ -119,7 +119,7 @@ async def test_global_and_tenant_defaults_apply_at_call_time(tmp_path) -> None:
         )
     with pytest.raises(PermissionError, match="disabled"):
         await server.call_tool("search", {"query": "q", "tenant_id": "blocked"}, caller=caller)
-    with pytest.raises(PermissionError, match="disabled"):
+    with pytest.raises(ValueError, match="must not hold whitespace"):
         await server.call_tool("search", {"query": "q", "tenant_id": " blocked "}, caller=caller)
 
 
