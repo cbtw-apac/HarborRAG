@@ -36,7 +36,6 @@ chunking-code = [
     "tree-sitter-rust>=0.24,<0.25",
     "tree-sitter-typescript>=0.23,<0.24",
 ]
-chunking-tokens = ["tiktoken>=0.9,<1"]
 control-plane = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "alembic>=1.13",
@@ -161,7 +160,6 @@ dev = [
     "types-openpyxl>=3.1,<4",
     "types-xlrd>=2.0,<3",
     "types-defusedxml>=0.7,<1",
-    "types-hvac>=2.3,<3",
 ]
 
 [build-system]

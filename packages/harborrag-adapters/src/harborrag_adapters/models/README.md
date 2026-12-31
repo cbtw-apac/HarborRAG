@@ -26,7 +26,7 @@ Applications import contracts from `harborrag_core.models.chat`,
 context, capability, error and protocol modules. A family's `errors.py` only classifies
 provider SDK failures and normalizes them into core exception types.
 
-`python -m harborrag_adapters.models` checks a catalog without calling a provider; see
+`harborrag doctor` checks the repository's catalog without calling a provider; see
 [Check a catalog before you use it](../../../../../docs/users/configuration/model-config.md#check-a-catalog-before-you-use-it).
 
 ## Load a configuration

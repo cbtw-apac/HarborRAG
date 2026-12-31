@@ -129,12 +129,13 @@ in `env/.env.models`, and uncomments the `HARBORRAG_CONTROL_DB_URL` line in
 Check that the model catalog resolves before you start anything:
 
 ```bash
-uv run --env-file env/.env.models \
-  python -m harborrag_adapters.models explain config/models/models.yaml --family chat
+uv run harborrag doctor
 ```
 
-It prints the chat family as JSON. References expand eagerly, so an unset variable fails here
-with `environment variable <NAME> is not set` instead of in the middle of an ingestion.
+Its `models catalog` row reads `chat=primary embed=primary` once every variable the catalog
+reads is set. References expand eagerly, so an unset variable fails that row with
+`environment variable <NAME> is not set` instead of failing in the middle of an ingestion.
+The service rows fail until step 6 starts the services.
 
 [Deployment](deployment/README.md#prepare-the-environment-files) lists which service reads
 which file, and [Configuration](../users/configuration/README.md) explains how to keep them

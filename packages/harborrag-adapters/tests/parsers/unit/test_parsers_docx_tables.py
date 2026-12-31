@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from harborrag_adapters.parsers.compat import DocxParser
+from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.errors import ParseError
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
@@ -114,7 +114,7 @@ def test_docx_with_unsafe_or_malformed_xml_raises_parse_error(document_xml: byte
     package = _replace_part(_save(document), "word/document.xml", document_xml)
 
     with pytest.raises(ParseError):
-        DocxParser().parse(ParseInput(content=package, filename="broken.docx"))
+        DocxDocumentEngine().parse(ParseInput(content=package, filename="broken.docx"))
 
 
 def _document() -> WordDocument:
@@ -138,7 +138,7 @@ def _save(document: WordDocument) -> bytes:
 
 
 def _parse(document: WordDocument) -> ParsedDocument:
-    return DocxParser().parse(ParseInput(content=_save(document), filename="checks.docx"))
+    return DocxDocumentEngine().parse(ParseInput(content=_save(document), filename="checks.docx"))
 
 
 def _replace_part(package: bytes, name: str, data: bytes) -> bytes:

@@ -9,8 +9,8 @@ from cfb_writer import build_compound_file
 from harbor_test_builders import build_docx_bytes
 from legacy_office_builders import build_doc_bytes, build_ppt_bytes
 
-from harborrag_adapters.parsers.compat import MsWordParser
 from harborrag_adapters.parsers.document.engines.msword import word97
+from harborrag_adapters.parsers.document.engines.msword.engine import MsWordBinaryDocumentEngine
 from harborrag_adapters.parsers.document.engines.msword.text import strip_fields
 from harborrag_adapters.parsers.errors import (
     ParseError,
@@ -28,7 +28,7 @@ CYRILLIC = "Иван Петров, инженер"
 
 
 def _parse(data: bytes, filename: str = "runbook.doc"):
-    return MsWordParser().parse(ParseInput(content=data, filename=filename))
+    return MsWordBinaryDocumentEngine().parse(ParseInput(content=data, filename=filename))
 
 
 def test_utf16_pieces_preserve_vietnamese_and_cyrillic_text() -> None:

@@ -8,45 +8,43 @@ from typing import ClassVar
 import pytest
 
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.compat import (
-    PARSER_LOGGER_NAME,
-    PdfBackend,
-    PdfParser,
-    PdfParseResult,
-    PdfParserProfile,
-)
+from harborrag_adapters.parsers.common.utils import PARSER_LOGGER_NAME
+from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
+from harborrag_adapters.parsers.pdf.config import PDFParserProfile
+from harborrag_adapters.parsers.pdf.models import PDFParseResult
+from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
 
 
-class EmptyPdfBackend(PdfBackend):
+class EmptyPdfBackend(HarborPDFEngine):
     name: ClassVar[str] = "empty_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
-        return PdfParseResult(content="", engine=self.name)
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
+        return PDFParseResult(content="", engine=self.name)
 
 
-class PageLimitRejectingPdfBackend(PdfBackend):
+class PageLimitRejectingPdfBackend(HarborPDFEngine):
     """Mimics an engine rejecting a document for exceeding a configured limit
     (e.g. pymupdf's `max_pages` or docling's `max_file_size`) instead of
     finding it unparseable."""
 
     name: ClassVar[str] = "limited_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         from harborrag_adapters.parsers.errors import ParseError
 
         raise ParseError("PDF has 10 pages, exceeding the max_pages=1 cap")
 
 
-class UsefulPdfBackend(PdfBackend):
+class UsefulPdfBackend(HarborPDFEngine):
     name: ClassVar[str] = "useful_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         content = "Useful PDF content for downstream retrieval"
-        return PdfParseResult(
+        return PDFParseResult(
             content=content,
             engine=self.name,
             elements=[DocumentElement(id="pdf:useful:0", type="paragraph", content=content)],
@@ -57,7 +55,7 @@ class UsefulPdfBackend(PdfBackend):
 @pytest.mark.graybox
 def test_pdf_parser_falls_back_until_backend_returns_usable_content(caplog):
     caplog.set_level(logging.DEBUG, logger=PARSER_LOGGER_NAME)
-    parser = PdfParser(
+    parser = HarborPDFParser(
         backends=[EmptyPdfBackend(), UsefulPdfBackend()],
         min_content_chars=10,
     )
@@ -77,14 +75,14 @@ def test_pdf_parser_falls_back_until_backend_returns_usable_content(caplog):
     )
 
 
-class ExplodingPdfBackend(PdfBackend):
+class ExplodingPdfBackend(HarborPDFEngine):
     """Would fail like every real engine does on a 0-byte file (can't open an
     empty stream) -- used to prove the empty-input short-circuit means no
     engine is ever invoked for a genuinely empty source."""
 
     name: ClassVar[str] = "exploding_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise AssertionError("engine should not run for a 0-byte PDF input")
 
 
@@ -94,7 +92,7 @@ def test_pdf_parser_returns_empty_content_for_zero_byte_input_instead_of_failing
     raises trying to open it ("cannot open empty stream", "invalid PDF
     format", ...), which used to bubble up as a hard `PDFParsingFailedError`
     instead of a graceful empty result."""
-    parser = PdfParser(backends=[ExplodingPdfBackend()], min_content_chars=10)
+    parser = HarborPDFParser(backends=[ExplodingPdfBackend()], min_content_chars=10)
 
     document = parser.parse_input(ParseInput(content=b"", filename="empty.pdf"))
 
@@ -119,7 +117,7 @@ def test_pdf_parser_rejects_oversized_input_before_any_engine_runs(monkeypatch):
         raise ParseError("Input size 999999999 exceeds max_input_bytes 0")
 
     monkeypatch.setattr(parser_support, "guard_parse_input_size", _always_too_big)
-    parser = PdfParser(backends=[ExplodingPdfBackend()], min_content_chars=10)
+    parser = HarborPDFParser(backends=[ExplodingPdfBackend()], min_content_chars=10)
 
     with pytest.raises(ParseError):
         parser.parse_input(ParseInput(content=b"%PDF-1.4 not actually empty", filename="big.pdf"))
@@ -133,7 +131,7 @@ def test_pdf_parsing_failed_error_names_the_rejection_reason_per_engine():
     looks like an unexplained generic parsing failure."""
     from harborrag_adapters.parsers.errors import PDFParsingFailedError
 
-    parser = PdfParser(
+    parser = HarborPDFParser(
         backends=[PageLimitRejectingPdfBackend(), EmptyPdfBackend()],
         min_content_chars=10,
     )
@@ -147,12 +145,12 @@ def test_pdf_parsing_failed_error_names_the_rejection_reason_per_engine():
     assert "empty_pdf" in message
 
 
-class NoTextPdfBackend(PdfBackend):
+class NoTextPdfBackend(HarborPDFEngine):
     """Mimics a non-OCR engine finding pages but no text layer at all."""
 
     name: ClassVar[str] = "no_text_pdf_a"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         from harborrag_adapters.parsers.errors import NoExtractableTextError
 
         raise NoExtractableTextError(page_count=3)
@@ -173,7 +171,7 @@ def test_pdf_parser_raises_shared_typed_cause_when_every_engine_agrees():
     "needs OCR" from any other kind of rejection."""
     from harborrag_adapters.parsers.errors import NoExtractableTextError
 
-    parser = PdfParser(
+    parser = HarborPDFParser(
         backends=[NoTextPdfBackend(), AlsoNoTextPdfBackend()],
         min_content_chars=10,
     )
@@ -186,7 +184,7 @@ def test_pdf_parser_raises_shared_typed_cause_when_every_engine_agrees():
 
 @pytest.mark.whitebox
 def test_pdf_quality_profile_builds_expected_advanced_backends():
-    backends = HarborParserFactory().create_pdf_parser(profile=PdfParserProfile.QUALITY).backends
+    backends = HarborParserFactory().create_pdf_parser(profile=PDFParserProfile.QUALITY).backends
 
     assert [backend.name for backend in backends] == [
         "docling",

@@ -8,13 +8,15 @@ from typing import ClassVar
 import pytest
 
 from harborrag_adapters.parsers.common.models import ParseRequest
-from harborrag_adapters.parsers.compat import PdfBackend, PdfParser, PdfParseResult
 from harborrag_adapters.parsers.errors import (
     EncryptedPdfError,
     NoExtractableTextError,
     PDFParsingFailedError,
 )
+from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
 from harborrag_adapters.parsers.pdf.config import PDFProfileConfig, PDFRouterConfig
+from harborrag_adapters.parsers.pdf.models import PDFParseResult
+from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_adapters.parsers.pdf.router import PDFEngineRegistry, PDFEngineRouter
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParseInput
@@ -24,11 +26,11 @@ pytestmark = pytest.mark.unit
 _USEFUL_TEXT = "Useful PDF content for downstream retrieval"
 
 
-class _UsefulBackend(PdfBackend):
+class _UsefulBackend(HarborPDFEngine):
     name: ClassVar[str] = "useful_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
-        return PdfParseResult(
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
+        return PDFParseResult(
             content=_USEFUL_TEXT,
             engine=self.name,
             elements=[DocumentElement(id="pdf:useful:0", type="paragraph", content=_USEFUL_TEXT)],
@@ -37,45 +39,45 @@ class _UsefulBackend(PdfBackend):
         )
 
 
-class _ShortBackend(PdfBackend):
+class _ShortBackend(HarborPDFEngine):
     name: ClassVar[str] = "short_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
-        return PdfParseResult(content="tiny", engine=self.name)
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
+        return PDFParseResult(content="tiny", engine=self.name)
 
 
-class _MissingDependencyBackend(PdfBackend):
+class _MissingDependencyBackend(HarborPDFEngine):
     name: ClassVar[str] = "missing_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise ImportError("install the pdf extra")
 
 
-class _CrashingBackend(PdfBackend):
+class _CrashingBackend(HarborPDFEngine):
     name: ClassVar[str] = "crashing_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise RuntimeError("segfault in native layer")
 
 
-class _EncryptedBackend(PdfBackend):
+class _EncryptedBackend(HarborPDFEngine):
     name: ClassVar[str] = "encrypted_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise EncryptedPdfError("PDF is password protected")
 
 
-class _NoTextBackend(PdfBackend):
+class _NoTextBackend(HarborPDFEngine):
     name: ClassVar[str] = "no_text_pdf"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise NoExtractableTextError(page_count=2)
 
 
-class _MustNotRunBackend(PdfBackend):
+class _MustNotRunBackend(HarborPDFEngine):
     name: ClassVar[str] = "must_not_run"
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise AssertionError("engine should not run")
 
 
@@ -90,12 +92,12 @@ def _request(content: bytes, **options: object) -> ParseRequest:
 
 def test_constructor_rejects_both_engines_and_backends() -> None:
     with pytest.raises(ValueError, match="not both"):
-        PdfParser(engines=[_UsefulBackend()], backends=[_UsefulBackend()])
+        HarborPDFParser(engines=[_UsefulBackend()], backends=[_UsefulBackend()])
 
 
 def test_constructor_requires_configured_engines() -> None:
     with pytest.raises(ValueError, match="PDF engines are required"):
-        PdfParser()
+        HarborPDFParser()
 
 
 def test_explicit_router_is_used_instead_of_building_one() -> None:
@@ -107,7 +109,7 @@ def test_explicit_router_is_used_instead_of_building_one() -> None:
             profiles={"liteparse": PDFProfileConfig(("useful_pdf",), minimum_quality_score=0.0)},
         ),
     )
-    parser = PdfParser(engines=[_ShortBackend(), _UsefulBackend()], router=router)
+    parser = HarborPDFParser(engines=[_ShortBackend(), _UsefulBackend()], router=router)
 
     document = parser.parse_input(ParseInput(content=b"%PDF", filename="doc.pdf"))
 
@@ -118,7 +120,7 @@ def test_explicit_router_is_used_instead_of_building_one() -> None:
 
 
 def test_engines_and_backends_expose_the_registered_engines() -> None:
-    parser = PdfParser(engines=[_ShortBackend(), _UsefulBackend()])
+    parser = HarborPDFParser(engines=[_ShortBackend(), _UsefulBackend()])
 
     assert [engine.name for engine in parser.engines] == ["short_pdf", "useful_pdf"]
     assert [engine.name for engine in parser.backends] == ["short_pdf", "useful_pdf"]
@@ -137,20 +139,20 @@ def test_engines_and_backends_expose_the_registered_engines() -> None:
 def test_supports_matches_suffix_or_normalized_mime_type(
     filename: str, mime_type: str | None, expected: bool
 ) -> None:
-    parser = PdfParser(engines=[_UsefulBackend()])
+    parser = HarborPDFParser(engines=[_UsefulBackend()])
 
     assert parser.supports(Path(filename), mime_type) is expected
 
 
 def test_parse_input_reraises_encrypted_pdf_without_trying_later_engines() -> None:
-    parser = PdfParser(engines=[_EncryptedBackend(), _MustNotRunBackend()])
+    parser = HarborPDFParser(engines=[_EncryptedBackend(), _MustNotRunBackend()])
 
     with pytest.raises(EncryptedPdfError, match="password protected"):
         parser.parse_input(ParseInput(content=b"%PDF", filename="locked.pdf"))
 
 
 def test_parse_input_records_unavailable_engine_and_falls_back() -> None:
-    parser = PdfParser(engines=[_MissingDependencyBackend(), _UsefulBackend()])
+    parser = HarborPDFParser(engines=[_MissingDependencyBackend(), _UsefulBackend()])
 
     document = parser.parse_input(ParseInput(content=b"%PDF", filename="doc.pdf"))
 
@@ -161,7 +163,7 @@ def test_parse_input_records_unavailable_engine_and_falls_back() -> None:
 
 @pytest.mark.asyncio
 async def test_parse_returns_empty_result_for_zero_byte_request() -> None:
-    parser = PdfParser(engines=[_MustNotRunBackend()])
+    parser = HarborPDFParser(engines=[_MustNotRunBackend()])
 
     result = await parser.parse(_request(b"", metadata={"tenant": "acme"}))
 
@@ -174,7 +176,7 @@ async def test_parse_returns_empty_result_for_zero_byte_request() -> None:
 
 @pytest.mark.asyncio
 async def test_parse_ignores_non_mapping_metadata_on_empty_request() -> None:
-    parser = PdfParser(engines=[_MustNotRunBackend()])
+    parser = HarborPDFParser(engines=[_MustNotRunBackend()])
     request = ParseRequest(source_uri="memory://doc.pdf", options={"content": b""})
     request.options["metadata"] = ["not", "a", "mapping"]
 
@@ -186,7 +188,7 @@ async def test_parse_ignores_non_mapping_metadata_on_empty_request() -> None:
 
 @pytest.mark.asyncio
 async def test_parse_falls_back_through_every_failure_kind_to_useful_engine() -> None:
-    parser = PdfParser(
+    parser = HarborPDFParser(
         engines=[
             _NoTextBackend(),
             _MissingDependencyBackend(),
@@ -218,7 +220,7 @@ async def test_parse_falls_back_through_every_failure_kind_to_useful_engine() ->
 
 @pytest.mark.asyncio
 async def test_parse_reraises_encrypted_pdf() -> None:
-    parser = PdfParser(engines=[_EncryptedBackend(), _MustNotRunBackend()])
+    parser = HarborPDFParser(engines=[_EncryptedBackend(), _MustNotRunBackend()])
 
     with pytest.raises(EncryptedPdfError):
         await parser.parse(_request(b"%PDF-1.4"))
@@ -226,7 +228,7 @@ async def test_parse_reraises_encrypted_pdf() -> None:
 
 @pytest.mark.asyncio
 async def test_parse_raises_aggregate_failure_when_no_engine_is_acceptable() -> None:
-    parser = PdfParser(engines=[_CrashingBackend(), _ShortBackend()])
+    parser = HarborPDFParser(engines=[_CrashingBackend(), _ShortBackend()])
 
     with pytest.raises(PDFParsingFailedError) as excinfo:
         await parser.parse(_request(b"%PDF-1.4"))
@@ -239,7 +241,7 @@ async def test_parse_raises_aggregate_failure_when_no_engine_is_acceptable() -> 
 
 @pytest.mark.asyncio
 async def test_parse_skips_size_guard_for_unconvertible_remote_request() -> None:
-    parser = PdfParser(engines=[_UsefulBackend()])
+    parser = HarborPDFParser(engines=[_UsefulBackend()])
     # A remote URI without caller content can't become a ParseInput, so the
     # size guard steps aside and the engine reports the failure itself.
     request = ParseRequest(source_uri="https://example.test/doc.pdf", filename="doc.pdf")

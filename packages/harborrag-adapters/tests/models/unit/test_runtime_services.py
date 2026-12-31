@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,7 +14,6 @@ from model_runtime_support import (
     rerank_config,
 )
 
-from harborrag_adapters.models.cli import ModelConfigCli, main
 from harborrag_adapters.models.embed import HarborEmbedClient
 from harborrag_adapters.models.rerank import HarborRerankingClient
 from harborrag_adapters.models.runtime.budget import (
@@ -255,36 +252,6 @@ async def test_runtime_services_close_custom_components() -> None:
     services.close()
     await services.aclose()
     assert calls == ["close", "close", "aclose", "aclose"]
-
-
-def write_chat_config(path: Path) -> None:
-    config = chat_config()
-    path.write_text(json.dumps({"chat": config.model_dump(mode="json")}), encoding="utf-8")
-
-
-def test_config_cli_validate_render_explain_and_errors(tmp_path: Path, capsys: Any) -> None:
-    source = tmp_path / "models.json"
-    write_chat_config(source)
-    assert main(["validate", str(source), "--family", "chat"]) == 0
-    assert "valid chat" in capsys.readouterr().out
-
-    output = tmp_path / "rendered.yaml"
-    assert (
-        ModelConfigCli().run(["render", str(source), "--family", "chat", "--output", str(output)])
-        == 0
-    )
-    rendered = output.read_text(encoding="utf-8")
-    assert "api_key: '**********'" in rendered
-    assert "api_key: secret" not in rendered
-
-    assert main(["explain", str(source), "--family", "chat"]) == 0
-    explained = json.loads(capsys.readouterr().out)
-    assert explained["default_model"] == "primary"
-
-    bad = tmp_path / "bad.yaml"
-    bad.write_text("chat: {}", encoding="utf-8")
-    assert main(["validate", str(bad), "--family", "chat"]) == 2
-    assert "configuration error" in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

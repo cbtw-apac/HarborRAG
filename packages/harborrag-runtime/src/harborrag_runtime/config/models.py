@@ -73,8 +73,8 @@ def has_rerank_model(path: str | Path) -> bool:
 def require_set_model_variables(values: object) -> None:
     """Refuse a ``${VAR}`` reference in parsed catalog values whose variable is blank.
 
-    ``python -m harborrag_adapters.models validate`` applies the same rule to one
-    family's section. A ``${VAR:-default}`` reference is skipped.
+    ``harborrag doctor`` applies it to the whole catalog. A ``${VAR:-default}``
+    reference is skipped.
 
     Args:
         values: The catalog, or part of it, as parsed from YAML or JSON.

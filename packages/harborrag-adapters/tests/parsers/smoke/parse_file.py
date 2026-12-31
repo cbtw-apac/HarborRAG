@@ -15,23 +15,21 @@ for source_path in (
         sys.path.insert(0, source)
 
 from harborrag_adapters.parsers import HarborParserFactory  # noqa: E402
-from harborrag_adapters.parsers.compat import (  # noqa: E402
-    DoclingBackend,
-    LiteParseBackend,
-    MinerUBackend,
-    PaddleOcrBackend,
-    PdfParser,
-    PdfParserProfile,
-    PyMuPdfBackend,
-)
+from harborrag_adapters.parsers.pdf.config import PDFParserProfile  # noqa: E402
+from harborrag_adapters.parsers.pdf.engines.docling.engine import DoclingPDFEngine  # noqa: E402
+from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine  # noqa: E402
+from harborrag_adapters.parsers.pdf.engines.mineru.engine import MinerUPDFEngine  # noqa: E402
+from harborrag_adapters.parsers.pdf.engines.paddleocr.engine import PaddleOCRPDFEngine  # noqa: E402
+from harborrag_adapters.parsers.pdf.engines.pymupdf.engine import PyMuPDFEngine  # noqa: E402
+from harborrag_adapters.parsers.pdf.parser import HarborPDFParser  # noqa: E402
 from harborrag_core.domain.parser import ParseInput  # noqa: E402
 
 PDF_BACKENDS = {
-    "docling": DoclingBackend,
-    "liteparse": LiteParseBackend,
-    "mineru": MinerUBackend,
-    "paddleocr": PaddleOcrBackend,
-    "pymupdf": PyMuPdfBackend,
+    "docling": DoclingPDFEngine,
+    "liteparse": LiteParsePDFEngine,
+    "mineru": MinerUPDFEngine,
+    "paddleocr": PaddleOCRPDFEngine,
+    "pymupdf": PyMuPDFEngine,
 }
 
 
@@ -43,7 +41,7 @@ def _arguments() -> argparse.Namespace:
     pdf_selection = parser.add_mutually_exclusive_group()
     pdf_selection.add_argument(
         "--pdf-profile",
-        choices=[profile.value for profile in PdfParserProfile],
+        choices=[profile.value for profile in PDFParserProfile],
         default=None,
         help="Run a specific PDF backend profile instead of automatic routing",
     )
@@ -70,7 +68,7 @@ def main() -> int:
         parse_input = ParseInput(path=path)
         if args.pdf_backend:
             backend = PDF_BACKENDS[args.pdf_backend]()
-            document = PdfParser(backends=[backend]).parse_input(parse_input)
+            document = HarborPDFParser(backends=[backend]).parse_input(parse_input)
         elif args.pdf_profile:
             pdf_parser = HarborParserFactory().create_pdf_parser(profile=args.pdf_profile)
             document = pdf_parser.parse_input(parse_input)
