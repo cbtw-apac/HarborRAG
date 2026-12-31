@@ -61,6 +61,12 @@ CUT_KEY = "hr.user"
 """A seeded corpus key, so a recovered lookup must load a real record."""
 
 
+@pytest.fixture(autouse=True)
+def _collected_garbage() -> None:
+    """Run the full collection now: late in a long run it pauses longer than a lookup may take."""
+    gc.collect()
+
+
 @asynccontextmanager
 async def _reader_on(
     port: int, timeout: timedelta, *, password: str = "unused"
