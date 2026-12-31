@@ -112,6 +112,50 @@ def test_word_file_keeps_headings_lists_and_tables() -> None:
     assert (document.parser_name, document.metadata["filename"]) == ("docx", "plan.docx")
 
 
+def _resume_with_contact_details_in_the_page_header() -> bytes:
+    from docx import Document
+
+    document = Document()
+    first, second = document.sections[0], document.add_section()
+    second.header.is_linked_to_previous = False
+    for header in (first.header, second.header):
+        header.paragraphs[0].text = "Alex Example"
+        header.add_paragraph("alex_example@example.com\t+1 555 0100")
+    first.footer.paragraphs[0].text = "1. References on request"
+    document.add_heading("Summary", 1)
+    document.add_paragraph("Six years of Python.")
+    return _saved(document)
+
+
+def test_word_page_header_and_footer_are_read_once_around_the_text() -> None:
+    document = _parse(_resume_with_contact_details_in_the_page_header(), "resume.docx")
+
+    assert _elements(document) == [
+        ("paragraph", "Alex Example"),
+        ("paragraph", "alex_example@example.com +1 555 0100"),
+        ("heading", "Summary"),
+        ("paragraph", "Six years of Python."),
+        ("paragraph", "1. References on request"),
+    ]
+
+
+def test_text_boxes_in_a_word_page_header_are_read() -> None:
+    box = (
+        b"<w:p><w:r><w:t>Example Ltd</w:t></w:r><w:r><w:pict><w:txbxContent>"
+        b"<w:p><w:r><w:t>Alex Example</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p></w:hdr>"
+    )
+    package = _with_part(
+        _resume_with_contact_details_in_the_page_header(),
+        "word/header1.xml",
+        lambda xml: xml.replace(b"Alex Example", b"").replace(b"</w:hdr>", box),
+    )
+    package = _with_part(package, "word/header2.xml", lambda xml: xml.replace(b"Alex Example", b""))
+
+    texts = [text for _, text in _elements(_parse(package, "resume.docx"))]
+
+    assert texts[:3] == ["alex_example@example.com +1 555 0100", "Example Ltd", "Alex Example"]
+
+
 def test_merged_cells_keep_their_text_once_and_later_cells_in_place() -> None:
     document = _release_plan()
     table = document.tables[0]

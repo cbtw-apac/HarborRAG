@@ -66,7 +66,8 @@ What to expect:
 
 - The content decides how a file is read, not its name. A `.doc` that is really a `.docx` or
   an RTF file is read; one that is really HTML or a PDF is refused.
-- Page headers and footers and text inside embedded pictures are left out. So are the
+- The page headers and footers of a `.docx` file are read once, before and after its text.
+  Those of the other formats are left out, and so are text inside embedded pictures, the
   comments of a Word file, and the text boxes of a `.doc` or RTF file.
 - A formula cell holds the result the workbook was saved with.
 - Headings of an RTF file, and the title of a `.doc` or `.odt` file, are plain text. Tables of
