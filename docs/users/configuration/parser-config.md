@@ -123,8 +123,9 @@ A PDF that needs a password is refused.
 The `ocr-server` engine sends the whole PDF or image to a page reader, a web service that
 answers in Markdown. Headings, lists and tables stay apart, so search results name the right
 section. The repository has one, built on [Myna-OCR](https://huggingface.co/greasebird/myna-ocr):
-it runs on the CPU and reads text and scans. To use it, replace the one entry of `engines`, in
-the `pdf` definition, the `image` definition or both:
+it runs on the CPU and reads text and scans. It reads the page header, footer and number of the
+first page only, because they repeat on the others. To use it, replace the one entry of
+`engines`, in the `pdf` definition, the `image` definition or both:
 
 ```yaml
 engines:
