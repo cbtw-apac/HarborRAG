@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from time import perf_counter
 from typing import ClassVar
 
 from harborrag_adapters.parsers.common.base import HarborParser, HarborParserEngine
 from harborrag_adapters.parsers.common.mime import input_content_type
-from harborrag_adapters.parsers.common.models import ParserAttempt, ParseRequest, ParseResult
+from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
 from harborrag_adapters.parsers.common.resources import (
     parse_input_suffix,
     request_to_parse_input,
@@ -18,11 +16,7 @@ from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 
 class HarborSingleEngineFamilyParser(HarborParser):
-    """Family workflow for formats resolved to exactly one provider engine.
-
-    PDF deliberately does not derive from this class because its workflow may
-    attempt multiple engines and evaluate output quality before accepting one.
-    """
+    """Family whose formats are shared out among its engines, one engine per format."""
 
     parser_name: ClassVar[str]
 
@@ -45,27 +39,7 @@ class HarborSingleEngineFamilyParser(HarborParser):
     async def parse(self, request: ParseRequest) -> ParseResult:
         parse_input = request_to_parse_input(request)
         engine = self._router.resolve(parse_input, request.engine)
-        started = perf_counter()
-        document = engine.parse(parse_input)
-        duration_ms = (perf_counter() - started) * 1000
-        return self._normalizer.normalize(
-            document,
-            engine_name=engine.name,
-            attempts=[
-                ParserAttempt(
-                    engine=engine.name,
-                    success=True,
-                    duration_ms=duration_ms,
-                    quality_score=1.0,
-                )
-            ],
-        )
-
-    def supports(self, source: Path, mime_type: str | None = None) -> bool:
-        normalized_mime = (mime_type or "").partition(";")[0].strip().lower()
-        return source.suffix.lower() in self.extensions or (
-            bool(normalized_mime) and normalized_mime in self.mime_types
-        )
+        return self._normalizer.normalize(engine.parse(parse_input), engine_name=engine.name)
 
     def parse_input(self, input: ParseInput) -> ParsedDocument:
         return self._router.resolve(input, None).parse(input)
@@ -157,12 +131,7 @@ class FamilyResultNormalizer:
         document: ParsedDocument,
         *,
         engine_name: str,
-        attempts: list[ParserAttempt],
     ) -> ParseResult:
-        result = ParseResult.from_parsed_document(
-            document,
-            engine_name=engine_name,
-            attempts=attempts,
-        )
+        result = ParseResult.from_parsed_document(document, engine_name=engine_name)
         result.parser_name = self._parser_name
         return result

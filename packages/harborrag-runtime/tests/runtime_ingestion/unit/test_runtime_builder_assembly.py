@@ -75,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         config_paths=[],
     )
     monkeypatch.setattr(
-        "harborrag_runtime.config.parsers.ParserCatalog.build_harbor_parser",
+        "harborrag_runtime.config.parsers.ParserCatalog.build_registry",
         lambda self: infra.parser,
     )
     monkeypatch.setattr(runtime_builder, "build_ingestion_control", lambda _s: infra.control)

@@ -33,9 +33,7 @@ profiles:
 
 def _settings(tmp_path: Path) -> tuple[RuntimeSettings, Path]:
     parser = tmp_path / "parsers.yaml"
-    parser.write_text(
-        "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
-    )
+    parser.write_text("version: 1\nparsers: {csv: {parser: csv}}\n", encoding="utf-8")
     chunking = tmp_path / "chunking.yaml"
     chunking.write_text("version: 1\n", encoding="utf-8")
     return RuntimeSettings(parser_config_path=parser, chunking_config_path=chunking), chunking

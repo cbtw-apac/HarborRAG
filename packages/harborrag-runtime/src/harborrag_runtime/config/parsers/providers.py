@@ -1,6 +1,6 @@
-"""Parser and PDF backend constructors that a YAML parser catalog can name.
+"""Parser and page engine constructors that a YAML parser catalog can name.
 
-A parser's or backend's option class owns the checks on its setting values.
+A parser's or engine's option class owns the checks on its setting values.
 Those checks need no installed parser library, so the catalog loader runs them.
 """
 
@@ -11,44 +11,34 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from harborrag_adapters.parsers import (
-    PDF_MAX_PAGES,
     CsvSpreadsheetEngine,
-    DoclingPDFConfig,
-    DoclingPDFEngine,
     DocxDocumentEngine,
     EpubDocumentEngine,
     ExcelSpreadsheetEngine,
     HarborDocumentParser,
     HarborImageParser,
     HarborMarkupParser,
+    HarborPageEngine,
     HarborParser,
-    HarborParserFactory,
-    HarborPDFEngine,
     HarborPDFParser,
     HarborPresentationParser,
     HarborSpreadsheetParser,
     HarborStructuredParser,
     HarborTextParser,
     HtmlMarkupEngine,
+    ImageParserConfig,
     JsonStructuredEngine,
+    LiteParseImageConfig,
+    LiteParseImageEngine,
     LiteParsePDFConfig,
     LiteParsePDFEngine,
     MarkdownMarkupEngine,
-    MinerUPDFConfig,
-    MinerUPDFEngine,
-    OcrImageEngine,
-    PaddleOCRPDFConfig,
-    PaddleOCRPDFEngine,
     PDFParserConfig,
-    PDFRouterConfig,
     PlainTextEngine,
-    PyMuPDFEngine,
     PythonPptxPresentationEngine,
 )
 
 type ParserFactory = Callable[..., HarborParser]
-type PdfBackendFactory = Callable[..., HarborPDFEngine]
-type OptionFactory = Callable[..., object]
 type SettingsCheck = Callable[[Mapping[str, Any]], None]
 
 
@@ -112,45 +102,22 @@ def _text_factory(**settings: Any) -> HarborTextParser:
     return _text_parser(PlainTextEngine(**settings))
 
 
-def _image_factory(**settings: Any) -> HarborImageParser:
-    return HarborImageParser((OcrImageEngine(**settings),))
+def _image_factory(*, engine: HarborPageEngine, **settings: Any) -> HarborImageParser:
+    return HarborImageParser(engine, ImageParserConfig(**settings))
 
 
-def _pdf_factory(
-    *,
-    backends: list[HarborPDFEngine] | None = None,
-    min_content_chars: int = 20,
-    max_pages: int | None = PDF_MAX_PAGES,
-    profile: str = "liteparse",
-) -> HarborPDFParser:
-    if backends is not None:
-        return HarborPDFParser(
-            backends=backends,
-            min_content_chars=min_content_chars,
-            max_pages=max_pages,
-            profile=profile,
-        )
-    router = PDFRouterConfig(default_profile=profile)
-    return HarborParserFactory().create_pdf_parser(
-        PDFParserConfig(
-            min_content_chars=min_content_chars,
-            max_pages=max_pages,
-            router=router,
-        )
-    )
+def _pdf_factory(*, engine: HarborPageEngine, **settings: Any) -> HarborPDFParser:
+    return HarborPDFParser(engine, PDFParserConfig(**settings))
 
 
 def _check_image_settings(settings: Mapping[str, Any]) -> None:
-    """Build the image OCR engine's options, which check the values given."""
-    OcrImageEngine(**settings)
+    """Build the image parser's options, which check the values given."""
+    ImageParserConfig(**settings)
 
 
 def _check_pdf_settings(settings: Mapping[str, Any]) -> None:
-    """Build the PDF parser's config objects, which check the values given."""
-    limits = {name: value for name, value in settings.items() if name != "profile"}
-    PDFParserConfig(**limits)
-    if "profile" in settings:
-        PDFRouterConfig(default_profile=settings["profile"])
+    """Build the PDF parser's options, which check the values given."""
+    PDFParserConfig(**settings)
 
 
 _PARSER_FACTORIES: Mapping[str, ParserFactory] = {
@@ -169,45 +136,44 @@ _PARSER_FACTORIES: Mapping[str, ParserFactory] = {
 
 
 @dataclass(frozen=True, slots=True)
-class PdfBackendSpec:
-    """Constructor metadata for one declaratively configurable PDF backend."""
+class PageEngineSpec:
+    """How to build one page engine from YAML settings.
 
-    factory: PdfBackendFactory
-    option_factory: OptionFactory | None = None
+    Attributes:
+        engine: Engine constructor, taking an ``options`` instance.
+        options: Dataclass of the engine's settings, which checks their values.
+    """
+
+    engine: Callable[[Any], HarborPageEngine]
+    options: type[Any]
 
     def setting_names(self) -> set[str]:
-        """Return YAML option names accepted by this backend."""
-        if self.option_factory is None:
-            return set()
-        return {item.name for item in fields(self.option_factory)}  # type: ignore[arg-type]
+        """Return the YAML setting names this engine accepts."""
+        return {item.name for item in fields(self.options)} - _PYTHON_ONLY_SETTINGS
 
     def check_settings(self, settings: Mapping[str, Any]) -> None:
-        """Run the backend's own value checks on YAML settings without building it.
+        """Run the engine's own value checks on YAML settings without building it.
 
         Args:
-            settings: Backend option names and their YAML values.
+            settings: Engine option names and their YAML values.
 
         Raises:
-            TypeError: A setting has a type the backend's options cannot check.
-            ValueError: The backend's options reject a setting's value.
+            TypeError: A setting has a type the engine's options cannot check.
+            ValueError: The engine's options reject a setting's value.
         """
-        if self.option_factory is not None:
-            self.option_factory(**settings)
+        self.options(**settings)
 
-    def build(self, settings: Mapping[str, Any]) -> HarborPDFEngine:
-        """Construct a backend and its typed options from YAML settings."""
-        if self.option_factory is None:
-            return self.factory(**settings)
-        options = self.option_factory(**settings)
-        return self.factory(options)
+    def build(self, settings: Mapping[str, Any]) -> HarborPageEngine:
+        """Construct the engine and its typed options from YAML settings."""
+        return self.engine(self.options(**settings))
 
+
+_PYTHON_ONLY_SETTINGS = frozenset({"parser"})
+"""Options that take a Python object, which YAML cannot hold."""
 
 _PARSER_SETTING_NAMES: Mapping[str, frozenset[str]] = {
-    **{name: frozenset() for name in _PARSER_FACTORIES if name not in {"image", "pdf"}},
-    "image": frozenset(
-        {"config", "enabled", "lang", "max_pixels", "ocr_engine", "ocr_server_url", "timeout"}
-    ),
-    "pdf": frozenset({"max_pages", "min_content_chars", "profile"}),
+    "image": frozenset(item.name for item in fields(ImageParserConfig)),
+    "pdf": frozenset(item.name for item in fields(PDFParserConfig)),
 }
 _PARSER_FAMILIES: Mapping[str, str] = {
     "csv": HarborSpreadsheetParser.parser_name,
@@ -226,16 +192,10 @@ _PARSER_SETTING_CHECKS: Mapping[str, SettingsCheck] = {
     "image": _check_image_settings,
     "pdf": _check_pdf_settings,
 }
-_PDF_BACKENDS: Mapping[str, PdfBackendSpec] = {
-    "docling": PdfBackendSpec(DoclingPDFEngine, DoclingPDFConfig),
-    "liteparse": PdfBackendSpec(LiteParsePDFEngine, LiteParsePDFConfig),
-    "mineru": PdfBackendSpec(MinerUPDFEngine, MinerUPDFConfig),
-    "paddleocr": PdfBackendSpec(PaddleOCRPDFEngine, PaddleOCRPDFConfig),
-    "pymupdf": PdfBackendSpec(PyMuPDFEngine),
+_PAGE_ENGINES: Mapping[str, Mapping[str, PageEngineSpec]] = {
+    "image": {"liteparse": PageEngineSpec(LiteParseImageEngine, LiteParseImageConfig)},
+    "pdf": {"liteparse": PageEngineSpec(LiteParsePDFEngine, LiteParsePDFConfig)},
 }
-
-PDF_BACKEND_SECRET_FIELDS = frozenset({"password"})
-PDF_BACKEND_PYTHON_ONLY_FIELDS = frozenset({"converter", "env", "parser", "pipeline_options"})
 
 
 def parser_factory(parser: str) -> ParserFactory | None:
@@ -274,11 +234,16 @@ def supported_parser_names() -> list[str]:
     return sorted(_PARSER_FACTORIES)
 
 
-def pdf_backend_spec(backend: str) -> PdfBackendSpec | None:
-    """Return constructor metadata for a PDF backend name."""
-    return _PDF_BACKENDS.get(backend)
+def reads_pages(parser: str) -> bool:
+    """Return whether a parser type reads its files with a configurable page engine."""
+    return parser in _PAGE_ENGINES
 
 
-def supported_pdf_backend_names() -> list[str]:
-    """Return configurable PDF backend names in deterministic order."""
-    return sorted(_PDF_BACKENDS)
+def page_engine_spec(parser: str, backend: str) -> PageEngineSpec | None:
+    """Return how to build an engine of a parser type, or None when it has no such engine."""
+    return _PAGE_ENGINES.get(parser, {}).get(backend)
+
+
+def supported_page_engine_names(parser: str) -> list[str]:
+    """Return the engine names a parser type accepts, in alphabetical order."""
+    return sorted(_PAGE_ENGINES.get(parser, {}))

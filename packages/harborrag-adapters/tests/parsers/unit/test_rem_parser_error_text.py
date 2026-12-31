@@ -1,4 +1,4 @@
-"""Non-PDF parser errors and MinerU diagnostics name no file, path or document bytes."""
+"""Parser errors name no file, path or document bytes."""
 
 from __future__ import annotations
 
@@ -23,8 +23,6 @@ from harborrag_adapters.parsers.document.engines.msword.engine import (
     MsWordBinaryDocumentEngine,
 )
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.pdf.engines.mineru.config import MinerUPDFConfig
-from harborrag_adapters.parsers.pdf.engines.mineru.engine import MinerUPDFEngine
 from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
     MsPowerPointBinaryPresentationEngine,
 )
@@ -140,33 +138,3 @@ def test_json_and_csv_failures_name_no_file(
 
     assert caplog.records
     assert STEM not in _logged(caplog)
-
-
-def _failing_mineru(tmp_path: Path) -> Path:
-    """Write a stand-in MinerU that echoes its arguments to stderr and fails."""
-    script = tmp_path / "fake-mineru"
-    script.write_text('#!/bin/sh\necho "cannot process $*" >&2\nexit 1\n', encoding="utf-8")
-    script.chmod(0o700)
-    return script
-
-
-@pytest.mark.parametrize("custom_output", [False, True], ids=["temporary", "custom"])
-def test_mineru_failure_redacts_input_and_output_paths(tmp_path: Path, custom_output: bool) -> None:
-    output_dir = tmp_path / "mineru-output"
-    engine = MinerUPDFEngine(
-        MinerUPDFConfig(
-            executable=str(_failing_mineru(tmp_path)),
-            output_dir=output_dir if custom_output else None,
-        )
-    )
-    parse_input = ParseInput(content=b"%PDF-1.4\n%%EOF\n", filename=f"{STEM}.pdf")
-
-    with pytest.raises(ParseError, match="exit code 1") as raised:
-        engine.parse_input(parse_input)
-
-    message = str(raised.value)
-    assert "cannot process -p <path>/document.pdf -o <path> -b pipeline" in message
-    assert "harborrag-pdf-" not in message
-    assert "harborrag-mineru-" not in message
-    assert str(output_dir) not in message
-    assert STEM not in message

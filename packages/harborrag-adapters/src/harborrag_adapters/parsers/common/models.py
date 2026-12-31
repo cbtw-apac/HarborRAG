@@ -1,4 +1,4 @@
-"""Stable request, result, element, and attempt models for every parser family."""
+"""Request, result and element models shared by every parser family."""
 
 from __future__ import annotations
 
@@ -32,22 +32,6 @@ class ParseRequest:
 
 
 @dataclass(slots=True)
-class ParserAttempt:
-    """One provider attempt recorded by a family fallback workflow."""
-
-    engine: str
-    success: bool
-    duration_ms: float
-    quality_score: float | None = None
-    message: str | None = None
-    # The typed exception this attempt failed with, when one is known (e.g. a
-    # configured limit or a no-extractable-text condition). Lets a caller
-    # raise that specific type when every attempt shares the same cause,
-    # instead of only ever seeing the generic aggregate failure.
-    error: BaseException | None = None
-
-
-@dataclass(slots=True)
 class ParseResult:
     """Normalized output consumed by ingestion regardless of provider."""
 
@@ -56,7 +40,6 @@ class ParseResult:
     metadata: dict[str, Any]
     parser_name: str
     engine_name: str
-    attempts: list[ParserAttempt] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @classmethod
@@ -65,7 +48,6 @@ class ParseResult:
         document: ParsedDocument,
         *,
         engine_name: str,
-        attempts: list[ParserAttempt] | None = None,
     ) -> ParseResult:
         metadata = dict(document.metadata or {})
         return cls(
@@ -82,28 +64,8 @@ class ParseResult:
             metadata=metadata,
             parser_name=document.parser_name,
             engine_name=engine_name,
-            attempts=list(attempts or ()),
             warnings=list(document.warnings or ()),
         )
-
-
-def document_attempts(attempts: list[ParserAttempt]) -> list[dict[str, Any]]:
-    """Attempt provenance as stored on the parsed document.
-
-    Wall-clock timings are left out: this metadata reaches the canonical document,
-    whose bytes must be identical every time the same source is parsed, or a parse
-    retry conflicts with the immutable canonical object an earlier attempt wrote.
-    """
-
-    return [
-        {
-            "engine": attempt.engine,
-            "success": attempt.success,
-            "quality_score": attempt.quality_score,
-            "message": attempt.message,
-        }
-        for attempt in attempts
-    ]
 
 
 def _page_number(element: DocumentElement) -> int | None:

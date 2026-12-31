@@ -33,8 +33,7 @@ filesystem and in-memory repositories. Everything else is an extra:
 | `redis` | the Redis client | the model clients' Redis cache, routing state and single-flight |
 | `tables` | `pyarrow` | stored table artifacts |
 
-Parsers for Office files, images and PDFs have their own extras, such as `parsers`,
-`pdf` and `parsers-all`; see
+Parsers for Office files, images and PDFs come with the `parsers` extra; see
 [Add parser and PDF extras](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#add-parser-and-pdf-extras).
 
 ```bash
@@ -170,7 +169,7 @@ publication. The database URL selects SQLite or PostgreSQL.
 - [Model configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/model-config.md)
   describes the model catalog the `models` clients load.
 - [Parser configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/parser-config.md)
-  lists the formats the parsers read and the PDF engines.
+  lists the formats the parsers read and the PDF and image settings.
 
 ## Contributing
 

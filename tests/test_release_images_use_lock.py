@@ -12,8 +12,8 @@ DOCKERFILES = {
 
 BASE_IMAGE = "FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
 """The uv base image ships uv preinstalled, so nothing pip-installs it. It must be a glibc build:
-the locked temporalio, PyTorch, TorchVision and ONNX Runtime releases publish manylinux wheels
-only, so the musl (alpine) variants cannot be used.
+the locked temporalio release publishes manylinux wheels only, so the musl (alpine) variants cannot
+be used.
 """
 INSTALL_MARKER = "RUN uv export"
 """Everything after this marker is the dependency-installation block."""
@@ -71,7 +71,7 @@ def test_api_image_contains_control_plane_and_retrieval_dependencies() -> None:
         in install_block
     )
     assert "-e 'packages/harborrag-app[api,production]'" in install_block
-    assert "pdf-docling" not in install_block
+    assert "[parsers" not in install_block
     assert "torch==" not in install_block
 
 
@@ -114,11 +114,7 @@ def test_mcp_image_installs_its_declared_runtime_stack() -> None:
 
 
 def test_worker_image_excludes_torch() -> None:
-    """Docling was torch's only consumer in the resolved dependency graph.
-
-    It left the worker with the switch to LiteParse. No first-party code imports torch, and RapidOCR
-    runs on onnxruntime, so the CPU image must not carry the ~2GB wheel back in.
-    """
+    """No worker dependency needs torch, so the image must not carry its 2 GB wheel."""
     dockerfile = DOCKERFILES["worker"].read_text(encoding="utf-8")
 
     assert "torch" not in dockerfile

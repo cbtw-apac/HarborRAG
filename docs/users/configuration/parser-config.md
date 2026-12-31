@@ -1,16 +1,16 @@
 # Parser Configuration
 
 [`config/ingestion/parsers.yaml`](../../../config/ingestion/parsers.yaml) (path:
-`HARBORRAG_PARSER_CONFIG_PATH`) chooses the parser engines that turn PDFs and images
-into text. Other formats use built-in parsers with no configuration. The shipped file
-uses LiteParse for both, with optional OCR (reading text from scanned pages and
-pictures) through an external OCR server; alternatives stay in it as commented blocks.
+`HARBORRAG_PARSER_CONFIG_PATH`) chooses the engine that turns PDFs and images into text.
+Other formats use built-in parsers with no configuration. The shipped file uses LiteParse
+for both, with optional OCR (reading text from scanned pages and pictures) through an
+external OCR server.
 
 > **Warning:** the file's bytes are part of every document's processing identity. Any
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
 > its next sync; see
 > [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
-> The PDF engine, page limit and OCR options apply to every tenant, project and
+> The PDF and image engines, page limit and OCR options apply to every tenant, project and
 > connection. Restart the API and worker after changing the mounted catalog.
 > Rebuild and redeploy images that bundle the file.
 
@@ -20,19 +20,17 @@ The API and the ingestion worker load the file at startup and stop with a
 configuration error if it is invalid. If it is missing, the worker does not start; the
 API starts with a warning but cannot start an ingestion until the file exists.
 `harborrag doctor` runs the same check (`parsers catalog`) without starting either.
+Loading rejects a field, parser type or backend HarborRAG does not have; a setting the
+parser or its engine does not have, or a value it does not accept; a `pdf` or `image`
+definition without exactly one engine; and two enabled definitions for the same parser
+family. Errors name the definition, engine, setting, accepted values and value given:
+
 Each runtime computes its processing identity from the same bytes it loads on the
 first successful read. Editing the file or replacing a symlink leaves the loaded
 catalog and its identity unchanged until restart.
 
-Loading rejects a field, parser type, backend or setting the format does not have; a
-setting the selected parser or backend does not support; a value a `pdf` or `image`
-parser setting, or a LiteParse or MinerU engine setting, does not accept (Docling and
-PaddleOCR settings are checked by name only); and two enabled definitions for the same
-parser family. Errors name the definition, engine position, setting, accepted values
-and value given:
-
 ```text
-parser 'pdf-liteparse' engine 0 (liteparse) has an invalid setting: LiteParse num_workers must be an integer of at least 1 or null, got 0
+parser 'pdf' engine (liteparse) has an invalid setting: LiteParse num_workers must be an integer of at least 1 or null, got 0
 ```
 
 ## Formats HarborRAG reads
@@ -47,8 +45,8 @@ EPUB keep theirs; a `pdf` definition replaces the whole PDF parser.
 ### Legacy Microsoft Office binary formats
 
 Pre-2007 binary (OLE) files are read without LibreOffice or another converter. The
-`.doc` and `.ppt` engines need `olefile`, installed by the `parsers`, `document`,
-`presentation` and `parsers-all` extras of `harborrag-adapters`.
+`.doc` and `.ppt` engines need `olefile`, installed by the `parsers`, `document` and
+`presentation` extras of `harborrag-adapters`.
 
 | Format | Suffixes / MIME type | Engine | What is extracted |
 | --- | --- | --- | --- |
@@ -67,13 +65,12 @@ they are unsupported.
 
 ## PDFs
 
-The active LiteParse definition, excerpted (the shipped one sets a few more options).
-Its one-item engine chain guarantees LiteParse; a built-in profile would create a
-fallback chain that could pick another engine first.
+The shipped definition, excerpted (the file sets a few more options). `engines` holds
+exactly one engine; `liteparse` is the only one there is.
 
 ```yaml
 parsers:
-  pdf-liteparse:
+  pdf:
     parser: pdf
     enabled: true
     settings:
@@ -93,7 +90,8 @@ parsers:
 
 | Setting | Meaning |
 | --- | --- |
-| `max_pages` | Refuses a longer PDF before any engine reads it. Default 200; `null` turns it off. A PDF whose pages cannot be counted (for example encrypted) goes to the engines, which report why it failed. |
+| `min_content_chars` | Fails a PDF when the engine reads fewer characters than this. Default 20. |
+| `max_pages` | Refuses a longer PDF before the engine reads it. Default 200; `null` turns it off. |
 | `strip_code_fences` | Drops the Markdown code-fence lines LiteParse adds around blocks it reads as preformatted (often ordinary prose on forms and scans). No text is lost; `false` keeps them. |
 | `output_format` | `markdown`, `text` or `json`. |
 | `image_mode` | `placeholder`, `embed` or `off` (`none` means `off`). |
@@ -116,48 +114,28 @@ files do not start an OCR server.
   `ppocr-server`: `HARBORRAG_OCR_SERVER_URL=http://ppocr-server:8888/ocr`
 - Parser on the host: `HARBORRAG_OCR_SERVER_URL=http://localhost:8888/ocr`
 
-### Other PDF engines
-
-A PDF definition can name an explicit backend chain, tried in order:
-
-```yaml
-pdf-layout:            # under parsers:
-  parser: pdf
-  enabled: true
-  engines:
-    - backend: pymupdf
-    - backend: docling
-      settings: {do_ocr: true, do_table_structure: true}
-```
-
-Backends: `pymupdf`, `docling`, `liteparse`, `mineru`, `paddleocr`. Backend settings
-are strict, so switching `backend` means replacing its `settings` too. Instead of
-`engines` (not both), a definition can name a built-in `settings.profile`: `liteparse` (the
-default when neither is set: LiteParse, then PyMuPDF), `fast`, `balanced`, `ocr`,
-`ocr_first`, `quality` or `scientific`.
-
-### Use Docling for PDFs
-
-Enable the `pdf-docling` definition in the catalog and disable `pdf-liteparse` to use
-Docling alone. Install `harborrag-adapters[pdf-docling]` in the worker image. Restart
-the API and worker with the same catalog and ingest a test PDF. The worker imports
-Docling when it first builds the converter during parsing. A missing dependency can
-therefore cause document failures even after a successful startup.
+A PDF that needs a password is refused.
 
 ## Images
 
-The shipped `image-liteparse` definition (`parser: image`) sets `ocr_engine: liteparse`,
-`ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}`, `lang: en` and `max_pixels: 25000000`.
+The shipped `image` definition runs the same engine on a picture:
 
-| `ocr_engine` | Behaviour | Uses |
-| --- | --- | --- |
-| `liteparse` (default) | Same OCR server as scanned PDFs, else local Tesseract; no second inference runtime | `lang`, `ocr_server_url` |
-| `rapidocr` | Local ONNX model, loaded lazily, one instance reused; needs the `image-rapidocr` extra | |
-| `pytesseract` | External Tesseract binary; needs the `image-tesseract` extra | `lang`, `config`, `timeout` (seconds; `0` or `null` = no limit) |
+```yaml
+image:                 # under parsers:
+  parser: image
+  enabled: true
+  settings:
+    max_pixels: 25000000
+  engines:
+    - backend: liteparse
+      settings:
+        ocr_language: en
+        ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
+```
 
-Pillow decodes every image first, so `max_pixels` and decompression-bomb limits apply
-before anything is uploaded. A setting only another engine uses is ignored. An unknown
-`ocr_engine`, a negative `timeout` or a `max_pixels` below 1 fails the load.
+HarborRAG reads each image's header first, so `max_pixels` and Pillow's own limit on
+oversized images apply before anything is uploaded. An image without text becomes an empty
+document. `enabled: false` in the parser's `settings` turns every image into one.
 
 ## Document limits
 
@@ -170,43 +148,26 @@ before anything is uploaded. A setting only another engine uses is ignored. An u
 
 A document over a limit fails with a parser error and is not retried.
 
-## Environment and secrets
+## Environment variables
 
-Backend secrets use `<field>_env`. MinerU can forward environment variables to its
-subprocess (target: source):
-
-```yaml
-- backend: liteparse
-  secrets:
-    password_env: PDF_DOCUMENT_PASSWORD
-- backend: mineru
-  settings:
-    backend: vlm-http-client
-    server_url: http://127.0.0.1:30000
-  environment:
-    MINERU_VL_API_KEY: OPENAI_API_KEY
-```
-
-The referenced variable must be set and non-empty when the parser is built. The loader
-does not read `.env` files: in a checkout the CLI loads `env/.env.parser`, and Compose
-passes it to the worker (`env-example/.env.parser.example` lists optional values).
 Any setting may use `${VARIABLE}` or `${VARIABLE:-default}`; an unset bare `${VARIABLE}`
-fails the load. The API also loads the file but does not receive `env/.env.parser`
-under Compose, so set bare references for the API too (for example in `env/.env.api`).
-Do not put credentials in settings: settings named after a secret field are rejected;
-use the `secrets` block.
+fails the load. The loader does not read `.env` files: in a checkout the CLI loads
+`env/.env.parser`, and Compose passes it to the worker
+(`env-example/.env.parser.example` lists the values).
+The API also loads the file but does not receive `env/.env.parser` under Compose, so set
+bare references for the API too (for example in `env/.env.api`). Do not write a credential
+into the file; put the URL that holds it in a variable.
 
 ## Load the file from Python
 
 ```python
 from harborrag_runtime.config import load_parser_catalog
 catalog = load_parser_catalog("config/ingestion/parsers.yaml")
-pdf = catalog.build("pdf-liteparse", overrides={"min_content_chars": 100})
-parser_registry = catalog.build_harbor_parser()
+pdf = catalog.build("pdf", overrides={"min_content_chars": 100})
+parser_registry = catalog.build_registry()
 ```
 
 `load_parser_catalog()` allows one enabled definition per family (`docx` and `epub`
 share `document`, `csv` and `excel` share `spreadsheet`, `html` and `markdown` share
-markup). Loading validates the file; building resolves `secrets` and `environment` (an
-unset variable fails there) and applies code overrides over YAML. A backend whose
-library, executable, model, device or service is missing fails when it parses.
+markup). Loading validates the file; building applies code overrides over YAML. An engine
+whose library is missing fails when it parses.

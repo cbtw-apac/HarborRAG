@@ -1,97 +1,95 @@
-"""A PDF above the page limit is refused before any engine reads it."""
+"""A PDF that is too long or needs a password is refused before any engine reads it."""
 
 from __future__ import annotations
 
+import base64
+import sys
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-from typing import ClassVar
 
+import pypdfium2
 import pytest
-from pypdf import PdfWriter
 
-from harborrag_adapters.parsers.common.models import ParseRequest
-from harborrag_adapters.parsers.errors import MaxPagesExceededError
-from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
-from harborrag_adapters.parsers.pdf.models import PDFParseResult
-from harborrag_adapters.parsers.pdf.page_limit import PdfPageLimit
-from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
-from harborrag_core.domain.parser import ParseInput
+from harborrag_adapters.parsers.errors import (
+    EncryptedPdfError,
+    MaxPagesExceededError,
+    ParserUnavailableError,
+)
+from harborrag_adapters.parsers.pdf.config import PDFParserConfig
+from harborrag_adapters.parsers.pdf.page_limit import check_pdf
 
 pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 
 
 def _pdf(pages: int) -> bytes:
-    writer = PdfWriter()
+    document = pypdfium2.PdfDocument.new()
     for _ in range(pages):
-        writer.add_blank_page(width=612, height=792)
+        document.new_page(612, 792)
     buffer = BytesIO()
-    writer.write(buffer)
+    document.save(buffer)
+    document.close()
     return buffer.getvalue()
 
 
-class _RecordingBackend(HarborPDFEngine):
-    name: ClassVar[str] = "recording_pdf"
-    calls: ClassVar[int] = 0
-
-    def parse_input(self, input: ParseInput) -> PDFParseResult:
-        type(self).calls += 1
-        return PDFParseResult(content="Text that is long enough to keep", engine=self.name)
-
-
 def test_the_default_limit_is_200_pages() -> None:
-    limit = PdfPageLimit()
+    limit = PDFParserConfig().max_pages
 
-    limit.check(ParseInput(content=_pdf(200), filename="ok.pdf"))
+    check_pdf(_pdf(200), max_pages=limit)
     with pytest.raises(MaxPagesExceededError) as raised:
-        limit.check(ParseInput(content=_pdf(201), filename="long.pdf"))
+        check_pdf(_pdf(201), max_pages=limit)
 
     assert (raised.value.page_count, raised.value.max_pages) == (201, 200)
+    assert str(raised.value) == "Document has 201 pages, exceeds configured max_pages 200."
 
 
-def test_an_unreadable_pdf_is_left_to_the_engines() -> None:
-    PdfPageLimit(max_pages=1).check(ParseInput(content=b"%PDF-1.7 broken", filename="x.pdf"))
+def test_no_limit_accepts_any_page_count() -> None:
+    check_pdf(_pdf(201), max_pages=None)
 
 
-def test_the_first_installed_counter_decides() -> None:
-    def missing(data: bytes) -> int:
-        raise ImportError("not installed")
-
-    limit = PdfPageLimit(max_pages=5, counters=(missing, lambda data: 7))
-
-    with pytest.raises(MaxPagesExceededError):
-        limit.check(ParseInput(content=b"%PDF", filename="x.pdf"))
+def test_an_unreadable_pdf_is_left_to_the_engine() -> None:
+    check_pdf(b"%PDF-1.7 broken", max_pages=1)
 
 
-def test_a_counter_that_cannot_read_the_pdf_passes_to_the_next() -> None:
-    def rejects(data: bytes) -> int:
-        raise ValueError("this library cannot open the file")
-
-    limit = PdfPageLimit(5, counters=(rejects, lambda data: 9))
-
-    assert limit.count(b"%PDF") == 9
-    with pytest.raises(MaxPagesExceededError):
-        limit.check(ParseInput(content=b"%PDF", filename="x.pdf"))
+@pytest.mark.parametrize("max_pages", [200, None])
+def test_a_pdf_that_needs_a_password_is_refused(max_pages: int | None) -> None:
+    with pytest.raises(EncryptedPdfError):
+        check_pdf(PASSWORD_PDF, max_pages=max_pages)
 
 
-def test_the_parser_refuses_a_long_pdf_before_any_engine_runs() -> None:
-    _RecordingBackend.calls = 0
-    parser = HarborPDFParser(backends=[_RecordingBackend()], min_content_chars=10)
+def test_a_worker_without_pypdfium2_is_reported_as_not_set_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "pypdfium2", None)
 
-    with pytest.raises(MaxPagesExceededError):
-        parser.parse_input(ParseInput(content=_pdf(201), filename="long.pdf"))
-    unlimited = HarborPDFParser(
-        backends=[_RecordingBackend()], min_content_chars=10, max_pages=None
+    with pytest.raises(ParserUnavailableError, match=r"harborrag-adapters\[pdf\]"):
+        check_pdf(_PDF_HEADER, max_pages=200)
+
+
+def test_pdfs_are_counted_from_several_threads_at_once() -> None:
+    data = _pdf(3)
+
+    def refused(_index: int) -> bool:
+        try:
+            check_pdf(data, max_pages=2)
+        except MaxPagesExceededError:
+            return True
+        return False
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(pool.map(refused, range(200)))
+
+
+_PDF_HEADER = b"%PDF-1.7"
+PASSWORD_PDF = zlib.decompress(
+    base64.b85decode(
+        "c-pN}O>Yx15WV|X%q2(a@3Aeda-eM_1gKG3xS$@qYdZu*yVb^#TK*&l{sH_ECJU4m;mCSz*>B!^wr9LpU#(uq3(X"
+        "eazJK}3BnTMVPpoMeUynmNc6o#bmGe@y!FNlxT(aD!6GzRscTW!)_&RR$f$_`X*jJE@zuu(-d;mkl4cyP9`b>HmY"
+        "upc8_R|AS-kX`g{BtkHH~BCe$Bq;fAv%AX(=NUo9%)-~A*Sxs>Ayc&kC_hkx3`^nzXwI8pc#LY`)&OQQh5@BQNaX"
+        "sDo}W}+gHj8zpb%PaZHTgKx2)P&X<7E#uy8hEMn=j?ySwS^T|YqCgg<PSnN!vTq|5KDf`Z37bvm(9W<&{Sw$Dy5O"
+        "i{_Q#OZ~&^VPadmEH*i^(>V#QJC?8X;(nrIaY7@bmIKj=3-a$i(vpXsxzT;2D#2`6<%>!E89gr1a+)x-(48wRMcU"
+        "eIBR0-tInUItt$mLj^q*fWPX?0P@%TiVD`CK}3y`2CI!$+UcN$)-)3uDQdK&W~kBCwLqmUDwM=RLe%nqSkObc?z{"
+        "2np@RMWQVunabxNplhAkG?H!Jo79xThQ"
     )
-    unlimited.parse_input(ParseInput(content=_pdf(201), filename="long.pdf"))
-
-    assert _RecordingBackend.calls == 1
-
-
-@pytest.mark.asyncio
-async def test_the_async_path_refuses_a_long_pdf_too() -> None:
-    parser = HarborPDFParser(backends=[_RecordingBackend()], min_content_chars=10)
-    request = ParseRequest(
-        source_uri="memory://long.pdf", filename="long.pdf", options={"content": _pdf(201)}
-    )
-
-    with pytest.raises(MaxPagesExceededError):
-        await parser.parse(request)
+)
+"""One blank page that opens only with a password, made with pypdf."""

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from bootstrap import ocr_server
-from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
+from harborrag_adapters.parsers import (
+    HarborImageParser,
+    HarborParserFactory,
+    HarborParserRegistry,
+    HarborPDFParser,
+    LiteParseImageConfig,
+    LiteParseImageEngine,
+    LiteParsePDFConfig,
+    LiteParsePDFEngine,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
@@ -80,33 +87,30 @@ def test_engines_without_a_configured_ocr_server_are_left_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _unresolvable(monkeypatch)
-    options = LiteParsePDFConfig(ocr_server_url=None)
-    harbor_parser = _registry(_engine("liteparse", options))
+    harbor_parser = _registry(url=None)
 
     ocr_server.apply_host_ocr_server_url(harbor_parser)
 
-    assert options.ocr_server_url is None
+    assert _urls(harbor_parser) == [None, None]
 
 
-def test_apply_rewrites_every_configured_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_apply_rewrites_the_pdf_and_the_image_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     _unresolvable(monkeypatch)
-    liteparse_options = LiteParsePDFConfig(ocr_server_url=CONTAINER_URL)
-    harbor_parser = _registry(
-        _engine("liteparse", liteparse_options),
-        _engine("pymupdf", SimpleNamespace()),
+    harbor_parser = _registry(url=CONTAINER_URL)
+
+    ocr_server.apply_host_ocr_server_url(harbor_parser)
+
+    assert _urls(harbor_parser) == ["http://localhost:8888/ocr"] * 2
+
+
+def _registry(*, url: str | None) -> HarborParserRegistry:
+    return HarborParserFactory().create_registry(
+        families=[
+            HarborPDFParser(LiteParsePDFEngine(LiteParsePDFConfig(ocr_server_url=url))),
+            HarborImageParser(LiteParseImageEngine(LiteParseImageConfig(ocr_server_url=url))),
+        ]
     )
 
-    ocr_server.apply_host_ocr_server_url(harbor_parser)
 
-    assert liteparse_options.ocr_server_url == "http://localhost:8888/ocr"
-
-
-def _engine(name: str, options: object) -> SimpleNamespace:
-    return SimpleNamespace(name=name, options=options)
-
-
-def _registry(*engines: SimpleNamespace) -> SimpleNamespace:
-    """Stand in for `HarborParserRegistry` with one PDF-shaped family."""
-    pdf_family = SimpleNamespace(parser_name="pdf", engines=tuple(engines))
-    text_family = SimpleNamespace(parser_name="text")
-    return SimpleNamespace(families=lambda: (pdf_family, text_family))
+def _urls(harbor_parser: HarborParserRegistry) -> list[str | None]:
+    return [harbor_parser.create(name).engine.options.ocr_server_url for name in ("pdf", "image")]

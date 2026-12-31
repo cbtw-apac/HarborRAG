@@ -217,10 +217,9 @@ concurrency.
 
 `HarborParser` is the contract for a parser family, such as PDF, document, spreadsheet or
 image. `HarborParserRegistry` maps MIME types and extensions to exactly one family, and
-`HarborParserFactory` builds the registry from configuration. Each family owns engine
-selection and fallback among its engines; engines derive from family contracts such as
-`HarborPDFEngine` and never appear in the root registry. PDF parsing uses ordered backends or
-named profiles.
+`HarborParserFactory` builds the registry from configuration. Each family owns its engines,
+which never appear in the root registry. PDFs and images are each read by the one engine
+`config/ingestion/parsers.yaml` names; it implements `HarborPageEngine`.
 
 Parsers own extraction and warnings. Runtime and engine code own fan-out, backpressure,
 persistence, and retries across documents.
