@@ -24,7 +24,10 @@ from harborrag_adapters.models.runtime.provider import (
     ImmutableProviderRegistry,
     ProviderMetadata,
 )
-from harborrag_adapters.models.runtime.security import SecretReference
+from harborrag_adapters.models.runtime.security import (
+    SecretReference,
+    sanitize_configuration,
+)
 from harborrag_core.models.errors import HarborChatConfigurationError
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -88,7 +91,7 @@ def test_secret_reference_repr_and_sanitized_output_never_expose_secrets() -> No
     deployment = config.models["primary"].deployments[0]
     assert isinstance(deployment.api_key, SecretReference)
     rendered = repr(config)
-    sanitized = json.dumps(config.sanitized_dump())
+    sanitized = json.dumps(sanitize_configuration(config))
     for secret in (
         "secret://vault/chat/key",
         "Bearer header-secret",

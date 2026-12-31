@@ -349,7 +349,10 @@ def test_common_config_validation() -> None:
     with pytest.raises(ValidationError, match="configured together"):
         BudgetLimitConfig(max_budget=1)
     config = chat_config()
-    assert config.sanitized_dump()["models"]["primary"]["deployments"][0]["api_key"] == "**********"
+    assert (
+        sanitize_configuration(config)["models"]["primary"]["deployments"][0]["api_key"]
+        == "**********"
+    )
     assert HarborChatSecurityConfig().allow_custom_providers is False
 
 

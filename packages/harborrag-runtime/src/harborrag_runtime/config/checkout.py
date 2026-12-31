@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import quote
 
-DATABASE_ENV_FILE = Path("env/.env.database")
 API_ENV_FILE = Path("env/.env.api")
 OWNER_USER = "POSTGRES_USER"
 OWNER_PASSWORD = "POSTGRES_PASSWORD"  # noqa: S105 - a variable name, not a value
@@ -118,14 +117,6 @@ def control_db_url_from_compose(
     database = quote(values["POSTGRES_DB"], safe="")
     port = values.get("POSTGRES_PORT", "5432")
     return f"postgresql+asyncpg://{user}:{password}@{host}:{port}/{database}"
-
-
-def checkout_control_db_url(root: Path) -> str | None:
-    """Return a checkout's owner-credential URL, or None without a database env file."""
-    path = root / DATABASE_ENV_FILE
-    if not path.is_file():
-        return None
-    return control_db_url_from_compose(read_compose_env_file(path))
 
 
 def resolve_compose_references(value: str, lookup: Mapping[str, str], *, label: str) -> str:

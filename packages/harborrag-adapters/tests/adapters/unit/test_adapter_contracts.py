@@ -14,8 +14,6 @@ from harborrag_core.ingestion.connector_contracts import ConnectorCapabilities, 
 
 pytestmark = pytest.mark.unit
 
-DEFAULT_TEST_TEXT = "# Mock Document\n\nBody"
-
 
 class ExampleLocalTextFileConnector(BaseConnector):
     provider_name = "test_local_text"

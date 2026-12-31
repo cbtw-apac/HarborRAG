@@ -38,17 +38,6 @@ class RollupSource(StrictModel):
     section_path: tuple[str, ...] = Field(default=(), max_length=50)
     section_ids: tuple[str, ...] = Field(default=(), max_length=50)
 
-    @classmethod
-    def from_enrichment(cls, chunk: ChunkEnrichment) -> "RollupSource":
-        """Adapt an already-enriched chunk, for callers that have one."""
-
-        return cls(
-            chunk_id=chunk.chunk_id,
-            text=chunk.description,
-            section_path=chunk.section_path,
-            section_ids=chunk.section_ids,
-        )
-
 
 # Source-entity summary points are deliberately absent from
 # ``DERIVED_VECTOR_PRODUCTS`` below. Every product in that registry is owned by one
