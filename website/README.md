@@ -189,7 +189,7 @@ Rules that follow from keeping READMEs short:
 - **Link upstream rather than re-documenting it.** For third-party technology, a sentence
   on how HarborRAG uses it plus a link to the original project is better than a summary
   that will drift. For example:
-  [liteparse](https://github.com/run-llama/liteparse),
+  [Temporal](https://github.com/temporalio/temporal),
   [Qdrant](https://github.com/qdrant/qdrant).
 - **One heading level of nesting.** If you need `####`, the content wants its own page.
 

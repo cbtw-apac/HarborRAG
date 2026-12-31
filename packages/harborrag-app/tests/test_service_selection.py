@@ -33,7 +33,7 @@ parsers:
   custom-pdf:
     parser: pdf
     engines:
-      - backend: liteparse
+      - backend: ocr-server
         settings:
           do_ocr: true
 """
@@ -132,12 +132,12 @@ def test_select_app_service_missing_parser_catalog_is_logged(
     [
         pytest.param(
             _EMPTY_BACKEND_CATALOG,
-            ("'custom-pdf'", "non-empty backend", "liteparse"),
+            ("'custom-pdf'", "non-empty backend", "ocr-server"),
             id="empty-backend",
         ),
         pytest.param(
             _UNKNOWN_SETTING_CATALOG,
-            ("'custom-pdf'", "liteparse", "do_ocr"),
+            ("'custom-pdf'", "ocr-server", "do_ocr"),
             id="unknown-engine-setting",
         ),
     ],
@@ -165,7 +165,7 @@ def test_api_pins_the_catalog_before_first_ingestion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Keep the catalog checked by API startup even if its file changes before submission."""
-    catalog = "version: 1\nparsers: {pdf: {parser: pdf}}\n"
+    catalog = "version: 1\nparsers: {csv: {parser: csv}}\n"
     _use_parser_catalog(monkeypatch, tmp_path, catalog)
     service, _ = select_app_service()
     assert isinstance(service, AppService)

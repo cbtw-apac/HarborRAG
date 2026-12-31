@@ -8,20 +8,10 @@ parsers:
       min_content_chars: 20
       max_pages: 200
     engines:
-      - backend: liteparse
+      - backend: ocr-server
         settings:
-          output_format: markdown
-          image_mode: none
-          extract_links: true
-          ocr_enabled: true
-          ocr_language: en
-          ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
-          dpi: 150
-          num_workers: 3
-          preserve_very_small_text: false
-          quiet: true
-          input_mode: path
-          strip_code_fences: true
+          url: ${HARBORRAG_PAGE_READER_URL:-http://page-reader:8080/read}
+          reader: myna-ocr-1.0.0
 
   image:
     parser: image
@@ -29,7 +19,7 @@ parsers:
     settings:
       max_pixels: 25000000
     engines:
-      - backend: liteparse
+      - backend: ocr-server
         settings:
-          ocr_language: en
-          ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
+          url: ${HARBORRAG_PAGE_READER_URL:-http://page-reader:8080/read}
+          reader: myna-ocr-1.0.0

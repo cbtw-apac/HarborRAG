@@ -28,9 +28,6 @@ The limits, such as 200 pages per PDF, are listed in
 | `parser.py` | `HarborPDFParser` |
 | `config.py` | `PDFParserConfig`: `min_content_chars` and `max_pages` |
 | `page_limit.py` | `check_pdf`, which opens the file with PDFium to count pages and spot a password |
-| `normalization.py`, `utils.py` | Helpers of the LiteParse engine |
-| `resources.py` | `materialized_pdf_path()`, which gives a path-based engine a file on disk |
-| `engines/<engine>/` | One external integration each |
 | `../common/ocr_server.py` | The `ocr-server` engine, which PDFs and images share |
 
 ## Engine contract
@@ -53,9 +50,10 @@ An engine whose reader answers in Markdown passes it to `markdown_elements()` in
 
 ## Add an engine
 
-1. Add `engines/<engine>/config.py` and `engine.py`. The config rejects values the engine
-   would misread, with the rules in `parsers/common/option_rules.py`. Import the engine's
-   library only when a file is read.
+1. Add the engine and its config class beside `../common/ocr_server.py` when it reads images
+   too, or under `pdf/engines/<engine>/` when it reads only PDFs. The config rejects values
+   the engine would misread, with the rules in `parsers/common/option_rules.py`. Import the
+   engine's library only when a file is read.
 2. Add the engine to `_PAGE_ENGINES` in `harborrag_runtime/config/parsers/providers.py`,
    so `config/ingestion/parsers.yaml` can name it.
 3. Test the conversion of its output on recorded output, without the library.

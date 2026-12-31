@@ -103,7 +103,6 @@ def _environment(api_key: str | None) -> str:
         "HARBORRAG_OBJECT_STORE_ENDPOINT_URL=http://localhost:9000\n"
         "HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID=harborrag\n"
         "HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY=test-object-store-secret\n"
-        "HARBORRAG_OCR_SERVER_URL=\n"
         "LOCAL_SOURCE_PATH=./docs\n"
         "HARBORRAG_CHAT_MODEL=chat-test\n"
         f"HARBORRAG_CHAT_API_KEY={api_key or ''}\n"

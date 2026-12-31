@@ -30,7 +30,7 @@ class PageEngineDefinition:
     """The engine that reads the files of a ``pdf`` or ``image`` definition.
 
     Attributes:
-        backend: Engine name, such as ``liteparse``.
+        backend: Engine name, such as ``ocr-server``.
         settings: Engine options from YAML.
     """
 

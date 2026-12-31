@@ -29,10 +29,6 @@ from harborrag_adapters.parsers import (
     HtmlMarkupEngine,
     ImageParserConfig,
     JsonStructuredEngine,
-    LiteParseImageConfig,
-    LiteParseImageEngine,
-    LiteParsePDFConfig,
-    LiteParsePDFEngine,
     MarkdownMarkupEngine,
     OcrServerConfig,
     OcrServerEngine,
@@ -151,7 +147,7 @@ class PageEngineSpec:
 
     def setting_names(self) -> set[str]:
         """Return the YAML setting names this engine accepts."""
-        return {item.name for item in fields(self.options)} - _PYTHON_ONLY_SETTINGS
+        return {item.name for item in fields(self.options)}
 
     def check_settings(self, settings: Mapping[str, Any]) -> None:
         """Run the engine's own value checks on YAML settings without building it.
@@ -169,9 +165,6 @@ class PageEngineSpec:
         """Construct the engine and its typed options from YAML settings."""
         return self.engine(self.options(**settings))
 
-
-_PYTHON_ONLY_SETTINGS = frozenset({"parser"})
-"""Options that take a Python object, which YAML cannot hold."""
 
 _PARSER_SETTING_NAMES: Mapping[str, frozenset[str]] = {
     "image": frozenset(item.name for item in fields(ImageParserConfig)),
@@ -196,14 +189,8 @@ _PARSER_SETTING_CHECKS: Mapping[str, SettingsCheck] = {
 }
 _OCR_SERVER = PageEngineSpec(OcrServerEngine, OcrServerConfig)
 _PAGE_ENGINES: Mapping[str, Mapping[str, PageEngineSpec]] = {
-    "image": {
-        "liteparse": PageEngineSpec(LiteParseImageEngine, LiteParseImageConfig),
-        "ocr-server": _OCR_SERVER,
-    },
-    "pdf": {
-        "liteparse": PageEngineSpec(LiteParsePDFEngine, LiteParsePDFConfig),
-        "ocr-server": _OCR_SERVER,
-    },
+    "image": {"ocr-server": _OCR_SERVER},
+    "pdf": {"ocr-server": _OCR_SERVER},
 }
 
 

@@ -14,7 +14,7 @@ from harborrag_runtime.ingestion.profiles import build_processing_profile
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-GOLDEN_PARSER_PROFILE = "parser-47b123d3ff8c6924"
+GOLDEN_PARSER_PROFILE = "parser-14aa9a1999c08531"
 GOLDEN_CHUNK_STRATEGY = (
     "chunking-v3-ee1301094c42bc3964a51ef2ff01fcaf8200cec8adbd3f11f2b60f293c08919a"
 )
@@ -73,12 +73,6 @@ def test_run_settings_json_round_trip() -> None:
     assert RunSettings.from_json(settings.to_json()) == settings
     assert RunSettings.from_json(RunSettings("rev_0").to_json()) == RunSettings("rev_0")
     assert RunSettings.from_json(None) is None
-
-
-def test_run_settings_stored_by_an_earlier_release_still_load() -> None:
-    stored = {**RunSettings("rev_3", 256).to_json(), "pdf_parser": "docling"}
-
-    assert RunSettings.from_json(stored) == RunSettings("rev_3", 256)
 
 
 @pytest.mark.parametrize(

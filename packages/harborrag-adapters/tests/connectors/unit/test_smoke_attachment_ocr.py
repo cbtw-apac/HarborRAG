@@ -28,9 +28,9 @@ def test_build_harbor_parser_reads_pdfs_and_images_with_the_configured_engine(
 ) -> None:
     harbor_parser = _bootstrap().build_harbor_parser()
 
-    assert harbor_parser.create("pdf").engine.name == "liteparse"
-    assert harbor_parser.create("image").engine.name == "liteparse"
-    assert "[parsers] image engine=liteparse" in capsys.readouterr().out
+    assert harbor_parser.create("pdf").engine.name == "ocr-server"
+    assert harbor_parser.create("image").engine.name == "ocr-server"
+    assert "[parsers] image engine=ocr-server" in capsys.readouterr().out
 
 
 def test_build_harbor_parser_routes_a_local_image_by_suffix_alone() -> None:

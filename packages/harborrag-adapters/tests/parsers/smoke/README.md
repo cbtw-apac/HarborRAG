@@ -12,8 +12,10 @@ use sensitive documents.
 - Run every command from the repository root, in the workspace environment from
   [CONTRIBUTING](../../../../../CONTRIBUTING.md#development-setup). Do not narrow the sync to
   one package, because `uv sync` then removes the rest of the workspace from the environment.
-- `parse_file.py` loads no dotenv file. Export the variables `parsers.yaml` references first;
-  `env-example/.env.parser.example` lists them.
+- For a PDF or an image, start the
+  [page reader](../../../../../docs/users/configuration/parser-config.md#run-the-page-reader)
+  and run `export HARBORRAG_PAGE_READER_URL=http://localhost:8090/read`. `parse_file.py` loads
+  no dotenv file.
 - Use representative, non-sensitive files, with at least one of each format you support.
 
 ## Parse a file
@@ -42,6 +44,6 @@ The script never prints or saves the extracted text.
 ## Troubleshooting
 
 - No parser matches the file: check that its suffix is a supported format.
-- `ParserUnavailableError`: the engine's library is not installed, or its service is not
-  configured. The message names what is missing.
-- A scanned PDF returns no text: check the engine's OCR settings in `parsers.yaml`.
+- `ParserUnavailableError`: the parser's library is not installed, or the page reader's address
+  is wrong. The message names what is missing.
+- `PageReaderDownError`: the page reader is not running, or cannot be reached from here.

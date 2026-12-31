@@ -26,9 +26,7 @@ LOCAL_METADATA_FIELDS: list[tuple[str, str]] = [
     ("Parser version", "parser_version"),
     ("Page engine", "page_engine"),
     ("Page count", "page_count"),
-    ("OCR enabled", "liteparse_ocr_enabled"),
-    ("Output format", "liteparse_output_format"),
-    ("Target pages", "liteparse_target_pages"),
+    ("Page reader", "page_reader"),
     ("Warnings", "warning_count"),
 ]
 """Rows of the saved report. `render_metadata_section` drops the ones a document has no value for."""

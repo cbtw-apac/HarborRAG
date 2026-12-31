@@ -16,6 +16,5 @@ Run the collected tests from the repository root:
 uv run pytest packages/harborrag-adapters/tests/parsers
 ```
 
-Real documents and the optional PDF and OCR engines can need native libraries, model downloads,
-network access and a lot of CPU or GPU. Set them up with [Parser smoke checks](smoke/README.md)
-before you run the smoke script.
+The smoke script reads real files. For PDFs and images it needs a running page reader; see
+[Parser smoke checks](smoke/README.md).

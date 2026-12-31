@@ -259,10 +259,9 @@ that user can read. Microsoft describes the flow in
    `--token-cache-path`.
 4. Step 2 serves only `harborrag ingestions start --inline`. The Temporal worker
    (`harborrag ingestions start`) cannot read your home folder, so sign it in with
-   `scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant>` (`--device gpu`
-   for the GPU worker). Without `--tenant`, the sign-in is stored for the worker's
-   `HARBORRAG_TENANT_ID` (`DEFAULT`), so sign in once for each tenant that has a
-   device-code connection.
+   `scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant>`. Without
+   `--tenant`, the sign-in is stored for the worker's `HARBORRAG_TENANT_ID` (`DEFAULT`), so
+   sign in once for each tenant that has a device-code connection.
    The token is kept in the `harborrag-sharepoint-tokens` Docker volume, read and
    rotated by every worker replica. If the worker image predates this command, run
    `dev.sh worker --build` first.
@@ -334,7 +333,7 @@ Whether it finishes depends on:
 | Concern | Advice |
 | --- | --- |
 | Scale | Rehearse first with a connection whose `jql` selects a few hundred issues of the same project. It shows the documents-per-issue ratio, attachment sizes, failure classes (for example Word 6.0/95 `.doc` files, rejected as unsupported) and your host's throughput. Extrapolate from that. |
-| Throughput | CPU-bound; OCR of image attachments dominates. A 4-vCPU host with three workers does roughly half a document per second, days for 400,000 documents. A first pass with `include_attachments: false` finishes in hours; a second adds the attachments. |
+| Throughput | CPU-bound; reading images and scanned PDFs dominates. A 4-vCPU host with three workers does roughly half a document per second, days for 400,000 documents. A first pass with `include_attachments: false` finishes in hours; a second adds the attachments. |
 | Credentials | A token that expires mid-run fails discovery after its retries. Use a service credential that does not rotate during the run. |
 | Disk | Every attachment is kept as an immutable artifact (up to `max_attachment_size_bytes` each). Size the object store from the rehearsal. |
 | Why it stopped | `harborrag ingestions get INGESTION_ID` shows status, counters and `error_category`. Pause, resume and cancel requests are recorded with who asked as `task.<id>.control` events in the run's event log (not on the HTTP event stream, where the status appears as `run.status`). `cancelled_at_safe_boundary` means cancelled on request, not a timeout. |

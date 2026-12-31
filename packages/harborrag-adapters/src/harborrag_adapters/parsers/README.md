@@ -24,7 +24,7 @@ parsers/
 ├── markup/                  # HTML and Markdown
 ├── structured/              # JSON, JSONL and NDJSON
 ├── text/                    # plain text, source code and config files
-└── image/                   # images, read with OCR
+└── image/                   # images
 ```
 
 For PDFs the layers look like this:
@@ -32,7 +32,7 @@ For PDFs the layers look like this:
 ```text
 HarborParserRegistry
     -> HarborPDFParser
-        -> LiteParsePDFEngine
+        -> OcrServerEngine
 ```
 
 Engines are never MIME or extension routes in the root registry. They stay inside their
@@ -58,27 +58,30 @@ from harborrag_adapters.parsers import HarborParserFactory, ParseRequest
 
 async def main() -> None:
     registry = HarborParserFactory().create_registry()
-    parser = registry.resolve(filename="technical-report.pdf", mime_type="application/pdf")
+    parser = registry.resolve(filename="report.docx", mime_type=None)
     result = await parser.parse(
         ParseRequest(
-            source_uri="technical-report.pdf",
-            filename="technical-report.pdf",
-            mime_type="application/pdf",
+            source_uri="report.docx",
+            filename="report.docx",
         )
     )
-    print(result.parser_name, result.engine_name, [attempt.engine for attempt in result.attempts])
+    print(result.parser_name, result.engine_name, len(result.elements))
 
 
 asyncio.run(main())
 ```
 
-Run in the repository's workspace environment from a folder that holds a one-page
-`technical-report.pdf`, it printed `pdf liteparse ['liteparse']`: the `pdf` family
-read it with LiteParse.
+Run in the repository's workspace environment from a folder that holds a `report.docx`, it
+printed `document docx 12`: the `document` family read 12 elements with its engine for Word
+files.
+
+The default registry has no page reader set up, so it refuses PDFs and images. To read them,
+build the registry from a catalog: `load_parser_catalog(path).build_registry()` in
+`harborrag_runtime.config`.
 
 `ParseResult` holds the normalized `elements` and `text`, the `parser_name` (family)
-and `engine_name`, `warnings`, `metadata`, and `attempts`, the ordered history of
-engines tried. `registry.parse_request(request)` resolves and parses in one call.
+and `engine_name`, `warnings` and `metadata`. `registry.parse_request(request)` resolves
+and parses in one call.
 
 Ingestion uses the synchronous `registry.parse(...)` instead. It accepts a `RawDocument`,
 a `ParseInput`, bytes or a `Path`, and returns a core `ParsedDocument`; the engine's
@@ -102,7 +105,8 @@ The registry indexes only complete family parsers.
   or the default ones.
 
 Inside a family, a second routing layer picks the engine by format. The PDF and image
-families hold exactly one engine each, chosen in `config/ingestion/parsers.yaml`.
+families hold exactly one engine each, the page reader named in
+`config/ingestion/parsers.yaml`.
 
 ## Optional dependencies
 
